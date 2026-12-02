@@ -53,7 +53,7 @@ RUN cargo build --release -p wrfcoin-native-chain \
 # Stage 2: Runtime dependencies
 # =============================================================================
 # Pinned 2026-07-09. Next CVE review: 2026-08-08 (see infra#336).
-FROM ubuntu:24.04@sha256:008173c23f95b170204355c12626cb5a965d779a7e1283b09e9cffbb1bf33ca3 AS runtime-deps
+FROM ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b AS runtime-deps
 
 ARG YUBICO_PIV_VERSION=2.7.3~ppa1~noble1
 
