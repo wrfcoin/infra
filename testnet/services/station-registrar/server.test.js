@@ -13,7 +13,7 @@ const os = require('node:os');
 const path = require('node:path');
 const policy = require('./policy');
 const { createFileStore } = require('./store');
-const { cliEnv, clientAddress, createService, ipLimitKey, loadConfig } = require('./server');
+const { cliEnv, clientAddress, createNodeClient, createService, ipLimitKey, loadConfig } = require('./server');
 
 const T0 = 1_800_000_000;
 const KEY_FILE = '/run/secrets/test-only-placeholder.key';
@@ -486,5 +486,38 @@ test('a signer answer without a hex transaction id, or for another station, is n
     assert.equal((await s.service.tick()).action, 'review');
     assert.equal(s.store.snapshot()[0].code, 'SIGN_FAILED');
     assert.equal(s.chain.posts.length, 0);
+  }
+});
+
+test('createNodeClient sends no Sec-Fetch-* headers so core4 OriginGuard admits GET and POST', async () => {
+  const seen = [];
+  const nodeServer = http.createServer((req, res) => {
+    const secFetch = Object.keys(req.headers).filter((k) => k.startsWith('sec-fetch-'));
+    seen.push({ method: req.method, url: req.url, auth: req.headers.authorization, secFetch });
+    if (secFetch.length > 0 && !req.headers.origin) {
+      res.writeHead(403, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: { code: 'ORIGIN_REQUIRED' } }));
+      return;
+    }
+    res.writeHead(req.method === 'POST' ? 201 : 200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, data: { stations: [], accepted: 1 } }));
+  });
+  await new Promise((resolve) => nodeServer.listen(0, '127.0.0.1', resolve));
+  try {
+    const client = createNodeClient({
+      nodeUrl: `http://127.0.0.1:${nodeServer.address().port}`,
+      nodeToken: 'test-op-token',
+    });
+    const getRes = await client.get('/transactions/station/registrations?limit=10');
+    assert.equal(getRes.status, 200);
+    const postRes = await client.post('/transactions/station/registrations', { transactions: [] });
+    assert.equal(postRes.status, 201);
+    assert.equal(seen.length, 2);
+    for (const call of seen) {
+      assert.deepEqual(call.secFetch, []);
+      assert.equal(call.auth, 'Bearer test-op-token');
+    }
+  } finally {
+    await new Promise((resolve) => nodeServer.close(resolve));
   }
 });

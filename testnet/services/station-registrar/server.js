@@ -16,6 +16,7 @@
 // `station_registrar_key`.
 
 const http = require('node:http');
+const https = require('node:https');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -151,25 +152,51 @@ function createCliRunner(cli, { timeoutMs = 60000 } = {}) {
 // --- the node --------------------------------------------------------------
 
 function createNodeClient({ nodeUrl, nodeToken }) {
-  async function request(method, route, body) {
-    const headers = nodeToken ? { Authorization: `Bearer ${nodeToken}` } : {};
-    if (body !== undefined) headers['content-type'] = 'application/json';
-    const response = await fetch(`${nodeUrl}${route}`, {
-      method,
-      headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
-      redirect: 'manual',
-      signal: AbortSignal.timeout(10000),
+  // Use node:http(s) directly rather than Node's global fetch() (undici), which
+  // injects `Sec-Fetch-Mode: cors` and triggers core4's #2136 OriginGuard
+  // (403 ORIGIN_REQUIRED) on server-to-node admin routes.
+  const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+  function request(method, route, body) {
+    return new Promise((resolve, reject) => {
+      const target = new URL(`${nodeUrl}${route}`);
+      const transport = target.protocol === 'https:' ? https : target.protocol === 'http:' ? http : null;
+      if (!transport) return reject(new Error(`unsupported nodeUrl protocol: ${target.protocol}`));
+      const payload = body === undefined ? null : Buffer.from(JSON.stringify(body), 'utf8');
+      const headers = nodeToken ? { Authorization: `Bearer ${nodeToken}` } : {};
+      if (payload !== null) {
+        headers['content-type'] = 'application/json';
+        headers['content-length'] = String(payload.length);
+      }
+      const req = transport.request(target, { method, headers }, (res) => {
+        const chunks = [];
+        let size = 0;
+        res.on('data', (chunk) => {
+          size += chunk.length;
+          if (size > MAX_RESPONSE_BYTES) {
+            res.destroy();
+            req.destroy();
+            reject(new Error('node answer too large'));
+            return;
+          }
+          chunks.push(chunk);
+        });
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8');
+          let parsed = null;
+          try {
+            parsed = text ? JSON.parse(text) : null;
+          } catch (_error) {
+            parsed = null;
+          }
+          resolve({ status: res.statusCode || 0, body: parsed });
+        });
+        res.on('error', reject);
+      });
+      req.setTimeout(10000, () => req.destroy(new Error('node request timed out')));
+      req.on('error', reject);
+      if (payload !== null) req.write(payload);
+      req.end();
     });
-    const text = await response.text();
-    if (text.length > 4 * 1024 * 1024) throw new Error('node answer too large');
-    let parsed = null;
-    try {
-      parsed = text ? JSON.parse(text) : null;
-    } catch (_error) {
-      parsed = null;
-    }
-    return { status: response.status, body: parsed };
   }
   return {
     get: (route) => request('GET', route),

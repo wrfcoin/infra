@@ -16,6 +16,7 @@
 // no chain state and never submits anything.
 
 const http = require('node:http');
+const https = require('node:https');
 const crypto = require('node:crypto');
 const {
   MAX_CLAIMS, createMemoryAddressStore, createMemoryApplicationStore, createMemoryStore, createRedisAddressStore, createRedisApplicationStore, createRedisStore,
@@ -176,18 +177,45 @@ function readBody(req, limit = MAX_BODY_BYTES, tooLarge = 'CLAIMS_TOO_LARGE') {
 }
 
 function createNodeReader({ nodeUrl, nodeReaderToken }) {
-  return async (route) => {
-    const response = await fetch(`${nodeUrl}${route}`, {
-      headers: nodeReaderToken ? { Authorization: `Bearer ${nodeReaderToken}` } : {},
-      redirect: 'manual',
-      signal: AbortSignal.timeout(5000),
+  // Use node:http(s) directly rather than Node's global fetch() (undici), which
+  // injects `Sec-Fetch-Mode: cors` and triggers core4's #2136 OriginGuard
+  // (403 ORIGIN_REQUIRED) on server-to-node admin routes.
+  const MAX_RESPONSE_BYTES = 256 * 1024;
+  return (route) => new Promise((resolve, reject) => {
+    const target = new URL(`${nodeUrl}${route}`);
+    const transport = target.protocol === 'https:' ? https : target.protocol === 'http:' ? http : null;
+    if (!transport) return reject(new Error(`unsupported nodeUrl protocol: ${target.protocol}`));
+    const headers = nodeReaderToken ? { Authorization: `Bearer ${nodeReaderToken}` } : {};
+    const req = transport.request(target, { method: 'GET', headers }, (res) => {
+      const chunks = [];
+      let size = 0;
+      res.on('data', (chunk) => {
+        size += chunk.length;
+        if (size > MAX_RESPONSE_BYTES) {
+          res.destroy();
+          req.destroy();
+          reject(new Error('node answer too large'));
+          return;
+        }
+        chunks.push(chunk);
+      });
+      res.on('end', () => {
+        try {
+          const text = Buffer.concat(chunks).toString('utf8');
+          const body = JSON.parse(text);
+          const ok = res.statusCode >= 200 && res.statusCode < 300;
+          if (!ok || body?.ok === false || body?.error) return reject(new Error('node read refused'));
+          resolve(body?.data ?? body);
+        } catch (error) {
+          reject(error);
+        }
+      });
+      res.on('error', reject);
     });
-    const text = await response.text();
-    if (text.length > 256 * 1024) throw new Error('node answer too large');
-    const body = JSON.parse(text);
-    if (!response.ok || body?.ok === false || body?.error) throw new Error('node read refused');
-    return body?.data ?? body;
-  };
+    req.setTimeout(5000, () => req.destroy(new Error('node request timed out')));
+    req.on('error', reject);
+    req.end();
+  });
 }
 
 // `/node/bonds/<id>` names the binding's server key as a 32-number array

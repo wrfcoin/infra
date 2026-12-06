@@ -8,7 +8,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const { MAX_CLAIMS, createMemoryStore, createRedisStore } = require('./store');
-const { createService, loadConfig, parseRoute } = require('./server');
+const { createNodeReader, createService, loadConfig, parseRoute } = require('./server');
 
 const TOKEN = 'synthetic-claim-mailbox-write-token-0123456789'; // secret-leak-ok: fixed synthetic test bearer
 const BOND = 'ab'.repeat(32);
@@ -171,5 +171,34 @@ test('redis store: the same merge, cap and expiry through the real Lua', { skip:
   } finally {
     for (const key of await client.keys(`${prefix}*`)) await client.del(key);
     await client.quit();
+  }
+});
+
+test('createNodeReader sends no Sec-Fetch-* headers so core4 OriginGuard admits node reads', async () => {
+  let seenSecFetch = null;
+  let seenAuth = null;
+  const nodeServer = http.createServer((req, res) => {
+    seenSecFetch = Object.keys(req.headers).filter((k) => k.startsWith('sec-fetch-'));
+    seenAuth = req.headers.authorization;
+    if (seenSecFetch.length > 0 && !req.headers.origin) {
+      res.writeHead(403, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: { code: 'ORIGIN_REQUIRED' } }));
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, data: { bond: 'ok' } }));
+  });
+  await new Promise((resolve) => nodeServer.listen(0, '127.0.0.1', resolve));
+  try {
+    const read = createNodeReader({
+      nodeUrl: `http://127.0.0.1:${nodeServer.address().port}`,
+      nodeReaderToken: 'test-mailbox-reader-token',
+    });
+    const data = await read('/node/bonds/test');
+    assert.deepEqual(data, { bond: 'ok' });
+    assert.deepEqual(seenSecFetch, []);
+    assert.equal(seenAuth, 'Bearer test-mailbox-reader-token');
+  } finally {
+    await new Promise((resolve) => nodeServer.close(resolve));
   }
 });
