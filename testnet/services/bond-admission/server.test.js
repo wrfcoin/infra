@@ -14,7 +14,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const { admissionPeerMessage, verifyAdmissionPeerSignature } = require('./peer');
 const { createMemoryStore, createRedisStore } = require('./store');
-const { addressGroup, addressHash, createService, loadConfig, normalizeAddress, parseCliOutput, cliEnv, parseRequest, startupNotes } = require('./server');
+const { addressGroup, addressHash, createNodeReader, createService, loadConfig, normalizeAddress, parseCliOutput, cliEnv, parseRequest, startupNotes } = require('./server');
 
 const PKCS8 = Buffer.from('302e020100300506032b657004220420', 'hex');
 const PEER_PREFIX = Buffer.from('002408011220', 'hex');
@@ -500,4 +500,33 @@ test('a legacy renewal never takes over a prefix mark another node holds', async
   // A third node in that /64 is still refused.
   assert.equal((await h.post(node(3, { ip6: '3fff:4f8:1c1c:9a1::c' }).body)).body.error.code, 'ADDRESS_ALREADY_ADMITTED');
   await h.close();
+});
+
+test('createNodeReader sends no Sec-Fetch-* headers so core4 OriginGuard admits node reads', async () => {
+  let seenSecFetch = null;
+  let seenAuth = null;
+  const nodeServer = http.createServer((req, res) => {
+    seenSecFetch = Object.keys(req.headers).filter((k) => k.startsWith('sec-fetch-'));
+    seenAuth = req.headers.authorization;
+    if (seenSecFetch.length > 0 && !req.headers.origin) {
+      res.writeHead(403, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: { code: 'ORIGIN_REQUIRED' } }));
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, data: { height: 50000 } }));
+  });
+  await new Promise((resolve) => nodeServer.listen(0, '127.0.0.1', resolve));
+  try {
+    const read = createNodeReader({
+      nodeUrl: `http://127.0.0.1:${nodeServer.address().port}`,
+      readerToken: 'test-reader-token',
+    });
+    const data = await read('/network/info');
+    assert.deepEqual(data, { height: 50000 });
+    assert.deepEqual(seenSecFetch, []);
+    assert.equal(seenAuth, 'Bearer test-reader-token');
+  } finally {
+    await new Promise((resolve) => nodeServer.close(resolve));
+  }
 });
