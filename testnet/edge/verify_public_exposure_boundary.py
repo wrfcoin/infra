@@ -287,7 +287,7 @@ EXPECTED = {
     "public_readonly_station_ownership": ("GET", "path_regexp ^/api/stations/st_[0-9a-f]{12}/ownership$", BACKEND),
     # S1 + S2 website-parity reads (all gated by PUBLIC_READONLY_API, GET only, exact paths, locked query).
     # Own-wallet reads: wallet-routes.js requireAuth (l.29) + requireOwnAddress; the edge also demands a Bearer header.
-    "public_wallet_send": ("POST", "path /api/wallet/send", ("request_body {", "max_size 4096", "}", *BACKEND)),
+    "public_wallet_send": ("POST", "path /api/wallet/send", ("request_body {", "max_size 32768", "}", *BACKEND)),
     "public_wallet_send_nonce": ("GET", "path_regexp ^/api/wallet/0x[0-9a-f]{40}/nonce$", BACKEND),
     # backend#21 self-proving passkey transfer: NO bearer (the assertion is the authorization), exact paths, 32 KiB cap.
     "public_wallet_send_passkey": (
@@ -364,6 +364,10 @@ EXPECTED = {
     "public_wallet_send_allowlist": ("GET", "path_regexp ^/api/wallet/0x[0-9a-f]{40}/send-allowlist$", BACKEND),
     "public_wallet_security_key_actions": ("POST", "path /api/wallet/security-key/actions", ("request_body {", "max_size 32768", "}", *BACKEND)),
     "public_wallet_send_allowlist_actions": ("POST", "path /api/wallet/send-allowlist/actions", ("request_body {", "max_size 16384", "}", *BACKEND)),
+    # Post-quantum hybrid account status & upgrade (core4 pq_hybrid_sig_v1, Stage 2D; backend#129):
+    # own-wallet read + dual-authorized upgrade POST (32 KiB), wallet Bearer, no query, wallet_protection_actions zone.
+    "public_wallet_tagged_key": ("GET", "path_regexp ^/api/wallet/0x[0-9a-f]{40}/tagged-key$", BACKEND),
+    "public_wallet_tagged_key_upgrade": ("POST", "path /api/wallet/tagged-key/upgrade", ("request_body {", "max_size 32768", "}", *BACKEND)),
 }
 
 # infra#983: routes admitted ONLY while the edge container's environment
@@ -385,6 +389,8 @@ GATED = frozenset({
     "public_wallet_send_allowlist",
     "public_wallet_security_key_actions",
     "public_wallet_send_allowlist_actions",
+    "public_wallet_tagged_key",
+    "public_wallet_tagged_key_upgrade",
     "public_wallet_send_passkey",
     "public_wallet_send_passkey_nonce",
     "public_balance_read",
@@ -464,6 +470,8 @@ BEARER_LOCK = {
     "public_wallet_send_allowlist": 'header Authorization "Bearer *"',
     "public_wallet_security_key_actions": 'header Authorization "Bearer *"',
     "public_wallet_send_allowlist_actions": 'header Authorization "Bearer *"',
+    "public_wallet_tagged_key": 'header Authorization "Bearer *"',
+    "public_wallet_tagged_key_upgrade": 'header Authorization "Bearer *"',
     "public_readonly_wallet_info": 'header Authorization "Bearer *"',
     "public_readonly_wallet_transactions": 'header Authorization "Bearer *"',
     "public_notifications_subscribe": 'header Authorization "Bearer *"',
@@ -490,7 +498,7 @@ BEARER_LOCK = {
 # JSON-body writes: the matcher also pins Content-Type (last directive).
 JSON_BODY = frozenset({"public_wallet_send", "public_wallet_send_passkey", "wolfram_reading_check", "public_notifications_subscribe", "public_forecast_check_submit", "public_challenges_write", "public_duels_write", "public_duel_record", "public_forecasts_draft", "public_forecasts_submit", "public_bond_admission", "public_node_address_publish", "public_station_registrar_request", "public_notifications_unsubscribe",
     "public_notifications_passkey_challenge", "public_notifications_passkey_subscribe", "public_notifications_passkey_unsubscribe",
-    "public_wallet_security_key_actions", "public_wallet_send_allowlist_actions",
+    "public_wallet_security_key_actions", "public_wallet_send_allowlist_actions", "public_wallet_tagged_key_upgrade",
     "public_governance_advisory_actions",
 })
 # The ONLY query the frontend sends (useWeatherLeaderboard / GlobalLeaderboard): metric, period, limit,
@@ -519,6 +527,8 @@ READONLY_QUERY_LOCK = {
     "public_wallet_send_allowlist": 'expression `{query} == ""`',
     "public_wallet_security_key_actions": 'expression `{query} == ""`',
     "public_wallet_send_allowlist_actions": 'expression `{query} == ""`',
+    "public_wallet_tagged_key": 'expression `{query} == ""`',
+    "public_wallet_tagged_key_upgrade": 'expression `{query} == ""`',
     "public_wallet_send_passkey": 'expression `{query} == ""`',
     "public_wallet_send_passkey_nonce": 'expression `{query} == ""`',
     "public_balance_read": 'expression `{query} == ""`',
@@ -843,7 +853,7 @@ def verify(root: Path = ROOT) -> None:
         "wallet_send": ["match {", "method POST", "path /api/wallet/send", "}", "key {client_ip}", "events 5", "window 1m"],
         # Account-protection actions (frontend#55): owner-signed writes, same 5/min per IP as wallet_send.
         "wallet_protection_actions": [
-            "match {", "method POST", "path /api/wallet/security-key/actions /api/wallet/send-allowlist/actions", "}",
+            "match {", "method POST", "path /api/wallet/security-key/actions /api/wallet/send-allowlist/actions /api/wallet/tagged-key/upgrade", "}",
             "key {client_ip}", "events 5", "window 1m",
         ],
         "onboarding": [
@@ -1057,7 +1067,7 @@ def self_test() -> None:
         "S9 submit method widened": ("testnet/edge/public_onboarding.caddy", lambda s: s.replace("method POST\n\t\tpath /api/wallet/send", "method GET\n\t\tpath /api/wallet/send")),
         "S9 submit Bearer removed": ("testnet/edge/public_onboarding.caddy", lambda s: s.replace('header Authorization "Bearer *"\n\t\theader Content-Type application/json', 'header Content-Type application/json')),
         "S9 submit query lock removed": ("testnet/edge/public_onboarding.caddy", lambda s: s.replace('expression `{query} == ""`\n\t\theader Authorization "Bearer *"\n\t\theader Content-Type application/json', 'header Authorization "Bearer *"\n\t\theader Content-Type application/json')),
-        "S9 submit body cap widened": ("testnet/edge/public_onboarding.caddy", lambda s: s.replace("max_size 4096", "max_size 2MB")),
+        "S9 submit body cap widened": ("testnet/edge/public_onboarding.caddy", lambda s: s.replace("handle @public_wallet_send {\n\t\trequest_body {\n\t\t\tmax_size 32768", "handle @public_wallet_send {\n\t\trequest_body {\n\t\t\tmax_size 2MB")),
         "S9 submit content type removed": ("testnet/edge/public_onboarding.caddy", lambda s: s.replace("\t\theader Content-Type application/json\n", "")),
         "S9 submit gate removed": ("testnet/edge/public_onboarding.caddy", lambda s: s.replace("path /api/wallet/send\n\t\tvars {env.PUBLIC_READONLY_API} on", "path /api/wallet/send")),
         "S9 nonce path widened": ("testnet/edge/public_onboarding.caddy", lambda s: s.replace("^/api/wallet/0x[0-9a-f]{40}/nonce$", "^/api/wallet/.*/nonce$")),
@@ -1657,7 +1667,15 @@ def self_test() -> None:
         ),
         "wallet security-key actions dropped from their zone": (
             "testnet/edge/public_onboarding.caddy",
-            lambda s: s.replace("path /api/wallet/security-key/actions /api/wallet/send-allowlist/actions\n", "path /api/wallet/send-allowlist/actions\n"),
+            lambda s: s.replace("path /api/wallet/security-key/actions /api/wallet/send-allowlist/actions /api/wallet/tagged-key/upgrade\n", "path /api/wallet/send-allowlist/actions /api/wallet/tagged-key/upgrade\n"),
+        ),
+        "wallet tagged-key read path widened": (
+            "testnet/edge/public_onboarding.caddy",
+            lambda s: s.replace("^/api/wallet/0x[0-9a-f]{40}/tagged-key$", "^/api/wallet/[^/]+/tagged-key$"),
+        ),
+        "wallet tagged-key upgrade body cap widened": (
+            "testnet/edge/public_onboarding.caddy",
+            lambda s: s.replace("handle @public_wallet_tagged_key_upgrade {\n\t\trequest_body {\n\t\t\tmax_size 32768", "handle @public_wallet_tagged_key_upgrade {\n\t\trequest_body {\n\t\t\tmax_size 1MB"),
         ),
         "passkey notification routes dropped from notify_write": (
             "testnet/edge/public_onboarding.caddy",
