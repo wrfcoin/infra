@@ -170,12 +170,22 @@ for matcher in matchers:
                     + "notification subscription for a browser push endpoint or an ntfy topic, never an email or URL; "
                     "rate zone notify_write 10 per minute per IP"
                 )
-            # Account protections (core4 security_key_spend + send_allowlist): owner-signed actions.
-            if matcher["name"] in ("public_wallet_security_key_actions", "public_wallet_send_allowlist_actions"):
+            # Account protections & post-quantum key upgrades (core4 security_key_spend, send_allowlist, pq_hybrid_sig_v1).
+            if matcher["name"] in (
+                "public_wallet_security_key_actions",
+                "public_wallet_send_allowlist_actions",
+                "public_wallet_tagged_key_upgrade",
+            ):
                 auth = (
                     "wallet JWT (own account only; the edge proxies it only with an `Authorization: Bearer` header); "
-                    "an owner-signed account-protection action the backend relays to the node; body at most "
-                    + ("32 KiB" if matcher["name"] == "public_wallet_security_key_actions" else "16 KiB")
+                    + (
+                        "a dual-authorized post-quantum key upgrade the backend relays to the node; body at most 32 KiB"
+                        if matcher["name"] == "public_wallet_tagged_key_upgrade"
+                        else (
+                            "an owner-signed account-protection action the backend relays to the node; body at most "
+                            + ("32 KiB" if matcher["name"] == "public_wallet_security_key_actions" else "16 KiB")
+                        )
+                    )
                     + "; rate zone wallet_protection_actions 5 per minute per IP"
                 )
             # Owner ruling 2026-10-24: the phone app's station registration and reading upload POSTs.

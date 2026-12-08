@@ -85,10 +85,15 @@ services:
       reads are mounted at enhanced_unified_api_optimized.ts:1626 and currently
       return explicit 501 unavailable responses from blockchain-routes.js:249-289.
       S9 adds POST /api/wallet/send with Bearer + application/json, no query,
-      4KiB body cap, 5 submissions/minute/client IP, and GET /api/wallet/<0x40>/nonce
+      32KiB body cap (raised from 4KiB in Stage 2D to carry hybrid ML-DSA-65/87 tagged_key_auth),
+      5 submissions/minute/client IP, and GET /api/wallet/<0x40>/nonce
       with Bearer and no query. Both require PUBLIC_READONLY_API=on exactly;
       default OFF remains unchanged. Backend binds JWT sub to signed from and
       relays signed authorizations to core4 with its Contributor credential.
+      Stage 2D post-quantum hybrid upgrades (core4 pq_hybrid_sig_v1; backend#129, frontend#131,
+      mobile#108) add GET /api/wallet/<0x40 lowercase hex>/tagged-key (Bearer, own address,
+      no query) and POST /api/wallet/tagged-key/upgrade (Bearer, JSON, 32KiB, no query,
+      wallet_protection_actions zone 5/min/IP), both gated by PUBLIC_READONLY_API=on.
       Account protections (core4 security_key_spend + send_allowlist; frontend#55) add four
       wallet-Bearer routes, exact paths, no query: GET /api/wallet/<0x40 lowercase hex>/security-key
       and /send-allowlist (own address only; the allowlist read uses the backend's Reader

@@ -885,7 +885,8 @@
 		reverse_proxy wrfcoin-testnet-backend:4001
 	}
 
-	# S9: signed transparent transfer relay; backend binds JWT sub to signed from.
+	# S9 + Stage 2D PQ: signed transparent transfer relay (classical Ed25519 or hybrid
+	# ML-DSA-65/87 `tagged_key_auth`, up to ~15 KiB JSON); backend binds JWT sub to signed from.
 	@public_wallet_send {
 		method POST
 		path /api/wallet/send
@@ -896,7 +897,7 @@
 	}
 	handle @public_wallet_send {
 		request_body {
-			max_size 4096
+			max_size 32768
 		}
 		reverse_proxy wrfcoin-testnet-backend:4001
 	}
@@ -963,6 +964,35 @@
 	handle @public_wallet_send_allowlist_actions {
 		request_body {
 			max_size 16384
+		}
+		reverse_proxy wrfcoin-testnet-backend:4001
+	}
+
+	# Post-quantum hybrid account status & upgrade (core4 pq_hybrid_sig_v1, Stage 2D;
+	# backend#129, frontend#131, mobile#108). Same shape as security-key: wallet JWT Bearer
+	# required (backend binds JWT sub to address/account), exact paths, no query, 32 KiB JSON
+	# body cap matching core4's route limit, counted by wallet_protection_actions.
+	@public_wallet_tagged_key {
+		method GET
+		path_regexp ^/api/wallet/0x[0-9a-f]{40}/tagged-key$
+		vars {env.PUBLIC_READONLY_API} on
+		expression `{query} == ""`
+		header Authorization "Bearer *"
+	}
+	handle @public_wallet_tagged_key {
+		reverse_proxy wrfcoin-testnet-backend:4001
+	}
+	@public_wallet_tagged_key_upgrade {
+		method POST
+		path /api/wallet/tagged-key/upgrade
+		vars {env.PUBLIC_READONLY_API} on
+		expression `{query} == ""`
+		header Authorization "Bearer *"
+		header Content-Type application/json
+	}
+	handle @public_wallet_tagged_key_upgrade {
+		request_body {
+			max_size 32768
 		}
 		reverse_proxy wrfcoin-testnet-backend:4001
 	}
@@ -1673,7 +1703,7 @@
 		zone wallet_protection_actions {
 			match {
 				method POST
-				path /api/wallet/security-key/actions /api/wallet/send-allowlist/actions
+				path /api/wallet/security-key/actions /api/wallet/send-allowlist/actions /api/wallet/tagged-key/upgrade
 			}
 			key {client_ip}
 			events 5
