@@ -27,7 +27,7 @@ gunicorn>=27.0.1
 prometheus-client==0.26.0
 
 # Security
-cryptography>=50.0.2
+cryptography>=51.0.1
 
 # Development dependencies (for debugging)
 # pdb==0.1  # Remove this line - pdb is built into Python
