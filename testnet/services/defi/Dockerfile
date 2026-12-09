@@ -1,5 +1,5 @@
 # rust:1.88-bookworm (multi-arch index digest, resolved 2026-10-05; same digest as infra/docker/Dockerfile.storage)
-FROM rust:1.99-bookworm@sha256:e6f2cff35d0f309acf8433b4f05878ed77092602c5065cc81801177da0bb3a9c AS builder
+FROM rust:1.100-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85 AS builder
 WORKDIR /src
 ARG DEFI_REVISION
 COPY .cache/source/ /src/
