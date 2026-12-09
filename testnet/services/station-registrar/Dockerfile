@@ -10,7 +10,7 @@
 
 # node:24-slim (Debian bookworm): the CLI is a glibc binary and links libssl.
 # The service has no npm dependencies, so there is no install stage.
-FROM node:24-slim@sha256:ba849c60be29959425b8734d57b8b4b7d56f98edd9504c9af091d5281095a71e
+FROM node:24-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
