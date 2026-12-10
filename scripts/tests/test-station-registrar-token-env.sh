@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# The station registrar gets the scoped WRFCOIN_REGISTRAR_TOKEN, not a copy of
+# the operator token: compose hands the one env-file value to wrfcoin-node and to
+# the registrar, falls back to the old STATION_REGISTRAR_NODE_TOKEN line only
+# while the new one is unset, and check-env-completeness.sh refuses a reused or
+# short registrar token and warns about a leftover operator-token copy.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+COMPOSE="$ROOT/testnet/docker-compose.testnet.yml"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+
+REGISTRAR=render-only-registrar-0123456789abcdef0123456789abcdef
+compose_env=(
+  env -i "PATH=$PATH" HOME="${HOME:-/tmp}"
+  POSTGRES_PASSWORD=ci REDIS_PASSWORD=ci JWT_SECRET=ci
+  OAUTH_STATE_SECRET=ci RPC_API_KEY=ci ADMIN_TOKEN=ci
+  N8N_WEBHOOK_SECRET=ci GRAFANA_ADMIN_PASSWORD=ci
+  WRFCOIN_OPERATOR_TOKEN=operator-ci WRFCOIN_CONTRIBUTOR_TOKEN=contributor-ci
+  WRFCOIN_HSM_PIN=ci WRFCOIN_HSM_SO_PIN=ci
+  WRFCOIN_P2P_EXTERNAL_ADDR=/ip4/198.51.100.7/tcp/9000
+  WRFCOIN_SEED_P2P_EXTERNAL_ADDR=/ip4/203.0.113.9/tcp/9000
+)
+render() {
+  # compose_env is the `env -i VAR=value ...` prefix array defined above (assignments only).
+  # dynamic-payload-reviewed: registrar-token-render-env-prefix
+  "${compose_env[@]}" "$@" bash "$ROOT/testnet/tests/render-testnet-compose.sh" -f "$COMPOSE" \
+    --profile station-registrar config --format json
+}
+
+echo unset_means_off
+render > "$TMP/unset.json"
+jq -e '
+  .services["wrfcoin-node"].environment.WRFCOIN_REGISTRAR_TOKEN == "" and
+  .services["wrfcoin-station-registrar"].environment.STATION_REGISTRAR_NODE_TOKEN == ""
+' "$TMP/unset.json" >/dev/null
+
+echo scoped_token_reaches_node_and_registrar_only
+render WRFCOIN_REGISTRAR_TOKEN="$REGISTRAR" STATION_REGISTRAR_NODE_TOKEN=operator-ci > "$TMP/scoped.json"
+jq -e --arg t "$REGISTRAR" '
+  .services["wrfcoin-node"].environment.WRFCOIN_REGISTRAR_TOKEN == $t and
+  .services["wrfcoin-station-registrar"].environment.STATION_REGISTRAR_NODE_TOKEN == $t and
+  ([.services | to_entries[] | select(.key != "wrfcoin-node" and .key != "wrfcoin-station-registrar")
+    | .value.environment // {} | to_entries[] | select(.value == $t)] | length) == 0
+' "$TMP/scoped.json" >/dev/null
+
+echo old_copy_used_only_while_unset
+render STATION_REGISTRAR_NODE_TOKEN=operator-ci > "$TMP/legacy.json"
+jq -e '
+  .services["wrfcoin-station-registrar"].environment.STATION_REGISTRAR_NODE_TOKEN == "operator-ci" and
+  .services["wrfcoin-node"].environment.WRFCOIN_REGISTRAR_TOKEN == ""
+' "$TMP/legacy.json" >/dev/null
+
+check() {
+  cp "$ROOT/testnet/.env.testnet.example" "$TMP/$1.env"
+  sed -i 's/^WRFCOIN_OPERATOR_TOKEN=.*/WRFCOIN_OPERATOR_TOKEN=operator-token-0123456789abcdef0123456789/' "$TMP/$1.env"
+  shift_name=$1; shift
+  for line in "$@"; do echo "$line" >> "$TMP/$shift_name.env"; done
+  set +e
+  bash "$ROOT/testnet/check-env-completeness.sh" -f "$COMPOSE" --env "$TMP/$shift_name.env" >"$TMP/$shift_name.out" 2>&1
+  echo $? > "$TMP/$shift_name.rc"
+  set -e
+}
+
+echo registrar_token_must_not_reuse_operator
+check reuse WRFCOIN_REGISTRAR_TOKEN=operator-token-0123456789abcdef0123456789
+grep -Fq 'WRFCOIN_REGISTRAR_TOKEN must differ from WRFCOIN_OPERATOR_TOKEN' "$TMP/reuse.out"
+[[ "$(cat "$TMP/reuse.rc")" -ne 0 ]]
+
+echo short_registrar_token_fails
+check short WRFCOIN_REGISTRAR_TOKEN=short
+grep -Fq 'WRFCOIN_REGISTRAR_TOKEN: shorter than 32 characters' "$TMP/short.out"
+[[ "$(cat "$TMP/short.rc")" -ne 0 ]]
+
+echo leftover_operator_copy_warns
+check leftover "WRFCOIN_REGISTRAR_TOKEN=$REGISTRAR" STATION_REGISTRAR_NODE_TOKEN=operator-token-0123456789abcdef0123456789
+grep -Fq 'STATION_REGISTRAR_NODE_TOKEN: still a copy of WRFCOIN_OPERATOR_TOKEN but unused' "$TMP/leftover.out"
+if grep -Fq 'WRFCOIN_REGISTRAR_TOKEN must differ' "$TMP/leftover.out"; then exit 1; fi
+if grep -Fq 'WRFCOIN_REGISTRAR_TOKEN: shorter' "$TMP/leftover.out"; then exit 1; fi
+
+echo REGISTRAR_TOKEN_ENV_TESTS=PASS

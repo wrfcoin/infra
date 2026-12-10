@@ -452,6 +452,29 @@ if [ -n "$operator_token" ] && [ "$operator_token" = "$contributor_token" ]; the
   echo "  UNSAFE AUTHORITY: WRFCOIN_CONTRIBUTOR_TOKEN must differ from WRFCOIN_OPERATOR_TOKEN"
   missing=$((missing + 1))
 fi
+# The station registrar's scoped token. The node ignores a short one or a copy
+# of another token, and the registrar is then refused (403) on every call.
+registrar_token=$(sed -n 's/^WRFCOIN_REGISTRAR_TOKEN=//p' "$ENV_FILE" | tail -n 1)
+if [ -n "$registrar_token" ]; then
+  for other in WRFCOIN_OPERATOR_TOKEN WRFCOIN_CONTRIBUTOR_TOKEN WRFCOIN_ORACLE_TOKEN WRFCOIN_READER_TOKEN; do
+    if [ "$registrar_token" = "$(sed -n "s/^${other}=//p" "$ENV_FILE" | tail -n 1)" ]; then
+      echo "  UNSAFE AUTHORITY: WRFCOIN_REGISTRAR_TOKEN must differ from ${other}"
+      missing=$((missing + 1))
+    fi
+  done
+  if [ "${#registrar_token}" -lt 32 ]; then
+    echo "  FAIL  WRFCOIN_REGISTRAR_TOKEN: shorter than 32 characters; the node ignores it"
+    missing=$((missing + 1))
+  fi
+fi
+legacy_registrar_token=$(sed -n 's/^STATION_REGISTRAR_NODE_TOKEN=//p' "$ENV_FILE" | tail -n 1)
+if [ -n "$legacy_registrar_token" ] && [ "$legacy_registrar_token" = "$operator_token" ]; then
+  if [ -n "$registrar_token" ]; then
+    echo "  WARN  STATION_REGISTRAR_NODE_TOKEN: still a copy of WRFCOIN_OPERATOR_TOKEN but unused (WRFCOIN_REGISTRAR_TOKEN is set); delete the line"
+  else
+    echo "  WARN  STATION_REGISTRAR_NODE_TOKEN: a copy of WRFCOIN_OPERATOR_TOKEN (migration fallback); set WRFCOIN_REGISTRAR_TOKEN, then delete this line"
+  fi
+fi
 
 echo
 if [ "$missing" -eq 0 ]; then
