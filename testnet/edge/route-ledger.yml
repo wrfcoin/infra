@@ -185,6 +185,12 @@ services:
       public_read; the two writes also in their own forecast_write zone (10/min per client), the
       per-visitor guard on the one Contributor credential the backend relays every visitor's commit
       under. The backend answers 404 until WEBSITE_FORECAST_ENABLED=true.
+      Bucket forecasts (epic 14, backend#133; frontend /forecast/daily-high), points only, behind the same
+      gate, exact paths: GET /api/bucket-forecasts/status and /questions (public, no query); GET
+      /api/bucket-forecasts/leaderboard with exactly window=7 or window=30 (public); GET
+      /api/bucket-forecasts/mine and POST /api/bucket-forecasts/forecast (JSON, 2 KiB) with a wallet Bearer,
+      no query. All five count in public_read; the write reaches no node (the backend stores it and limits
+      20 writes per 10 min per wallet). The backend answers 404 until BUCKET_FORECASTS_ENABLED=true.
       Admission source tests do not establish deployment or settlement.
       Everything else 404s at the edge. GET /api/weather/stations stays OFF:
       backend#1113 strips owner/reward fields, but the anonymous response still

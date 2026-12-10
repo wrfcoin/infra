@@ -1654,6 +1654,34 @@ WEBSITE_FORECAST_CASES = (
     ("GET", f"{_WF}/x/../status", (), 400),
 )
 
+# Epic 14 bucket forecasts (backend#133 bucket-forecast-routes.ts, frontend /forecast/daily-high): public
+# status, questions and leaderboard (only window=7 or window=30); own list and the forecast write with a wallet
+# Bearer; JSON write; exact paths, no other query. Points only.
+_BF = "/api/bucket-forecasts"
+BUCKET_FORECAST_CASES = (
+    ("GET", f"{_BF}/status", (), 502),
+    ("GET", f"{_BF}/questions", (), 502),
+    ("GET", f"{_BF}/leaderboard?window=7", (), 502),
+    ("GET", f"{_BF}/leaderboard?window=30", (), 502),
+    ("GET", f"{_BF}/mine", PARITY_BEARER, 502),
+    ("POST", f"{_BF}/forecast", _BJ, 502),
+    ("GET", f"{_BF}/mine", (), 404),  # the own list needs the wallet bearer
+    ("POST", f"{_BF}/forecast", _JSON, 404),  # the write needs the wallet bearer
+    ("POST", f"{_BF}/forecast", PARITY_BEARER, 404),  # JSON only
+    ("GET", f"{_BF}/leaderboard", (), 404),  # the frontend always names the window
+    ("GET", f"{_BF}/leaderboard?window=9", (), 404),
+    ("GET", f"{_BF}/leaderboard?window=7&x=1", (), 404),
+    ("GET", f"{_BF}/questions?day=2026-12-11", (), 404),
+    ("GET", f"{_BF}/status?x=1", (), 404),
+    ("GET", f"{_BF}/mine?limit=5", PARITY_BEARER, 404),
+    ("POST", f"{_BF}/forecast?x=1", _BJ, 404),
+    ("GET", _BF, (), 404),
+    ("GET", f"{_BF}/forecast", (), 404),
+    ("PUT", f"{_BF}/forecast", _BJ, 404),
+    ("POST", f"{_BF}/settle", _BJ, 404),  # settling is the backend job's, never a public route
+    ("GET", f"{_BF}/x/../status", (), 400),
+)
+
 # Epic 8 station owner reads (backend station-owner-insights-routes.ts): the 30-day comparison and the
 # private "has this station moved?" hint. Wallet Bearer, alias only, exact path, GET only, no query.
 _SO = "/api/stations/st_0123456789ab"
@@ -2025,6 +2053,8 @@ def main() -> None:
         prove_parity_reads(f"{label}-duels", text, port, "on", DUEL_CASES, 16)
         prove_parity_reads(f"{label}-website-forecasts-gate", text, port, None, WEBSITE_FORECAST_CASES[:4], 12)
         prove_parity_reads(f"{label}-website-forecasts", text, port, "on", WEBSITE_FORECAST_CASES, 8)
+        prove_parity_reads(f"{label}-bucket-forecasts-gate", text, port, None, BUCKET_FORECAST_CASES[:6], 12)
+        prove_parity_reads(f"{label}-bucket-forecasts", text, port, "on", BUCKET_FORECAST_CASES, 8)
         prove_parity_reads(f"{label}-bond-admission-gate", text, port, None, BOND_ADMISSION_CASES[:2], 12)
         prove_parity_reads(f"{label}-bond-admission", text, port, "on", BOND_ADMISSION_CASES, 6)
         prove_parity_reads(f"{label}-station-registrar-gate", text, port, None, STATION_REGISTRAR_CASES[:2], 3)
@@ -2077,6 +2107,15 @@ def main() -> None:
             caddy_src.replace("path /api/forecasts/submit\n\t\tvars {env.PUBLIC_READONLY_API} on\n\t\texpression `{query} == \"\"`\n\t\theader Authorization \"Bearer *\"\n",
                               "path /api/forecasts/submit\n\t\tvars {env.PUBLIC_READONLY_API} on\n\t\texpression `{query} == \"\"`\n"),
             WEBSITE_FORECAST_CASES,
+        ),
+        "bucket forecast write without a wallet bearer": (
+            caddy_src.replace("path /api/bucket-forecasts/forecast\n\t\tvars {env.PUBLIC_READONLY_API} on\n\t\texpression `{query} == \"\"`\n\t\theader Authorization \"Bearer *\"\n",
+                              "path /api/bucket-forecasts/forecast\n\t\tvars {env.PUBLIC_READONLY_API} on\n\t\texpression `{query} == \"\"`\n"),
+            BUCKET_FORECAST_CASES,
+        ),
+        "bucket leaderboard query lock widened": (
+            caddy_src.replace("expression `{query} == \"window=7\" || {query} == \"window=30\"`", "expression `{query} != \"x\"`"),
+            BUCKET_FORECAST_CASES,
         ),
         "bond admission query lock removed": (
             caddy_src.replace("path /api/bond-admission\n\t\tvars {env.PUBLIC_READONLY_API} on\n\t\texpression `{query} == \"\"`\n",

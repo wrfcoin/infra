@@ -279,6 +279,13 @@ EXPECTED = {
     "public_forecasts_mine": ("GET", "path /api/forecasts/mine", BACKEND),
     "public_forecasts_draft": ("POST", "path /api/forecasts/draft", ("request_body {", "max_size 2048", "}", *BACKEND)),
     "public_forecasts_submit": ("POST", "path /api/forecasts/submit", ("request_body {", "max_size 8192", "}", *BACKEND)),
+    # Epic 14 bucket forecasts (backend#133, points only): public status, questions and leaderboard; own list
+    # and the forecast write need a wallet Bearer; the write is JSON capped at the backend's own 2 KiB.
+    "public_readonly_bucket_status": ("GET", "path /api/bucket-forecasts/status", BACKEND),
+    "public_readonly_bucket_questions": ("GET", "path /api/bucket-forecasts/questions", BACKEND),
+    "public_readonly_bucket_leaderboard": ("GET", "path /api/bucket-forecasts/leaderboard", BACKEND),
+    "public_bucket_mine": ("GET", "path /api/bucket-forecasts/mine", BACKEND),
+    "public_bucket_forecast": ("POST", "path /api/bucket-forecasts/forecast", ("request_body {", "max_size 2048", "}", *BACKEND)),
     # Station theft protection (core4#3345/#3347, infra#1095). Both address a station by its public
     # ALIAS only (st_ + 12 lowercase hex), with no query string. The relay is a POST (the backend
     # authenticates per kind and never signs or alters the tx) behind an 8 KiB body cap and its own
@@ -432,6 +439,11 @@ GATED = frozenset({
     "public_forecasts_mine",
     "public_forecasts_draft",
     "public_forecasts_submit",
+    "public_readonly_bucket_status",
+    "public_readonly_bucket_questions",
+    "public_readonly_bucket_leaderboard",
+    "public_bucket_mine",
+    "public_bucket_forecast",
     "public_readonly_network_nodes",
     "public_readonly_network_status",
     "public_readonly_competitions",
@@ -494,9 +506,11 @@ BEARER_LOCK = {
     "station_owner_site_check": 'header Authorization "Bearer *"',
     "public_forecasts_draft": 'header Authorization "Bearer *"',
     "public_forecasts_submit": 'header Authorization "Bearer *"',
+    "public_bucket_mine": 'header Authorization "Bearer *"',
+    "public_bucket_forecast": 'header Authorization "Bearer *"',
 }
 # JSON-body writes: the matcher also pins Content-Type (last directive).
-JSON_BODY = frozenset({"public_wallet_send", "public_wallet_send_passkey", "wolfram_reading_check", "public_notifications_subscribe", "public_forecast_check_submit", "public_challenges_write", "public_duels_write", "public_duel_record", "public_forecasts_draft", "public_forecasts_submit", "public_bond_admission", "public_node_address_publish", "public_station_registrar_request", "public_notifications_unsubscribe",
+JSON_BODY = frozenset({"public_wallet_send", "public_wallet_send_passkey", "wolfram_reading_check", "public_notifications_subscribe", "public_forecast_check_submit", "public_challenges_write", "public_duels_write", "public_duel_record", "public_forecasts_draft", "public_forecasts_submit", "public_bucket_forecast", "public_bond_admission", "public_node_address_publish", "public_station_registrar_request", "public_notifications_unsubscribe",
     "public_notifications_passkey_challenge", "public_notifications_passkey_subscribe", "public_notifications_passkey_unsubscribe",
     "public_wallet_security_key_actions", "public_wallet_send_allowlist_actions", "public_wallet_tagged_key_upgrade",
     "public_governance_advisory_actions",
@@ -579,6 +593,12 @@ READONLY_QUERY_LOCK = {
     "public_forecasts_mine": 'expression `{query} == ""`',
     "public_forecasts_draft": 'expression `{query} == ""`',
     "public_forecasts_submit": 'expression `{query} == ""`',
+    "public_readonly_bucket_status": 'expression `{query} == ""`',
+    "public_readonly_bucket_questions": 'expression `{query} == ""`',
+    # frontend bucketLeaderboardPath(): exactly window=7 or window=30, never anything else.
+    "public_readonly_bucket_leaderboard": 'expression `{query} == "window=7" || {query} == "window=30"`',
+    "public_bucket_mine": 'expression `{query} == ""`',
+    "public_bucket_forecast": 'expression `{query} == ""`',
     "public_readonly_network_nodes": 'expression `{query} == ""`',
     "public_readonly_network_status": 'expression `{query} == ""`',
     # frontend COMPETITIONS_PATH / COMPETITION_CURRENT_PATH / competitionWeekPath(): never a query.
@@ -806,6 +826,7 @@ def verify(root: Path = ROOT) -> None:
         "PUBLIC_READONLY_API",
         "station owner-action relay",
         "phone station registration and reading upload",
+        "Bucket forecasts (epic 14, backend#133",
     ):
         if ledger_entry not in ledger:
             raise AssertionError(f"route ledger is missing: {ledger_entry}")
@@ -874,7 +895,7 @@ def verify(root: Path = ROOT) -> None:
         ],
         "public_read": [
             "match {",
-            "path /api/faucet/bond-grants /api/blockchain/* /api/weather/coverage-zones /api/build /api/capabilities /api/stations/* /api/weather/leaderboard /api/earnings/leaderboard /api/operators/c_*/profile /api/wallet/* /api/governance/* /api/public/balance/* /api/public/station-history/* /api/forecasters /api/forecasters/c_* /api/explorer/summary /api/proofs/* /api/network/nodes /api/competitions /api/competitions/* /api/notifications/config /api/calibration-certificates/station/* /api/forecast-verification/* /api/challenges /api/challenges/* /api/duels /api/duels/* /api/forecasts/* /api/bond-admission/recent /api/claim-mailbox/claims/* /api/public/network-status /api/station-registrar/requests/*",
+            "path /api/faucet/bond-grants /api/blockchain/* /api/weather/coverage-zones /api/build /api/capabilities /api/stations/* /api/weather/leaderboard /api/earnings/leaderboard /api/operators/c_*/profile /api/wallet/* /api/governance/* /api/public/balance/* /api/public/station-history/* /api/forecasters /api/forecasters/c_* /api/explorer/summary /api/proofs/* /api/network/nodes /api/competitions /api/competitions/* /api/notifications/config /api/calibration-certificates/station/* /api/forecast-verification/* /api/challenges /api/challenges/* /api/duels /api/duels/* /api/forecasts/* /api/bucket-forecasts/* /api/bond-admission/recent /api/claim-mailbox/claims/* /api/public/network-status /api/station-registrar/requests/*",
             "}",
             "key {client_ip}",
             "events 30",
@@ -1845,6 +1866,19 @@ def self_test() -> None:
         "forecast status ungated": (
             "testnet/edge/public_onboarding.caddy",
             lambda s: s.replace("path /api/forecasts/status\n\t\tvars {env.PUBLIC_READONLY_API} on\n", "path /api/forecasts/status\n"),
+        ),
+        "bucket leaderboard query lock widened": (
+            "testnet/edge/public_onboarding.caddy",
+            lambda s: s.replace('expression `{query} == "window=7" || {query} == "window=30"`', 'expression `{query} != "x"`'),
+        ),
+        "bucket forecast write without a wallet bearer": (
+            "testnet/edge/public_onboarding.caddy",
+            lambda s: s.replace('path /api/bucket-forecasts/forecast\n\t\tvars {env.PUBLIC_READONLY_API} on\n\t\texpression `{query} == ""`\n\t\theader Authorization "Bearer *"\n',
+                                'path /api/bucket-forecasts/forecast\n\t\tvars {env.PUBLIC_READONLY_API} on\n\t\texpression `{query} == ""`\n'),
+        ),
+        "bucket forecast body cap raised": (
+            "testnet/edge/public_onboarding.caddy",
+            lambda s: s.replace("handle @public_bucket_forecast {\n\t\trequest_body {\n\t\t\tmax_size 2048", "handle @public_bucket_forecast {\n\t\trequest_body {\n\t\t\tmax_size 1048576"),
         ),
         "forecast write zone loosened": (
             "testnet/edge/public_onboarding.caddy",

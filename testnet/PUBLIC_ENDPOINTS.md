@@ -117,6 +117,11 @@ The node's checked first-tranche route contract is supplied by core4 draft PR #3
 | `GET` | `/api/forecasts/mine` | wallet JWT (own address only); read-only; the edge proxies it only when the request carries an `Authorization: Bearer` header; **OFF unless the edge env has `PUBLIC_READONLY_API=on`** (compose default off); query string must be exactly none (anything else 404s) |
 | `POST` | `/api/forecasts/draft` | wallet JWT (own address only); read-only; the edge proxies it only when the request carries an `Authorization: Bearer` header; **OFF unless the edge env has `PUBLIC_READONLY_API=on`** (compose default off); query string must be exactly none (anything else 404s) |
 | `POST` | `/api/forecasts/submit` | wallet JWT (own address only); read-only; the edge proxies it only when the request carries an `Authorization: Bearer` header; **OFF unless the edge env has `PUBLIC_READONLY_API=on`** (compose default off); query string must be exactly none (anything else 404s) |
+| `GET` | `/api/bucket-forecasts/status` | none/read-only; **OFF unless the edge env has `PUBLIC_READONLY_API=on`** (compose default off); query string must be exactly none (anything else 404s) |
+| `GET` | `/api/bucket-forecasts/questions` | none/read-only; **OFF unless the edge env has `PUBLIC_READONLY_API=on`** (compose default off); query string must be exactly none (anything else 404s) |
+| `GET` | `/api/bucket-forecasts/leaderboard` | none/read-only; **OFF unless the edge env has `PUBLIC_READONLY_API=on`** (compose default off); query string must be exactly `window=7` or `window=30` (anything else 404s) |
+| `GET` | `/api/bucket-forecasts/mine` | wallet JWT (own address only); read-only; the edge proxies it only when the request carries an `Authorization: Bearer` header; **OFF unless the edge env has `PUBLIC_READONLY_API=on`** (compose default off); query string must be exactly none (anything else 404s) |
+| `POST` | `/api/bucket-forecasts/forecast` | wallet JWT (own address only); read-only; the edge proxies it only when the request carries an `Authorization: Bearer` header; **OFF unless the edge env has `PUBLIC_READONLY_API=on`** (compose default off); query string must be exactly none (anything else 404s) |
 
 ## Tailnet only
 

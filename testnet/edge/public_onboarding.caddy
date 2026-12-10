@@ -1621,6 +1621,67 @@
 		reverse_proxy wrfcoin-testnet-backend:4001
 	}
 
+	# Bucket forecasts (epic 14; backend#133 bucket-forecast-routes.ts, frontend /forecast/daily-high), points
+	# only. Status and questions are public with no query; the leaderboard admits exactly window=7 or window=30
+	# (frontend bucketLeaderboardPath); the caller's own list and the forecast write need a wallet login Bearer
+	# (the backend reads the forecaster and wallet kind from it). The write is JSON, 2 KiB (the backend's cap),
+	# and reaches no node. 404 until BUCKET_FORECASTS_ENABLED=true.
+	@public_readonly_bucket_status {
+		method GET
+		path /api/bucket-forecasts/status
+		vars {env.PUBLIC_READONLY_API} on
+		expression `{query} == ""`
+	}
+	handle @public_readonly_bucket_status {
+		reverse_proxy wrfcoin-testnet-backend:4001
+	}
+
+	@public_readonly_bucket_questions {
+		method GET
+		path /api/bucket-forecasts/questions
+		vars {env.PUBLIC_READONLY_API} on
+		expression `{query} == ""`
+	}
+	handle @public_readonly_bucket_questions {
+		reverse_proxy wrfcoin-testnet-backend:4001
+	}
+
+	@public_readonly_bucket_leaderboard {
+		method GET
+		path /api/bucket-forecasts/leaderboard
+		vars {env.PUBLIC_READONLY_API} on
+		expression `{query} == "window=7" || {query} == "window=30"`
+	}
+	handle @public_readonly_bucket_leaderboard {
+		reverse_proxy wrfcoin-testnet-backend:4001
+	}
+
+	@public_bucket_mine {
+		method GET
+		path /api/bucket-forecasts/mine
+		vars {env.PUBLIC_READONLY_API} on
+		expression `{query} == ""`
+		header Authorization "Bearer *"
+	}
+	handle @public_bucket_mine {
+		reverse_proxy wrfcoin-testnet-backend:4001
+	}
+
+	@public_bucket_forecast {
+		method POST
+		path /api/bucket-forecasts/forecast
+		vars {env.PUBLIC_READONLY_API} on
+		expression `{query} == ""`
+		header Authorization "Bearer *"
+		header Content-Type application/json
+	}
+	handle @public_bucket_forecast {
+		request_body {
+			max_size 2048
+		}
+		reverse_proxy wrfcoin-testnet-backend:4001
+	}
+
 	# Direct submission, trusted operator families, and all future API routes
 	# fail closed before frontend nginx can proxy them to the backend.
 	handle /api/* {
@@ -1733,7 +1794,7 @@
 		# is already counted by the onboarding zone above).
 		zone public_read {
 			match {
-				path /api/faucet/bond-grants /api/blockchain/* /api/weather/coverage-zones /api/build /api/capabilities /api/stations/* /api/weather/leaderboard /api/earnings/leaderboard /api/operators/c_*/profile /api/wallet/* /api/governance/* /api/public/balance/* /api/public/station-history/* /api/forecasters /api/forecasters/c_* /api/explorer/summary /api/proofs/* /api/network/nodes /api/competitions /api/competitions/* /api/notifications/config /api/calibration-certificates/station/* /api/forecast-verification/* /api/challenges /api/challenges/* /api/duels /api/duels/* /api/forecasts/* /api/bond-admission/recent /api/claim-mailbox/claims/* /api/public/network-status /api/station-registrar/requests/*
+				path /api/faucet/bond-grants /api/blockchain/* /api/weather/coverage-zones /api/build /api/capabilities /api/stations/* /api/weather/leaderboard /api/earnings/leaderboard /api/operators/c_*/profile /api/wallet/* /api/governance/* /api/public/balance/* /api/public/station-history/* /api/forecasters /api/forecasters/c_* /api/explorer/summary /api/proofs/* /api/network/nodes /api/competitions /api/competitions/* /api/notifications/config /api/calibration-certificates/station/* /api/forecast-verification/* /api/challenges /api/challenges/* /api/duels /api/duels/* /api/forecasts/* /api/bucket-forecasts/* /api/bond-admission/recent /api/claim-mailbox/claims/* /api/public/network-status /api/station-registrar/requests/*
 			}
 			key {client_ip}
 			events 30
