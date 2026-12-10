@@ -767,3 +767,81 @@ test('a chain read failure at release is a wait, not a skip', async () => {
   assert.deepEqual(await realGet.tick(), { action: 'wait', reason: 'chain' });
   assert.equal(s.cli.calls.filter((c) => c.includes('--key-file')).length, 0);
 });
+
+// Copies the one website record posted over HTTP into `count` held records,
+// each from its own owner and each older than anything posted later.
+async function seedWebBacklog(s, count, { ownerFor = () => owner() } = {}) {
+  await withServer(s.service, async (base) => {
+    assert.equal((await postWeb(base, webBody(webRow()))).status, 202);
+  });
+  const owners = [];
+  await s.store.transact(T0, (records) => {
+    const template = records.find((r) => r.kind === 'web');
+    records.splice(records.indexOf(template), 1);
+    for (let i = 0; i < count; i += 1) {
+      const who = ownerFor(i);
+      owners.push(who);
+      const stationId = `pws-${crypto.randomBytes(8).toString('hex')}`;
+      records.push({
+        ...template,
+        stationId,
+        owner: who,
+        deviceHash: crypto.randomBytes(32).toString('hex'),
+        acceptedAt: T0 - 1000 + i,
+        releaseAt: T0 - 1000 + i,
+        row: { ...template.row, station_id: stationId, owner_address: who },
+      });
+    }
+  });
+  return owners;
+}
+
+test('more blocked website records than one scan holds do not hide an eligible phone record', async () => {
+  const s = webSetup({ STATION_REGISTRAR_WEB_PER_OWNER: '1' });
+  const owners = await seedWebBacklog(s, 40);
+  // Every website owner reached their limit during the hold.
+  s.chain.stations = owners.map((o) => ({ hardware_model: 'personal-weather-station', is_active: true, owner_address: o }));
+  s.clock.now = (T0 + 10) * 1000;
+  const phoneRow = row();
+  await withServer(s.service, async (base) => {
+    assert.equal((await post(base, phoneRow, '198.51.100.50')).status, 202);
+  });
+  s.clock.now = (T0 + 86400 + 10) * 1000;
+  const step = await s.service.tick();
+  assert.deepEqual(step, { action: 'submitted', stationId: phoneRow.station_id });
+  assert.equal(s.store.snapshot().filter((r) => r.kind === 'web' && r.status === 'held').length, 40);
+});
+
+test('an eligible website record behind more blocked ones than one scan holds is reached', async () => {
+  const s = webSetup({ STATION_REGISTRAR_WEB_PER_OWNER: '1' });
+  const owners = await seedWebBacklog(s, 40);
+  // The first 39 owners are at their limit; the 40th (the youngest record) is not.
+  s.chain.stations = owners.slice(0, 39).map((o) => ({ hardware_model: 'personal-weather-station', is_active: true, owner_address: o }));
+  s.clock.now = (T0 + 86400) * 1000;
+  const youngest = s.store.snapshot().filter((r) => r.kind === 'web').sort((a, b) => b.acceptedAt - a.acceptedAt)[0];
+  const actions = [];
+  for (let i = 0; i < 3; i += 1) {
+    const step = await s.service.tick();
+    actions.push(step.action);
+    if (step.action === 'submitted') {
+      assert.equal(step.stationId, youngest.stationId);
+      break;
+    }
+  }
+  assert.ok(actions.includes('submitted'), `ticks were ${actions.join(',')}`);
+  assert.equal(s.cli.calls.filter((c) => c.includes('--key-file')).length, 1);
+});
+
+test('concurrent release steps sign at most one record', async () => {
+  const s = webSetup();
+  await withServer(s.service, async (base) => {
+    assert.equal((await post(base, row(), '198.51.100.60')).status, 202);
+    assert.equal((await post(base, row(), '198.51.100.61')).status, 202);
+    assert.equal((await postWeb(base, webBody(webRow()))).status, 202);
+  });
+  s.clock.now = (T0 + 86400 + 10) * 1000;
+  const steps = await Promise.all([s.service.tick(), s.service.tick(), s.service.tick()]);
+  assert.equal(steps.filter((x) => x.action === 'submitted').length, 1);
+  assert.equal(s.cli.calls.filter((c) => c.includes('--key-file')).length, 1);
+  assert.equal(s.store.snapshot().filter((r) => r.status === 'submitted').length, 1);
+});

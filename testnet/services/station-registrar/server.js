@@ -231,6 +231,9 @@ function unwrap(body) {
 function createService({ config, store, runCli, node, now = () => Date.now() }) {
   const seconds = () => Math.floor(now() / 1000);
   let ticking = false;
+  // Per kind: where the last full scan of blocked records stopped, so the next
+  // tick looks at the records behind them (see tick()).
+  const scanCursor = { phone: null, web: null };
 
   function stopped() {
     if (!config.enabled) return true;
@@ -591,18 +594,43 @@ function createService({ config, store, runCli, node, now = () => Date.now() }) 
       if (config.webEnabled && webConfigured()) {
         webReady = await chainHead({ web: true }).then(() => true, () => false);
       }
-      const candidates = records.filter((r) => r.status === 'held' && r.releaseAt <= at
-        && (policy.kindOf(r) !== 'web' || webReady))
-        .sort((a, b) => a.acceptedAt - b.acceptedAt)
-        .slice(0, MAX_CANDIDATES_PER_TICK);
-      if (candidates.length === 0) return { action: 'idle' };
+      // Oldest first; equal times keep the order they were stored in.
+      const position = new Map(records.map((r, i) => [r.stationId, i]));
+      const byAge = (a, b) => (a.acceptedAt - b.acceptedAt) || (position.get(a.stationId) - position.get(b.stationId));
+      const held = records.filter((r) => r.status === 'held' && r.releaseAt <= at
+        && (policy.kindOf(r) !== 'web' || webReady)).sort(byAge);
+      if (held.length === 0) return { action: 'idle' };
+
+      // One queue per kind, each with its own scan budget, so a backlog of
+      // blocked website records can never hide an eligible phone record, or
+      // the other way round. Within a kind, when a whole window is blocked the
+      // next tick starts after it (wrapping round), so blocked records at the
+      // front cannot hide eligible ones behind them either.
+      const windows = {};
+      for (const kind of ['phone', 'web']) {
+        const queue = held.filter((r) => policy.kindOf(r) === kind);
+        const cursor = scanCursor[kind];
+        let start = 0;
+        if (cursor && queue.length > MAX_CANDIDATES_PER_TICK) {
+          const found = queue.findIndex((r) => r.stationId === cursor.stationId);
+          start = found >= 0 ? found + 1 : queue.findIndex((r) => r.acceptedAt > cursor.acceptedAt);
+          if (start < 0 || start >= queue.length) start = 0;
+        }
+        windows[kind] = [...queue.slice(start), ...queue.slice(0, start)].slice(0, MAX_CANDIDATES_PER_TICK);
+      }
+      const candidates = [...windows.phone, ...windows.web].sort(byAge);
 
       // The oldest candidate whose ceiling allows it. A record blocked by a
-      // ceiling or an owner limit stays held and does not stop the ones behind
-      // it (a website owner at their limit must not stall phones, or the other
-      // way round). Still at most one signed per tick.
+      // ceiling or an owner limit stays held and is skipped. A kind at its
+      // ceiling, or an owner at its limit, is skipped for the rest of the
+      // tick without more reads. Still at most one signed per tick.
+      const blockedKinds = new Set();
+      const blockedOwners = new Set();
+      const ownerOf = (r) => String(r.owner || r.row?.owner_address || '').toLowerCase();
       let next = null;
       for (const candidate of candidates) {
+        const kind = policy.kindOf(candidate);
+        if (blockedKinds.has(kind) || (kind === 'web' && blockedOwners.has(ownerOf(candidate)))) continue;
         let state;
         try {
           state = await stationState(candidate.stationId);
@@ -618,11 +646,23 @@ function createService({ config, store, runCli, node, now = () => Date.now() }) 
         try {
           await assertBelowCeiling(candidate);
         } catch (error) {
-          if (error instanceof RegistrarError && error.status === 409) continue;
+          if (error instanceof RegistrarError && error.status === 409) {
+            if (error.code === 'REGISTRAR_OWNER_LIMIT') blockedOwners.add(ownerOf(candidate));
+            else blockedKinds.add(kind);
+            continue;
+          }
           return { action: 'wait', reason: 'chain' };
         }
         next = candidate;
         break;
+      }
+      for (const kind of ['phone', 'web']) {
+        const window = windows[kind];
+        if (next && policy.kindOf(next) === kind) scanCursor[kind] = null;
+        else if (!next && !blockedKinds.has(kind) && window.length === MAX_CANDIDATES_PER_TICK) {
+          const last = window[window.length - 1];
+          scanCursor[kind] = { acceptedAt: last.acceptedAt, stationId: last.stationId };
+        }
       }
       if (!next) return { action: 'wait', reason: 'ceiling' };
       if (stopped()) return { action: 'idle' };
