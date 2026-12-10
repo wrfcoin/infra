@@ -2342,14 +2342,20 @@ services:
       SDR_POLL_INTERVAL: ${SDR_POLL_INTERVAL:-5}
       SDR_PROTOCOLS: ${SDR_PROTOCOLS:-acurite,oregon,fine_offset}
       SDR_FIXTURE_FILE: ${SDR_FIXTURE_FILE:-}
+      SDR_FREQUENCY: ${SDR_FREQUENCY:-433.92M}
+      SDR_DEVICE: ${SDR_DEVICE:-}
+      SDR_OWNER_DEVICE_IDS: ${SDR_OWNER_DEVICE_IDS:-}
+      SDR_DECODERS: ${SDR_DECODERS-40,12,32,155,78}
       LOG_LEVEL: ${LOG_LEVEL:-info}
       PORT: "9000"
     depends_on:
       wrfcoin-backend:
         condition: service_healthy
     devices:
-      # RTL-SDR USB device (adjust vendor:product ID as needed)
-      - /dev/bus/usb:/dev/bus/usb
+      # RTL-SDR USB device. Default maps every USB bus; narrow it to the one
+      # weather dongle (e.g. SDR_USB_DEVICE=/dev/bus/usb/001/004) so this service
+      # cannot grab another dongle (such as a 1090 MHz one). Also set SDR_DEVICE.
+      - ${SDR_USB_DEVICE:-/dev/bus/usb}:${SDR_USB_DEVICE:-/dev/bus/usb}
     volumes:
       - ./services/sdr-ingest/fixtures:/app/fixtures:ro
       - sdr-ingest-logs:/app/logs

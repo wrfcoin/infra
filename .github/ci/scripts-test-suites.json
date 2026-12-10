@@ -180,6 +180,10 @@
         "reason": "Portable source/fixture regression; no owner credentials or live host required."
       },
       {
+        "path": "scripts/tests/test_sdr_ingest_rtl433_args.py",
+        "reason": "Portable source/fixture regression; no owner credentials or live host required."
+      },
+      {
         "path": "scripts/tests/test_selfhosted_postinstall.py",
         "reason": "Portable source/fixture regression; no owner credentials or live host required."
       },
