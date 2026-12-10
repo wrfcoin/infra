@@ -145,7 +145,7 @@ nothing (fail closed).
 | `STATION_REGISTRAR_KEY_FILE` | required (path only) |
 | `STATION_REGISTRAR_STATE_FILE` | required when enabled |
 | `STATION_REGISTRAR_NODE_URL` | `http://127.0.0.1:8556` |
-| `STATION_REGISTRAR_NODE_TOKEN` | Operator bearer: the station list and the station POST |
+| `STATION_REGISTRAR_NODE_TOKEN` | the node bearer. Compose sets it from `WRFCOIN_REGISTRAR_TOKEN`, the scoped registrar token (see below); only while that is unset (no line) does it fall back to the env-file line `STATION_REGISTRAR_NODE_TOKEN` (the old copy of the operator token, migration only) |
 | `STATION_REGISTRAR_IP_SALT` | required, ≥ 16 chars |
 | `STATION_REGISTRAR_TRUSTED_PROXIES` | comma list of the proxy addresses allowed to set `X-Forwarded-For`; required (empty answers 503, or every visitor would share the proxy's per-address limit). Compose: `10.251.0.20`, the backend on `wrfcoin-ingress` |
 | `STATION_REGISTRAR_CLI` | `wrfcoin` |
@@ -221,10 +221,33 @@ only, so the service always sees the backend at `10.251.0.20` and can trust its 
    1001, mode 0600, in a host directory named by `STATION_REGISTRAR_KEY_DIR`,
    mounted read-only at `/run/station-registrar`. A missing directory or file
    means nothing is ever signed.
-4. Set `STATION_REGISTRAR_GENESIS_HASH`, `STATION_REGISTRAR_NODE_TOKEN` and
+4. Set `STATION_REGISTRAR_GENESIS_HASH`, `WRFCOIN_REGISTRAR_TOKEN` and
    `STATION_REGISTRAR_IP_SALT` (16+ chars) in the host env file. Any of them
    empty answers 503. `STATION_REGISTRAR_ENABLED` stays `false` until the
    owner switches it on after `station_registrar_key` is active.
+
+### Node token
+
+The service needs a node bearer for five calls: the station list and the
+registration submit (Operator-only routes), the per-station registration and
+owner-ledger reads, and `GET /transactions/oracle/pending` (Reader routes).
+`GET /network/info` takes no token.
+
+Give it the scoped registrar token, not the operator token. A node with the
+registrar role (core4 `ApiRole::Registrar`, env `WRFCOIN_REGISTRAR_TOKEN`)
+admits that token on exactly those five routes, with station coordinates on
+the public 0.1 degree grid, and refuses it (403) on every other route and on
+the websocket. Compose passes the one env-file line `WRFCOIN_REGISTRAR_TOKEN`
+to both `wrfcoin-node` and this service. Make it with `openssl rand -hex 32`
+on the host; it must be 32+ characters and differ from every other token, or
+the node ignores it (`check-env-completeness.sh` flags both).
+
+Migration: a host set up before the registrar role has an env-file line
+`STATION_REGISTRAR_NODE_TOKEN` holding a copy of `WRFCOIN_OPERATOR_TOKEN`.
+Compose uses it only while `WRFCOIN_REGISTRAR_TOKEN` is unset (no line at all); a present-but-empty
+`WRFCOIN_REGISTRAR_TOKEN` stays empty (503, fail closed) and the env check refuses it. Order: run a
+node with the registrar role, add `WRFCOIN_REGISTRAR_TOKEN`, recreate the node
+and this service, check, then delete the old line.
 
 State lives in the named volume `station-registrar-state`
 (`/var/lib/station-registrar/state.json`). The stop file is

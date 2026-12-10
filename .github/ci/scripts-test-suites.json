@@ -415,6 +415,10 @@
         "reason": "Portable compose render and Dockerfile source check; render-only env values, no key, no live host required."
       },
       {
+        "path": "scripts/tests/test-station-registrar-token-env.sh",
+        "reason": "Portable compose render and env-check of the scoped registrar node token; render-only values, no live host required."
+      },
+      {
         "path": "scripts/tests/test-station-registrar-service.sh",
         "reason": "Portable service regression; stand-in CLI and node, test keys only, no live host required."
       },
