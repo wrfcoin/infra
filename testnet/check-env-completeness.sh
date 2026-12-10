@@ -455,6 +455,10 @@ fi
 # The station registrar's scoped token. The node ignores a short one or a copy
 # of another token, and the registrar is then refused (403) on every call.
 registrar_token=$(sed -n 's/^WRFCOIN_REGISTRAR_TOKEN=//p' "$ENV_FILE" | tail -n 1)
+if grep -q '^WRFCOIN_REGISTRAR_TOKEN=' "$ENV_FILE" && [ -z "$registrar_token" ]; then
+  echo "  FAIL  WRFCOIN_REGISTRAR_TOKEN: present but empty; set a value or delete the line (empty means the registrar has no node token)"
+  missing=$((missing + 1))
+fi
 if [ -n "$registrar_token" ]; then
   for other in WRFCOIN_OPERATOR_TOKEN WRFCOIN_CONTRIBUTOR_TOKEN WRFCOIN_ORACLE_TOKEN WRFCOIN_READER_TOKEN; do
     if [ "$registrar_token" = "$(sed -n "s/^${other}=//p" "$ENV_FILE" | tail -n 1)" ]; then

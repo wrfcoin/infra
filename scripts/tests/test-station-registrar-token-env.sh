@@ -45,6 +45,13 @@ jq -e --arg t "$REGISTRAR" '
     | .value.environment // {} | to_entries[] | select(.value == $t)] | length) == 0
 ' "$TMP/scoped.json" >/dev/null
 
+echo explicitly_empty_token_never_falls_back_to_the_operator_copy
+render WRFCOIN_REGISTRAR_TOKEN= STATION_REGISTRAR_NODE_TOKEN=operator-ci > "$TMP/empty.json"
+jq -e '
+  .services["wrfcoin-station-registrar"].environment.STATION_REGISTRAR_NODE_TOKEN == "" and
+  .services["wrfcoin-node"].environment.WRFCOIN_REGISTRAR_TOKEN == ""
+' "$TMP/empty.json" >/dev/null
+
 echo old_copy_used_only_while_unset
 render STATION_REGISTRAR_NODE_TOKEN=operator-ci > "$TMP/legacy.json"
 jq -e '
@@ -72,6 +79,15 @@ echo short_registrar_token_fails
 check short WRFCOIN_REGISTRAR_TOKEN=short
 grep -Fq 'WRFCOIN_REGISTRAR_TOKEN: shorter than 32 characters' "$TMP/short.out"
 [[ "$(cat "$TMP/short.rc")" -ne 0 ]]
+
+echo empty_registrar_token_line_fails
+check emptyline WRFCOIN_REGISTRAR_TOKEN=
+grep -Fq 'WRFCOIN_REGISTRAR_TOKEN: present but empty' "$TMP/emptyline.out"
+[[ "$(cat "$TMP/emptyline.rc")" -ne 0 ]]
+
+echo example_env_has_no_registrar_problem
+check example
+if grep -Fq 'WRFCOIN_REGISTRAR_TOKEN' "$TMP/example.out"; then exit 1; fi
 
 echo leftover_operator_copy_warns
 check leftover "WRFCOIN_REGISTRAR_TOKEN=$REGISTRAR" STATION_REGISTRAR_NODE_TOKEN=operator-token-0123456789abcdef0123456789

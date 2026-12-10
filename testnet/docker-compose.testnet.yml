@@ -1194,10 +1194,11 @@ services:
       STATION_REGISTRAR_NODE_URL: http://wrfcoin-node:8556
       # Node bearer for the station list and the station POST. Empty = 503.
       # It is the scoped WRFCOIN_REGISTRAR_TOKEN (the same value wrfcoin-node gets above).
-      # MIGRATION ONLY: while WRFCOIN_REGISTRAR_TOKEN is unset, the old env-file line
-      # STATION_REGISTRAR_NODE_TOKEN (a copy of the operator token) is used instead.
-      # Remove that line once the registrar runs on its own token.
-      STATION_REGISTRAR_NODE_TOKEN: ${WRFCOIN_REGISTRAR_TOKEN:-${STATION_REGISTRAR_NODE_TOKEN:-}}
+      # MIGRATION ONLY: while WRFCOIN_REGISTRAR_TOKEN is UNSET (no line at all), the old
+      # env-file line STATION_REGISTRAR_NODE_TOKEN (a copy of the operator token) is used
+      # instead. A present-but-empty WRFCOIN_REGISTRAR_TOKEN stays empty (503, fail closed),
+      # never the operator copy: note `-`, not `:-`. Remove the old line once migrated.
+      STATION_REGISTRAR_NODE_TOKEN: ${WRFCOIN_REGISTRAR_TOKEN-${STATION_REGISTRAR_NODE_TOKEN:-}}
       # Path INSIDE the container. The host directory is STATION_REGISTRAR_KEY_DIR below.
       STATION_REGISTRAR_KEY_FILE: /run/station-registrar/registrar-online.key
       STATION_REGISTRAR_STATE_FILE: /var/lib/station-registrar/state.json
