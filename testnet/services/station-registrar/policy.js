@@ -28,26 +28,16 @@ const WEB_STATION_ID = /^pws-[0-9a-f]{16}$/;
 const CHAIN_WEB_CEILING = 128;
 const CHAIN_WEB_PER_OWNER = 4;
 
-const MOBILE_STATION_ID = /^mob-[0-9a-f]{32}$/;
-
 // The ceiling class of a row from the node's station list: 'phone', 'web' or
-// null. The chain counts by hardware_model (core4 holds_ceiling_slot /
-// holds_web_slot), so a listed hardware_model decides. core4's list did not
-// carry that field before r4.8; then the station id decides, by the shape every
-// registrar registration must have (phone: the owner's mob- id; website: pws- +
-// 16 hex). That fallback can only miss stations the chain registered some other
-// way with these models; the chain still refuses past its own ceiling.
+// null. The node computes `ceiling_slot` with the chain's own rule (core4
+// holds_ceiling_slot / holds_web_slot: registry-active, the right hardware
+// model, not frozen or owner-deactivated), so the soft ceilings count exactly
+// what the chain counts. A node from before r4.8 lists no `ceiling_slot`; its
+// rows are not counted at all rather than guessed (a guess could block a
+// registration the chain would take). The chain's own ceilings always apply.
 function listedStationClass(station) {
   if (!station || typeof station !== 'object') return null;
-  if (typeof station.hardware_model === 'string') {
-    if (station.hardware_model === PHONE_HARDWARE_MODEL) return 'phone';
-    if (station.hardware_model === WEB_HARDWARE_MODEL) return 'web';
-    return null;
-  }
-  if (typeof station.station_id !== 'string') return null;
-  if (MOBILE_STATION_ID.test(station.station_id)) return 'phone';
-  if (WEB_STATION_ID.test(station.station_id)) return 'web';
-  return null;
+  return station.ceiling_slot === 'phone' || station.ceiling_slot === 'web' ? station.ceiling_slot : null;
 }
 
 // A record without `kind` was written before website stations existed: a phone.

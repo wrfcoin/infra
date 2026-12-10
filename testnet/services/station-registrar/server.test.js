@@ -37,6 +37,18 @@ function row(address = owner(), overrides = {}) {
   };
 }
 
+// The node's list row for a test station: a row that already says
+// `ceiling_slot` (or is marked `legacy`, an older node) is listed as given;
+// otherwise the slot is derived by the chain's rule, as an r4.8 node does.
+function asListed(station) {
+  if (!station || 'ceiling_slot' in station || station.legacy) return station;
+  const free = station.is_active === true && station.owner_suspended !== true;
+  const slot = !free ? null
+    : station.hardware_model === 'phone-barometer' ? 'phone'
+      : station.hardware_model === 'personal-weather-station' ? 'web' : null;
+  return { ...station, ceiling_slot: slot };
+}
+
 function fakeNode() {
   const chain = {
     height: 100,
@@ -64,7 +76,7 @@ function fakeNode() {
       const one = /^\/transactions\/station\/registrations\/([^/?]+)$/.exec(route);
       if (one) return chain.registered.has(one[1]) ? ok({ station_id: one[1] }) : { status: 404, body: null };
       if (route.startsWith('/transactions/station/registrations?')) {
-        return ok({ stations: chain.stations, has_more: false, next_cursor: null });
+        return ok({ stations: chain.stations.map(asListed), has_more: false, next_cursor: null });
       }
       return { status: 404, body: null };
     },
@@ -697,27 +709,31 @@ test('website ceiling and per-owner chain limit are read from the registry', asy
   });
 });
 
-// Rows exactly as core4's GET /transactions/station/registrations answers today
-// (CanonicalStationListEntry): no hardware_model. The class then comes from the
-// station id the registrar shapes require (mob- for phones, pws- + 16 hex for
-// websites). A node that does list hardware_model is followed exactly.
-const listedRow = (stationId, active = true, ownerAddress = owner()) => ({
-  station_id: stationId, owner_address: ownerAddress, provenance_class: 'real', is_active: active,
+// Rows as core4's GET /transactions/station/registrations answers them. A node
+// with the registrar ceiling fields (r4.8+) lists hardware_model,
+// owner_suspended and ceiling_slot; an older node lists none of them.
+const listedRow = (stationId, slot, extra = {}) => ({
+  station_id: stationId, owner_address: owner(), provenance_class: 'real', is_active: true,
   latitude: 37.7, longitude: -122.4, elevation_meters: null,
+  hardware_model: stationId.startsWith('pws-') ? 'personal-weather-station' : 'phone-barometer',
+  owner_suspended: false, ceiling_slot: slot, ...extra,
 });
 const hex = (n, i) => i.toString(16).padStart(n, '0');
 
-test('the phone ceiling trips on the real station list shape (no hardware_model)', async () => {
+test('the phone ceiling counts the node ceiling_slot, not suspended or other-model stations', async () => {
   const s = setup();
   s.chain.stations = [
-    ...Array.from({ length: 127 }, (_, i) => listedRow(`mob-${hex(32, i)}`)),
-    listedRow(`mob-${hex(32, 999)}`, false),
-    listedRow('PWS-EXAMPLE-AMBIENT-01'),
-    listedRow(`pws-${hex(16, 1)}`),
+    ...Array.from({ length: 127 }, (_, i) => listedRow(`mob-${hex(32, i)}`, 'phone')),
+    // Registry-active but owner-suspended, inactive, and a mob- id on another
+    // model: none holds a slot, none may block a registration.
+    ...Array.from({ length: 5 }, (_, i) => listedRow(`mob-${hex(32, 900 + i)}`, null, { owner_suspended: true })),
+    listedRow(`mob-${hex(32, 950)}`, null, { is_active: false }),
+    listedRow(`mob-${hex(32, 951)}`, null, { hardware_model: 'davis-vantage' }),
+    listedRow(`pws-${hex(16, 1)}`, 'web'),
   ];
   await withServer(s.service, async (base) => {
     assert.equal((await post(base, row())).status, 202);
-    s.chain.stations.push(listedRow(`mob-${hex(32, 500)}`));
+    s.chain.stations.push(listedRow(`mob-${hex(32, 500)}`, 'phone'));
     const r = await post(base, row(owner(), { latitude: 1 }));
     assert.equal(r.status, 409);
     assert.equal(r.body.error.code, 'REGISTRAR_CEILING');
@@ -725,39 +741,46 @@ test('the phone ceiling trips on the real station list shape (no hardware_model)
   });
 });
 
-test('the website ceiling and per-owner limit trip on the real station list shape', async () => {
+test('the website ceiling and per-owner limit count the node ceiling_slot', async () => {
   const s = webSetup({ STATION_REGISTRAR_WEB_SOFT_CEILING: '2' });
   s.chain.stations = [
-    listedRow(`pws-${hex(16, 1)}`),
-    ...Array.from({ length: 5 }, (_, i) => listedRow(`mob-${hex(32, i)}`)),
-    listedRow('PWS-EXAMPLE-AMBIENT-01'),
+    listedRow(`pws-${hex(16, 1)}`, 'web'),
+    listedRow(`pws-${hex(16, 9)}`, null, { owner_suspended: true }),
+    ...Array.from({ length: 5 }, (_, i) => listedRow(`mob-${hex(32, i)}`, 'phone')),
   ];
   await withServer(s.service, async (base) => {
     assert.equal((await postWeb(base, webBody(webRow(owner())))).status, 202);
-    s.chain.stations.push(listedRow(`pws-${hex(16, 2)}`));
+    s.chain.stations.push(listedRow(`pws-${hex(16, 2)}`, 'web'));
     const full = await postWeb(base, webBody(webRow(owner())), { ip: '198.51.100.9' });
     assert.equal(full.status, 409);
     assert.equal(full.body.error.code, 'REGISTRAR_CEILING');
   });
   const t = webSetup();
   const heavy = owner();
-  t.chain.stations = Array.from({ length: 4 }, (_, i) => listedRow(`pws-${hex(16, i)}`, true, heavy.replace(/^0x/, 'wrf')));
+  const mine = (i, slot, extra) => listedRow(`pws-${hex(16, i)}`, slot, { owner_address: heavy.replace(/^0x/, 'wrf'), ...extra });
+  // Three of this owner's four are suspended: below the per-owner limit.
+  t.chain.stations = [mine(0, 'web'), ...[1, 2, 3].map((i) => mine(i, null, { owner_suspended: true }))];
   await withServer(t.service, async (base) => {
+    assert.equal((await postWeb(base, webBody(webRow(heavy)))).status, 202);
+  });
+  const u = webSetup();
+  u.chain.stations = Array.from({ length: 4 }, (_, i) => listedRow(`pws-${hex(16, i)}`, 'web', { owner_address: heavy.replace(/^0x/, 'wrf') }));
+  await withServer(u.service, async (base) => {
     const r = await postWeb(base, webBody(webRow(heavy)));
     assert.equal(r.status, 409);
     assert.equal(r.body.error.code, 'REGISTRAR_OWNER_LIMIT');
   });
 });
 
-test('a listed hardware_model wins over the station id', () => {
+test('a station-list row counts only by its ceiling_slot', () => {
   const { listedStationClass } = require('./policy');
-  assert.equal(listedStationClass({ station_id: `mob-${hex(32, 1)}` }), 'phone');
-  assert.equal(listedStationClass({ station_id: `pws-${hex(16, 1)}` }), 'web');
-  assert.equal(listedStationClass({ station_id: 'PWS-EXAMPLE-AMBIENT-01' }), null);
-  assert.equal(listedStationClass({ station_id: 'mob-short' }), null);
-  assert.equal(listedStationClass({ station_id: `mob-${hex(32, 1)}`, hardware_model: 'davis-vantage' }), null);
-  assert.equal(listedStationClass({ station_id: 'PWS-X', hardware_model: 'phone-barometer' }), 'phone');
-  assert.equal(listedStationClass({ station_id: 'PWS-X', hardware_model: 'personal-weather-station' }), 'web');
+  assert.equal(listedStationClass({ ceiling_slot: 'phone' }), 'phone');
+  assert.equal(listedStationClass({ ceiling_slot: 'web' }), 'web');
+  assert.equal(listedStationClass({ ceiling_slot: null, hardware_model: 'phone-barometer', is_active: true }), null);
+  // An older node (no ceiling fields): never guessed from the id or model.
+  assert.equal(listedStationClass({ station_id: `mob-${hex(32, 1)}`, is_active: true }), null);
+  assert.equal(listedStationClass({ station_id: `pws-${hex(16, 1)}`, hardware_model: 'personal-weather-station', is_active: true }), null);
+  assert.equal(listedStationClass({ ceiling_slot: 'other' }), null);
   assert.equal(listedStationClass(null), null);
 });
 

@@ -51,6 +51,13 @@ stop a bad day before it is on chain.
 | 5 | The node is on this chain; `station_registrar_key` is active; `station_coordinates_fixed_point` is not (this service doesn't build integer coordinates yet) | 503 `REGISTRAR_WRONG_CHAIN` / `REGISTRAR_NOT_ACTIVE` / `REGISTRAR_FORMAT_UNSUPPORTED` |
 | 6 | The station is not in the registry and its owner-ledger nonce is 0 | 409 `STATION_ALREADY_REGISTERED` / `STATION_NOT_NEW` |
 | 7 | Active phone stations in the registry < soft ceiling (default 128, never above it) | 409 `REGISTRAR_CEILING` |
+
+The soft ceilings (step 7, and the website ceiling and per-owner count) count the
+stations the node's station list marks with `ceiling_slot` (`phone` / `web`), which the
+node computes by the chain's own rule: registry-active, the right hardware model, not
+frozen or owner-deactivated. A node from before r4.8 lists no `ceiling_slot`; its rows
+are not counted (the soft ceilings then never trip), and the chain's own ceilings still
+refuse anything past 128.
 | 8 | `wrfcoin station registrar-sign --check` (no key): the owner proof verifies and is bound to the address, and the row is inside the registrar limits, exactly as the chain checks it | 422 `REGISTRATION_REFUSED` |
 | 9 | Limits, in one serialized step (below) | 409 / 429 |
 
