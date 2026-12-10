@@ -139,7 +139,7 @@ if grep -qE '^[[:space:]]+CORS_ORIGIN:' "${present[@]}" 2>/dev/null; then
   cors_render="$(mktemp "${TMPDIR:-/tmp}/cors-render.XXXXXX")"
   cors_args=(--env-file "$ENV_FILE")
   for f in "${present[@]}"; do cors_args+=(-f "$f"); done
-  if ! docker compose "${cors_args[@]}" config --format json > "$cors_render" 2> "$cors_render.err"; then
+  if ! docker compose "${cors_args[@]}" config --format json > "$cors_render" 2>/dev/null; then
     # Fixed text only: compose's own error can quote an env value (a secret).
     echo "  UNVERIFIED CORS_ORIGIN: effective compose render failed (run \`docker compose ... config\` by hand to see why; its output can contain secrets)"
     missing=$((missing + 1))
@@ -149,7 +149,7 @@ if grep -qE '^[[:space:]]+CORS_ORIGIN:' "${present[@]}" 2>/dev/null; then
   else
     printf '%s\n' "$cors_report"
   fi
-  rm -f "$cors_render" "$cors_render.err"
+  rm -f "$cors_render"
 fi
 
 # Snapshot-ingest trusted signers (infra#979, owner ruling infra#1080 2026-09-27).
@@ -345,9 +345,9 @@ rendered_node_faucet() {
   local render args=(--env-file "$ENV_FILE") f verdict
   for f in "${present[@]}"; do args+=(-f "$f"); done
   render="$(mktemp "${TMPDIR:-/tmp}/faucet-render.XXXXXX")"
-  if ! docker compose "${args[@]}" config --format json > "$render" 2> "$render.err"; then
+  if ! docker compose "${args[@]}" config --format json > "$render" 2>/dev/null; then
     echo "RENDERFAIL"
-    rm -f "$render" "$render.err"
+    rm -f "$render"
     return 0
   fi
   verdict="$(PIN="$1" python3 - "$render" <<'PY'
@@ -367,7 +367,7 @@ if not re.fullmatch(r"0x[0-9a-f]{40}", v) or v == "0x" + "0" * 40:
 print("MATCH" if v == os.environ["PIN"] else "MISMATCH")
 PY
 )" || verdict="RENDERFAIL"
-  rm -f "$render" "$render.err"
+  rm -f "$render"
   printf '%s' "$verdict"
 }
 if [ "$pins_ok" -eq 1 ]; then
@@ -468,7 +468,7 @@ if grep -qE '^[[:space:]]+WRFCOIN_REGISTRAR_TOKEN:' "${present[@]}" 2>/dev/null;
   reg_set=0
   if grep -qE '^[[:space:]]*(export[[:space:]]+)?WRFCOIN_REGISTRAR_TOKEN[[:space:]]*=' "$ENV_FILE" \
      || [ "${WRFCOIN_REGISTRAR_TOKEN+set}" = set ]; then reg_set=1; fi
-  if ! docker compose "${reg_args[@]}" config --format json > "$reg_render" 2> "$reg_render.err"; then
+  if ! docker compose "${reg_args[@]}" config --format json > "$reg_render" 2>/dev/null; then
     # Fixed text only: compose's own error can quote an env value (a token).
     echo "  UNVERIFIED WRFCOIN_REGISTRAR_TOKEN: effective compose render failed (run \`docker compose ... config\` by hand to see why; its output can contain secrets)"
     missing=$((missing + 1))
@@ -520,7 +520,7 @@ PY
       *) missing=$((missing + $(printf '%s\n' "$reg_report" | sed -n 's/^REG_FAILS=//p'))) ;;
     esac
   fi
-  rm -f "$reg_render" "$reg_render.err"
+  rm -f "$reg_render"
 fi
 # The old operator-token copy still in the env file after the switch (unused).
 if grep -qE '^[[:space:]]*(export[[:space:]]+)?STATION_REGISTRAR_NODE_TOKEN[[:space:]]*=' "$ENV_FILE" \

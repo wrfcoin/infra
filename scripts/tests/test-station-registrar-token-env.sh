@@ -110,7 +110,22 @@ echo a_failed_render_never_echoes_a_value
 # A malformed quoted value makes compose refuse to render; its error text can
 # quote the value. The check must report a fixed message and never the value.
 MARKER=SYNTHETIC-MARKER-7f3a9c-not-a-real-token
-check malformed "WRFCOIN_REGISTRAR_TOKEN=\"$MARKER"
+# Its own temp area, and a `docker` shim that snapshots that area right after
+# every real docker call, so a file that exists only while the check runs (and
+# is removed at the end) is searched too.
+mkdir -p "$TMP/check-tmp" "$TMP/snap" "$TMP/shim"
+real_docker="$(command -v docker)"
+cat > "$TMP/shim/docker" <<SHIM
+#!/usr/bin/env bash
+"$real_docker" "\$@"; rc=\$?
+cp -r "$TMP/check-tmp/." "$TMP/snap/" 2>/dev/null || true
+exit \$rc
+SHIM
+chmod +x "$TMP/shim/docker"
+PATH="$TMP/shim:$PATH" TMPDIR="$TMP/check-tmp" check malformed "WRFCOIN_REGISTRAR_TOKEN=\"$MARKER"
+for d in "$TMP/check-tmp" "$TMP/snap"; do
+  if grep -rlF "$MARKER" "$d" >/dev/null 2>&1; then echo "a value was written to a temp file" >&2; exit 1; fi
+done
 grep -Fq 'UNVERIFIED WRFCOIN_REGISTRAR_TOKEN: effective compose render failed' "$TMP/malformed.out" \
   || { echo "malformed value did not fail the render as expected" >&2; exit 1; }
 if grep -Fq "$MARKER" "$TMP/malformed.out"; then echo "a value reached the output" >&2; exit 1; fi
