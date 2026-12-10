@@ -328,8 +328,9 @@ function createService({ config, store, runCli, node, now = () => Date.now() }) 
       if (answer.status !== 200 || !Array.isArray(rows)) throw unavailable('The service cannot read the station list right now; try later');
       for (const s of rows) {
         if (s?.is_active !== true) continue;
-        if (s.hardware_model === policy.PHONE_HARDWARE_MODEL) counts.phone += 1;
-        if (s.hardware_model === policy.WEB_HARDWARE_MODEL) {
+        const stationClass = policy.listedStationClass(s);
+        if (stationClass === 'phone') counts.phone += 1;
+        if (stationClass === 'web') {
           counts.web += 1;
           if (owner && typeof s.owner_address === 'string' && s.owner_address.toLowerCase().replace(/^wrf/, '0x') === owner) {
             counts.webOwner += 1;

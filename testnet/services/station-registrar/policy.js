@@ -28,6 +28,18 @@ const WEB_STATION_ID = /^pws-[0-9a-f]{16}$/;
 const CHAIN_WEB_CEILING = 128;
 const CHAIN_WEB_PER_OWNER = 4;
 
+// The ceiling class of a row from the node's station list: 'phone', 'web' or
+// null. The node computes `ceiling_slot` with the chain's own rule (core4
+// holds_ceiling_slot / holds_web_slot: registry-active, the right hardware
+// model, not frozen or owner-deactivated), so the soft ceilings count exactly
+// what the chain counts. A node from before r4.8 lists no `ceiling_slot`; its
+// rows are not counted at all rather than guessed (a guess could block a
+// registration the chain would take). The chain's own ceilings always apply.
+function listedStationClass(station) {
+  if (!station || typeof station !== 'object') return null;
+  return station.ceiling_slot === 'phone' || station.ceiling_slot === 'web' ? station.ceiling_slot : null;
+}
+
 // A record without `kind` was written before website stations existed: a phone.
 function kindOf(record) {
   return record && record.kind === 'web' ? 'web' : 'phone';
@@ -175,5 +187,5 @@ function limitRetryAfter(code, records, request, nowSeconds) {
 module.exports = {
   CHAIN_PHONE_CEILING, CHAIN_WEB_CEILING, CHAIN_WEB_PER_OWNER, DAY_SECONDS, MOBILE_STATION_SLOT,
   PHONE_HARDWARE_MODEL, ROW_KEYS, WEB_HARDWARE_MODEL, WEB_STATION_ID,
-  cellOf, kindOf, limitRefusal, limitRetryAfter, mobileStationId, onTenthDegreeGrid, shapeRefusal, webShapeRefusal,
+  cellOf, kindOf, limitRefusal, listedStationClass, limitRetryAfter, mobileStationId, onTenthDegreeGrid, shapeRefusal, webShapeRefusal,
 };
