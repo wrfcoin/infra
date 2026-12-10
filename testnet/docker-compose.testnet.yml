@@ -1203,6 +1203,17 @@ services:
       STATION_REGISTRAR_DAILY_PER_CELL: ${STATION_REGISTRAR_DAILY_PER_CELL:-3}
       STATION_REGISTRAR_HOLD_SECONDS: ${STATION_REGISTRAR_HOLD_SECONDS:-86400}
       STATION_REGISTRAR_SOFT_CEILING: ${STATION_REGISTRAR_SOFT_CEILING:-128}
+      # Website stations (core4 station_registrar_web_v1). Default OFF; their own limits.
+      # The shared secret authenticates the backend's ownership-checked requests. Empty = 503.
+      STATION_REGISTRAR_WEB_ENABLED: ${STATION_REGISTRAR_WEB_ENABLED:-false}
+      STATION_REGISTRAR_WEB_SHARED_SECRET: ${STATION_REGISTRAR_WEB_SHARED_SECRET:-}
+      STATION_REGISTRAR_WEB_DAILY_TOTAL: ${STATION_REGISTRAR_WEB_DAILY_TOTAL:-20}
+      STATION_REGISTRAR_WEB_DAILY_PER_IP: ${STATION_REGISTRAR_WEB_DAILY_PER_IP:-3}
+      STATION_REGISTRAR_WEB_DAILY_PER_CELL: ${STATION_REGISTRAR_WEB_DAILY_PER_CELL:-3}
+      STATION_REGISTRAR_WEB_DAILY_PER_OWNER: ${STATION_REGISTRAR_WEB_DAILY_PER_OWNER:-2}
+      STATION_REGISTRAR_WEB_HOLD_SECONDS: ${STATION_REGISTRAR_WEB_HOLD_SECONDS:-86400}
+      STATION_REGISTRAR_WEB_SOFT_CEILING: ${STATION_REGISTRAR_WEB_SOFT_CEILING:-128}
+      STATION_REGISTRAR_WEB_PER_OWNER: ${STATION_REGISTRAR_WEB_PER_OWNER:-4}
     volumes:
       # Absent directory = no key = nothing is ever signed, never a crash.
       - ${STATION_REGISTRAR_KEY_DIR:-./station-registrar-key-absent}:/run/station-registrar:ro
@@ -1401,6 +1412,12 @@ services:
       # pinned 10.251.0.20 (the registrar's STATION_REGISTRAR_TRUSTED_PROXIES).
       STATION_REGISTRAR_PROXY_ENABLED: ${STATION_REGISTRAR_PROXY_ENABLED:-false}
       STATION_REGISTRAR_URL: ${STATION_REGISTRAR_URL:-http://station-registrar-ingress:8095}
+      # Automatic website station registration (backend website-station-auto-registration.ts).
+      # Default OFF. Needs WEBSITE_STATION_CHAIN_REGISTRATION_ENABLED, migration 0048, a shared
+      # secret equal to the registrar's (>= 32 chars) and a device-hash salt (>= 16). Empty = off.
+      WEBSITE_STATION_AUTO_REGISTRATION_ENABLED: ${WEBSITE_STATION_AUTO_REGISTRATION_ENABLED:-false}
+      STATION_REGISTRAR_WEB_SHARED_SECRET: ${STATION_REGISTRAR_WEB_SHARED_SECRET:-}
+      WEBSITE_STATION_DEVICE_HASH_SALT: ${WEBSITE_STATION_DEVICE_HASH_SALT:-}
       # infra#972: advisory oracle-reference shadow scoring. OFF by default.
       # Enable only through docker-compose.reference-shadow.yml plus
       # `--profile oracle-reference`. It never changes a reward and does not

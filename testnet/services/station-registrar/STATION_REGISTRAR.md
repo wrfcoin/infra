@@ -152,6 +152,48 @@ nothing (fail closed).
 | `STATION_REGISTRAR_RETENTION_SECONDS` | `2592000` (30 days) |
 | `PORT` | `8095` |
 
+## Website stations (`station_registrar_web_v1`)
+
+Default **off** (`STATION_REGISTRAR_WEB_ENABLED=false`), on top of the phone switch.
+Once core4's unscheduled `station_registrar_web_v1` is scheduled and active, the same
+online key may also register a NEW website-connected station: `personal-weather-station`,
+tier `unverified`, provenance `real`, a neutral `pws-` + 16 hex id, owner proof bound to
+the address, the 0.1 degree grid, no elevation, under its own chain ceiling (128) and a
+chain limit of 4 website stations per owner, one per block in its own slot.
+
+The ownership check is the backend's (`website-station-auto-registration.ts`): the
+owner's own brand account must list the station's device and show a reading in the
+last 24 h, and that device must never have been claimed for another station. The
+backend then calls `POST /station-registrar/web-requests` with `{ row, device_hash }`
+and an `X-Registrar-Web-Signature` HMAC-SHA256 over the exact body with
+`STATION_REGISTRAR_WEB_SHARED_SECRET`. A request without a valid HMAC is refused
+before anything else, so nothing else on the network can skip the ownership check.
+
+Then the same steps as a phone: the chain checks (`station_registrar_web_v1` active,
+station new, website ceiling and the owner's count read from the registry), the keyless
+CLI check with `--web`, then the limits, held 24 h, signed with `--web`, one at a time.
+A held website record waits (it is not refused) while the website switch is off or the
+feature is not active.
+
+Website limits are counted apart from phones (a website request never uses a phone's
+daily place, and the other way round):
+
+| Variable | Default |
+|---|---|
+| `STATION_REGISTRAR_WEB_ENABLED` | `false` |
+| `STATION_REGISTRAR_WEB_SHARED_SECRET` | required, ≥ 32 chars; the backend's value |
+| `STATION_REGISTRAR_WEB_DAILY_TOTAL` | `20` (1–100) |
+| `STATION_REGISTRAR_WEB_DAILY_PER_IP` | `3` (1–100) |
+| `STATION_REGISTRAR_WEB_DAILY_PER_CELL` | `3` (1–100) |
+| `STATION_REGISTRAR_WEB_DAILY_PER_OWNER` | `2` (1–100) |
+| `STATION_REGISTRAR_WEB_HOLD_SECONDS` | `86400` (3600–604800) |
+| `STATION_REGISTRAR_WEB_SOFT_CEILING` | `128` (1–128) |
+| `STATION_REGISTRAR_WEB_PER_OWNER` | `4` (1–4) |
+
+A device (its salted hash) already in a record is refused as `DUPLICATE_DEVICE` for as
+long as the record is kept; the backend keeps its own claims for good. No device id,
+brand key or finer location ever reaches this service.
+
 ## Image (compose profile `station-registrar`)
 
 `docker compose --profile station-registrar` starts `wrfcoin-station-registrar`.

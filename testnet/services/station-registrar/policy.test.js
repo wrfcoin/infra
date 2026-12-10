@@ -101,3 +101,34 @@ test('daily limits apply in order over a trailing 24 h', () => {
 test('the ceiling constant is the chain ceiling', () => {
   assert.equal(policy.CHAIN_PHONE_CEILING, 128);
 });
+
+test('website shape and limits (station_registrar_web_v1)', () => {
+  const web = {
+    station_id: 'pws-0123456789abcdef', owner_address: OWNER, owner_pubkey: 'a'.repeat(64),
+    owner_signature: 'b'.repeat(128), latitude: 37.7, longitude: -122.4,
+    hardware_model: 'personal-weather-station', provenance_class: 'real', data_quality_tier: 'unverified',
+  };
+  assert.equal(policy.webShapeRefusal(web), null);
+  assert.match(policy.webShapeRefusal({ ...web, station_id: 'pws-0123456789ABCDEF' }), /station_id/);
+  assert.match(policy.webShapeRefusal({ ...web, hardware_model: 'phone-barometer' }), /hardware_model/);
+  assert.match(policy.webShapeRefusal({ ...web, extra: 1 }), /exactly/);
+  // The phone rule still refuses a website row.
+  assert.match(policy.shapeRefusal(web), /phone-barometer/);
+
+  const limits = { dailyTotal: 20, dailyPerIp: 3, dailyPerCell: 3, dailyPerOwner: 2 };
+  const t = 1000;
+  const records = [
+    { stationId: 'mob-x', ipHash: 'ip', cell: 'c', acceptedAt: t },
+    { kind: 'web', stationId: 'pws-a', ipHash: 'ip2', cell: 'c2', owner: OWNER, deviceHash: 'dev', acceptedAt: t },
+  ];
+  const req = (o) => ({ kind: 'web', stationId: 'pws-b', ipHash: 'ip3', cell: 'c3', owner: '0x' + '1'.repeat(40), deviceHash: 'dev2', ...o });
+  assert.equal(policy.limitRefusal(limits, records, req({}), t), null);
+  assert.equal(policy.limitRefusal(limits, records, req({ deviceHash: 'dev' }), t), 'DUPLICATE_DEVICE');
+  assert.equal(policy.limitRefusal(limits, records, req({ stationId: 'pws-a' }), t), 'ALREADY_REQUESTED');
+  assert.equal(policy.limitRefusal({ ...limits, dailyPerOwner: 1 }, records, req({ owner: OWNER }), t), 'DAILY_PER_OWNER');
+  // A phone record never counts against website limits, and the other way round.
+  assert.equal(policy.limitRefusal({ ...limits, dailyPerIp: 1 }, records, req({ ipHash: 'ip' }), t), null);
+  assert.equal(policy.limitRefusal({ ...limits, dailyTotal: 1 }, records, { stationId: 'mob-y', ipHash: 'z', cell: 'z' }, t), 'DAILY_TOTAL');
+  // The duplicate-device rule holds past the 24 h window (until retention).
+  assert.equal(policy.limitRefusal(limits, records, req({ deviceHash: 'dev' }), t + 10 * 86400), 'DUPLICATE_DEVICE');
+});

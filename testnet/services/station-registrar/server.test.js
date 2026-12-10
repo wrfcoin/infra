@@ -521,3 +521,327 @@ test('createNodeClient sends no Sec-Fetch-* headers so core4 OriginGuard admits 
     await new Promise((resolve) => nodeServer.close(resolve));
   }
 });
+
+// --- website stations (core4 station_registrar_web_v1) ---------------------
+
+const WEB_SECRET = 'w'.repeat(40);
+const WEB_ON = { STATION_REGISTRAR_WEB_ENABLED: 'true', STATION_REGISTRAR_WEB_SHARED_SECRET: WEB_SECRET };
+
+function webRow(address = owner(), overrides = {}) {
+  return {
+    station_id: `pws-${crypto.randomBytes(8).toString('hex')}`,
+    owner_address: address,
+    owner_pubkey: 'a'.repeat(64),
+    owner_signature: 'b'.repeat(128),
+    latitude: 37.7,
+    longitude: -122.4,
+    hardware_model: 'personal-weather-station',
+    provenance_class: 'real',
+    data_quality_tier: 'unverified',
+    ...overrides,
+  };
+}
+
+function webBody(r, device = crypto.randomBytes(32).toString('hex')) {
+  return JSON.stringify({ row: r, device_hash: device });
+}
+
+async function postWeb(base, body, { ip = '203.0.113.7', secret = WEB_SECRET, signature } = {}) {
+  const sig = signature ?? crypto.createHmac('sha256', secret).update(body).digest('hex');
+  const res = await fetch(`${base}/station-registrar/web-requests`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-forwarded-for': ip, 'x-registrar-web-signature': sig },
+    body,
+  });
+  return { status: res.status, body: await res.json() };
+}
+
+function webSetup(env = {}) {
+  const s = setup({ ...WEB_ON, ...env });
+  s.chain.features.push('station_registrar_web_v1');
+  return s;
+}
+
+test('website requests are off by default and need the shared secret', async () => {
+  const off = loadConfig({});
+  assert.equal(off.webEnabled, false);
+  assert.equal(off.webLimits.dailyTotal, 20);
+  assert.equal(off.webLimits.dailyPerOwner, 2);
+  assert.equal(off.webLimits.holdSeconds, 86400);
+  assert.equal(off.webSoftCeiling, 128);
+  assert.equal(off.webPerOwner, 4);
+  assert.equal(loadConfig({ STATION_REGISTRAR_WEB_SOFT_CEILING: '999' }).webSoftCeiling, 128);
+  assert.equal(loadConfig({ STATION_REGISTRAR_WEB_PER_OWNER: '9' }).webPerOwner, 4);
+
+  const s = setup();
+  s.chain.features.push('station_registrar_web_v1');
+  await withServer(s.service, async (base) => {
+    const r = await postWeb(base, webBody(webRow()));
+    assert.equal(r.status, 503);
+    assert.equal(r.body.error.code, 'REGISTRAR_WEB_DISABLED');
+  });
+  const noSecret = setup({ STATION_REGISTRAR_WEB_ENABLED: 'true', STATION_REGISTRAR_WEB_SHARED_SECRET: 'short' });
+  await withServer(noSecret.service, async (base) => {
+    assert.equal((await postWeb(base, webBody(webRow()), { secret: 'short' })).body.error.code, 'REGISTRAR_UNAVAILABLE');
+  });
+  assert.equal(s.cli.calls.length + noSecret.cli.calls.length, 0);
+});
+
+test('a website request without the backend HMAC is refused before anything else', async () => {
+  const s = webSetup();
+  const body = webBody(webRow());
+  await withServer(s.service, async (base) => {
+    for (const opts of [{ secret: 'x'.repeat(40) }, { signature: '' }, { signature: 'zz' }]) {
+      const r = await postWeb(base, body, opts);
+      assert.equal(r.status, 403);
+      assert.equal(r.body.error.code, 'REQUEST_NOT_AUTHENTICATED');
+    }
+    // The signature covers the exact bytes: one changed byte fails.
+    const sig = crypto.createHmac('sha256', WEB_SECRET).update(body).digest('hex');
+    const r = await postWeb(base, body.replace('37.7', '37.8'), { signature: sig });
+    assert.equal(r.status, 403);
+  });
+  assert.equal(s.cli.calls.length, 0);
+  assert.equal(s.store.snapshot().length, 0);
+});
+
+test('a website request waits for station_registrar_web_v1 on chain', async () => {
+  const s = setup(WEB_ON);
+  await withServer(s.service, async (base) => {
+    const r = await postWeb(base, webBody(webRow()));
+    assert.equal(r.status, 503);
+    assert.equal(r.body.error.code, 'REGISTRAR_WEB_NOT_ACTIVE');
+  });
+  assert.equal(s.cli.calls.length, 0);
+});
+
+test('a good website request is held 24 h, then signed with --web and submitted', async () => {
+  const s = webSetup();
+  const r1 = webRow();
+  await withServer(s.service, async (base) => {
+    const r = await postWeb(base, webBody(r1));
+    assert.equal(r.status, 202);
+    assert.equal(r.body.data.status, 'held');
+    const status = await (await fetch(`${base}/station-registrar/requests/${r1.station_id}`)).json();
+    assert.equal(status.data.status, 'held');
+  });
+  assert.ok(s.cli.calls[0].includes('--check'));
+  assert.ok(s.cli.calls[0].includes('--web'));
+  const record = s.store.snapshot()[0];
+  assert.equal(record.kind, 'web');
+  assert.equal(record.owner, r1.owner_address);
+  s.clock.now = (T0 + 86400) * 1000;
+  assert.equal((await s.service.tick()).action, 'submitted');
+  const sign = s.cli.calls[1];
+  assert.ok(sign.includes('--web'));
+  assert.equal(sign[sign.indexOf('--key-file') + 1], KEY_FILE);
+  assert.ok(!fs.readFileSync(s.config.stateFile, 'utf8').includes('203.0.113.7'));
+});
+
+test('website shape, duplicate device and per-owner limits', async () => {
+  const s = webSetup();
+  const me = owner();
+  const device = 'd'.repeat(64);
+  await withServer(s.service, async (base) => {
+    for (const [bad, reason] of [
+      [{ station_id: 'my-backyard' }, 'station_id'],
+      [{ station_id: policy.mobileStationId(me, 0) }, 'station_id'],
+      [{ hardware_model: 'phone-barometer' }, 'hardware_model'],
+      [{ latitude: 37.75 }, '0.1 degree'],
+      [{ data_quality_tier: 'gold' }, 'data_quality_tier'],
+    ]) {
+      const r = await postWeb(base, webBody(webRow(me, bad)));
+      assert.equal(r.status, 422, JSON.stringify(bad));
+      assert.match(r.body.error.message, new RegExp(reason));
+    }
+    const extra = await postWeb(base, JSON.stringify({ row: webRow(me), device_hash: device, more: 1 }));
+    assert.equal(extra.body.error.code, 'INVALID_REQUEST');
+
+    assert.equal((await postWeb(base, webBody(webRow(me), device), { ip: '198.51.100.1' })).status, 202);
+    // Same device, another station and wallet.
+    const dup = await postWeb(base, webBody(webRow(owner()), device), { ip: '198.51.100.2' });
+    assert.equal(dup.status, 409);
+    assert.equal(dup.body.error.code, 'DUPLICATE_DEVICE');
+    // Two a day per owner by default.
+    assert.equal((await postWeb(base, webBody(webRow(me, { latitude: 1.1 })), { ip: '198.51.100.3' })).status, 202);
+    const third = await postWeb(base, webBody(webRow(me, { latitude: 2.2 })), { ip: '198.51.100.4' });
+    assert.equal(third.status, 429);
+    assert.equal(third.body.error.code, 'DAILY_PER_OWNER');
+  });
+});
+
+test('website ceiling and per-owner chain limit are read from the registry', async () => {
+  const s = webSetup({ STATION_REGISTRAR_WEB_SOFT_CEILING: '2' });
+  const me = owner();
+  s.chain.stations = [
+    { hardware_model: 'personal-weather-station', is_active: true, owner_address: owner() },
+    { hardware_model: 'personal-weather-station', is_active: false, owner_address: me },
+    // Phones never count against the website ceiling.
+    ...Array.from({ length: 5 }, () => ({ hardware_model: 'phone-barometer', is_active: true, owner_address: owner() })),
+  ];
+  await withServer(s.service, async (base) => {
+    assert.equal((await postWeb(base, webBody(webRow(me)))).status, 202);
+    s.chain.stations.push({ hardware_model: 'personal-weather-station', is_active: true, owner_address: owner() });
+    const full = await postWeb(base, webBody(webRow(owner())), { ip: '198.51.100.9' });
+    assert.equal(full.body.error.code, 'REGISTRAR_CEILING');
+  });
+  const t = webSetup();
+  const heavy = owner();
+  t.chain.stations = Array.from({ length: 4 }, () => ({
+    hardware_model: 'personal-weather-station', is_active: true, owner_address: heavy.replace(/^0x/, 'wrf'),
+  }));
+  await withServer(t.service, async (base) => {
+    const r = await postWeb(base, webBody(webRow(heavy)));
+    assert.equal(r.status, 409);
+    assert.equal(r.body.error.code, 'REGISTRAR_OWNER_LIMIT');
+  });
+});
+
+test('website limits are counted apart from phones, and phones are unchanged', async () => {
+  const s = webSetup({ STATION_REGISTRAR_WEB_DAILY_TOTAL: '1', STATION_REGISTRAR_DAILY_TOTAL: '1' });
+  await withServer(s.service, async (base) => {
+    assert.equal((await postWeb(base, webBody(webRow()))).status, 202);
+    // The website request did not use the phone day.
+    assert.equal((await post(base, row(), '198.51.100.20')).status, 202);
+    assert.equal((await post(base, row(), '198.51.100.21')).body.error.code, 'DAILY_TOTAL');
+    assert.equal((await postWeb(base, webBody(webRow()), { ip: '198.51.100.22' })).body.error.code, 'DAILY_TOTAL');
+  });
+});
+
+test('held website records wait while the website switch or feature is off; phones still go', async () => {
+  const s = webSetup();
+  await withServer(s.service, async (base) => {
+    assert.equal((await postWeb(base, webBody(webRow()))).status, 202);
+  });
+  s.clock.now = (T0 + 10) * 1000;
+  await withServer(s.service, async (base) => {
+    assert.equal((await post(base, row(), '198.51.100.30')).status, 202);
+  });
+  // The feature disappears (e.g. a node on an older binary answers): the
+  // website record waits, the later phone record is released.
+  s.chain.features.splice(s.chain.features.indexOf('station_registrar_web_v1'), 1);
+  s.clock.now = (T0 + 86400 + 10) * 1000;
+  assert.equal((await s.service.tick()).action, 'submitted');
+  const sign = s.cli.calls.at(-1);
+  assert.ok(!sign.includes('--web'));
+  assert.equal(s.store.snapshot().find((r) => r.kind === 'web').status, 'held');
+});
+
+test('a website record blocked at release by its owner limit does not stall the phones behind it', async () => {
+  const s = webSetup();
+  const heavy = owner();
+  await withServer(s.service, async (base) => {
+    assert.equal((await postWeb(base, webBody(webRow(heavy)))).status, 202);
+  });
+  s.clock.now = (T0 + 10) * 1000;
+  const phoneRow = row();
+  await withServer(s.service, async (base) => {
+    assert.equal((await post(base, phoneRow, '198.51.100.40')).status, 202);
+  });
+  // During the hold the owner reaches the chain's per-owner limit (e.g. the manual batch).
+  s.chain.stations = Array.from({ length: 4 }, () => ({
+    hardware_model: 'personal-weather-station', is_active: true, owner_address: heavy,
+  }));
+  s.clock.now = (T0 + 86400 + 10) * 1000;
+  const step = await s.service.tick();
+  assert.equal(step.action, 'submitted');
+  assert.equal(step.stationId, phoneRow.station_id);
+  const web = s.store.snapshot().find((r) => r.kind === 'web');
+  assert.equal(web.status, 'held', 'the blocked website record waits, unchanged');
+  // Nothing else is eligible: the next steps wait (in flight, then ceiling), never sign it.
+  s.chain.registered.add(phoneRow.station_id);
+  assert.equal((await s.service.tick()).action, 'confirmed');
+  s.chain.height += 1;
+  assert.deepEqual(await s.service.tick(), { action: 'wait', reason: 'ceiling' });
+  assert.equal(s.cli.calls.filter((c) => c.includes('--key-file')).length, 1);
+});
+
+test('a chain read failure at release is a wait, not a skip', async () => {
+  const s = webSetup();
+  await withServer(s.service, async (base) => {
+    assert.equal((await postWeb(base, webBody(webRow()))).status, 202);
+  });
+  s.clock.now = (T0 + 86400) * 1000;
+  const realGet = s.service; // unchanged service; break only the station list
+  s.chain.stations = null; // the list answers without an array
+  assert.deepEqual(await realGet.tick(), { action: 'wait', reason: 'chain' });
+  assert.equal(s.cli.calls.filter((c) => c.includes('--key-file')).length, 0);
+});
+
+// Copies the one website record posted over HTTP into `count` held records,
+// each from its own owner and each older than anything posted later.
+async function seedWebBacklog(s, count, { ownerFor = () => owner() } = {}) {
+  await withServer(s.service, async (base) => {
+    assert.equal((await postWeb(base, webBody(webRow()))).status, 202);
+  });
+  const owners = [];
+  await s.store.transact(T0, (records) => {
+    const template = records.find((r) => r.kind === 'web');
+    records.splice(records.indexOf(template), 1);
+    for (let i = 0; i < count; i += 1) {
+      const who = ownerFor(i);
+      owners.push(who);
+      const stationId = `pws-${crypto.randomBytes(8).toString('hex')}`;
+      records.push({
+        ...template,
+        stationId,
+        owner: who,
+        deviceHash: crypto.randomBytes(32).toString('hex'),
+        acceptedAt: T0 - 1000 + i,
+        releaseAt: T0 - 1000 + i,
+        row: { ...template.row, station_id: stationId, owner_address: who },
+      });
+    }
+  });
+  return owners;
+}
+
+test('more blocked website records than one scan holds do not hide an eligible phone record', async () => {
+  const s = webSetup({ STATION_REGISTRAR_WEB_PER_OWNER: '1' });
+  const owners = await seedWebBacklog(s, 40);
+  // Every website owner reached their limit during the hold.
+  s.chain.stations = owners.map((o) => ({ hardware_model: 'personal-weather-station', is_active: true, owner_address: o }));
+  s.clock.now = (T0 + 10) * 1000;
+  const phoneRow = row();
+  await withServer(s.service, async (base) => {
+    assert.equal((await post(base, phoneRow, '198.51.100.50')).status, 202);
+  });
+  s.clock.now = (T0 + 86400 + 10) * 1000;
+  const step = await s.service.tick();
+  assert.deepEqual(step, { action: 'submitted', stationId: phoneRow.station_id });
+  assert.equal(s.store.snapshot().filter((r) => r.kind === 'web' && r.status === 'held').length, 40);
+});
+
+test('an eligible website record behind more blocked ones than one scan holds is reached', async () => {
+  const s = webSetup({ STATION_REGISTRAR_WEB_PER_OWNER: '1' });
+  const owners = await seedWebBacklog(s, 40);
+  // The first 39 owners are at their limit; the 40th (the youngest record) is not.
+  s.chain.stations = owners.slice(0, 39).map((o) => ({ hardware_model: 'personal-weather-station', is_active: true, owner_address: o }));
+  s.clock.now = (T0 + 86400) * 1000;
+  const youngest = s.store.snapshot().filter((r) => r.kind === 'web').sort((a, b) => b.acceptedAt - a.acceptedAt)[0];
+  const actions = [];
+  for (let i = 0; i < 3; i += 1) {
+    const step = await s.service.tick();
+    actions.push(step.action);
+    if (step.action === 'submitted') {
+      assert.equal(step.stationId, youngest.stationId);
+      break;
+    }
+  }
+  assert.ok(actions.includes('submitted'), `ticks were ${actions.join(',')}`);
+  assert.equal(s.cli.calls.filter((c) => c.includes('--key-file')).length, 1);
+});
+
+test('concurrent release steps sign at most one record', async () => {
+  const s = webSetup();
+  await withServer(s.service, async (base) => {
+    assert.equal((await post(base, row(), '198.51.100.60')).status, 202);
+    assert.equal((await post(base, row(), '198.51.100.61')).status, 202);
+    assert.equal((await postWeb(base, webBody(webRow()))).status, 202);
+  });
+  s.clock.now = (T0 + 86400 + 10) * 1000;
+  const steps = await Promise.all([s.service.tick(), s.service.tick(), s.service.tick()]);
+  assert.equal(steps.filter((x) => x.action === 'submitted').length, 1);
+  assert.equal(s.cli.calls.filter((c) => c.includes('--key-file')).length, 1);
+  assert.equal(s.store.snapshot().filter((r) => r.status === 'submitted').length, 1);
+});
