@@ -28,6 +28,28 @@ const WEB_STATION_ID = /^pws-[0-9a-f]{16}$/;
 const CHAIN_WEB_CEILING = 128;
 const CHAIN_WEB_PER_OWNER = 4;
 
+const MOBILE_STATION_ID = /^mob-[0-9a-f]{32}$/;
+
+// The ceiling class of a row from the node's station list: 'phone', 'web' or
+// null. The chain counts by hardware_model (core4 holds_ceiling_slot /
+// holds_web_slot), so a listed hardware_model decides. core4's list did not
+// carry that field before r4.8; then the station id decides, by the shape every
+// registrar registration must have (phone: the owner's mob- id; website: pws- +
+// 16 hex). That fallback can only miss stations the chain registered some other
+// way with these models; the chain still refuses past its own ceiling.
+function listedStationClass(station) {
+  if (!station || typeof station !== 'object') return null;
+  if (typeof station.hardware_model === 'string') {
+    if (station.hardware_model === PHONE_HARDWARE_MODEL) return 'phone';
+    if (station.hardware_model === WEB_HARDWARE_MODEL) return 'web';
+    return null;
+  }
+  if (typeof station.station_id !== 'string') return null;
+  if (MOBILE_STATION_ID.test(station.station_id)) return 'phone';
+  if (WEB_STATION_ID.test(station.station_id)) return 'web';
+  return null;
+}
+
 // A record without `kind` was written before website stations existed: a phone.
 function kindOf(record) {
   return record && record.kind === 'web' ? 'web' : 'phone';
@@ -175,5 +197,5 @@ function limitRetryAfter(code, records, request, nowSeconds) {
 module.exports = {
   CHAIN_PHONE_CEILING, CHAIN_WEB_CEILING, CHAIN_WEB_PER_OWNER, DAY_SECONDS, MOBILE_STATION_SLOT,
   PHONE_HARDWARE_MODEL, ROW_KEYS, WEB_HARDWARE_MODEL, WEB_STATION_ID,
-  cellOf, kindOf, limitRefusal, limitRetryAfter, mobileStationId, onTenthDegreeGrid, shapeRefusal, webShapeRefusal,
+  cellOf, kindOf, limitRefusal, listedStationClass, limitRetryAfter, mobileStationId, onTenthDegreeGrid, shapeRefusal, webShapeRefusal,
 };

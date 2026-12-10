@@ -697,6 +697,70 @@ test('website ceiling and per-owner chain limit are read from the registry', asy
   });
 });
 
+// Rows exactly as core4's GET /transactions/station/registrations answers today
+// (CanonicalStationListEntry): no hardware_model. The class then comes from the
+// station id the registrar shapes require (mob- for phones, pws- + 16 hex for
+// websites). A node that does list hardware_model is followed exactly.
+const listedRow = (stationId, active = true, ownerAddress = owner()) => ({
+  station_id: stationId, owner_address: ownerAddress, provenance_class: 'real', is_active: active,
+  latitude: 37.7, longitude: -122.4, elevation_meters: null,
+});
+const hex = (n, i) => i.toString(16).padStart(n, '0');
+
+test('the phone ceiling trips on the real station list shape (no hardware_model)', async () => {
+  const s = setup();
+  s.chain.stations = [
+    ...Array.from({ length: 127 }, (_, i) => listedRow(`mob-${hex(32, i)}`)),
+    listedRow(`mob-${hex(32, 999)}`, false),
+    listedRow('PWS-EXAMPLE-AMBIENT-01'),
+    listedRow(`pws-${hex(16, 1)}`),
+  ];
+  await withServer(s.service, async (base) => {
+    assert.equal((await post(base, row())).status, 202);
+    s.chain.stations.push(listedRow(`mob-${hex(32, 500)}`));
+    const r = await post(base, row(owner(), { latitude: 1 }));
+    assert.equal(r.status, 409);
+    assert.equal(r.body.error.code, 'REGISTRAR_CEILING');
+    assert.equal(r.body.error.phoneStations, 128);
+  });
+});
+
+test('the website ceiling and per-owner limit trip on the real station list shape', async () => {
+  const s = webSetup({ STATION_REGISTRAR_WEB_SOFT_CEILING: '2' });
+  s.chain.stations = [
+    listedRow(`pws-${hex(16, 1)}`),
+    ...Array.from({ length: 5 }, (_, i) => listedRow(`mob-${hex(32, i)}`)),
+    listedRow('PWS-EXAMPLE-AMBIENT-01'),
+  ];
+  await withServer(s.service, async (base) => {
+    assert.equal((await postWeb(base, webBody(webRow(owner())))).status, 202);
+    s.chain.stations.push(listedRow(`pws-${hex(16, 2)}`));
+    const full = await postWeb(base, webBody(webRow(owner())), { ip: '198.51.100.9' });
+    assert.equal(full.status, 409);
+    assert.equal(full.body.error.code, 'REGISTRAR_CEILING');
+  });
+  const t = webSetup();
+  const heavy = owner();
+  t.chain.stations = Array.from({ length: 4 }, (_, i) => listedRow(`pws-${hex(16, i)}`, true, heavy.replace(/^0x/, 'wrf')));
+  await withServer(t.service, async (base) => {
+    const r = await postWeb(base, webBody(webRow(heavy)));
+    assert.equal(r.status, 409);
+    assert.equal(r.body.error.code, 'REGISTRAR_OWNER_LIMIT');
+  });
+});
+
+test('a listed hardware_model wins over the station id', () => {
+  const { listedStationClass } = require('./policy');
+  assert.equal(listedStationClass({ station_id: `mob-${hex(32, 1)}` }), 'phone');
+  assert.equal(listedStationClass({ station_id: `pws-${hex(16, 1)}` }), 'web');
+  assert.equal(listedStationClass({ station_id: 'PWS-EXAMPLE-AMBIENT-01' }), null);
+  assert.equal(listedStationClass({ station_id: 'mob-short' }), null);
+  assert.equal(listedStationClass({ station_id: `mob-${hex(32, 1)}`, hardware_model: 'davis-vantage' }), null);
+  assert.equal(listedStationClass({ station_id: 'PWS-X', hardware_model: 'phone-barometer' }), 'phone');
+  assert.equal(listedStationClass({ station_id: 'PWS-X', hardware_model: 'personal-weather-station' }), 'web');
+  assert.equal(listedStationClass(null), null);
+});
+
 test('website limits are counted apart from phones, and phones are unchanged', async () => {
   const s = webSetup({ STATION_REGISTRAR_WEB_DAILY_TOTAL: '1', STATION_REGISTRAR_DAILY_TOTAL: '1' });
   await withServer(s.service, async (base) => {
