@@ -16,6 +16,9 @@
  *  - WRF_INGEST_URL: Target WRF ingestion endpoint (default: http://localhost:8080/ingest)
  *  - SDR_POLL_INTERVAL: rtl_433 poll interval in seconds (default: 5)
  *  - SDR_PROTOCOLS: Comma-separated list of allowed protocols (default: acurite,oregon,fine_offset)
+ *  - SDR_FREQUENCY: rtl_433 receive frequency, passed as -f (default: 433.92M; US Fine Offset/Ambient: 915M)
+ *  - SDR_DEVICE: rtl_433 device, passed as -d: ':<serial>' (recommended) or an index (default: unset = first dongle)
+ *  - SDR_DECODERS: Comma-separated rtl_433 -R decoder numbers (default: 40,12,32,155,78; empty = rtl_433 defaults)
  *  - LOG_LEVEL: debug|info|warn|error (default: info)
  *  - PORT: Health check port (default: 9000)
  */
@@ -31,6 +34,44 @@ const SDR_POLL_INTERVAL = parseInt(process.env.SDR_POLL_INTERVAL || '5');
 const SDR_FIXTURE_FILE = process.env.SDR_FIXTURE_FILE;
 const ALLOWED_PROTOCOLS = (process.env.SDR_PROTOCOLS || 'acurite,oregon,fine_offset').split(',');
 const LOG_LEVEL = process.env.LOG_LEVEL || 'info';
+
+// rtl_433 decoder numbers, from rtl_433's README protocol list (`rtl_433 -R help`):
+//   40  Acurite 592TXR / 5n1 / 3n1 / Atlas      (model "Acurite-5n1", ...)
+//   12  Oregon Scientific Weather Sensor         (model "Oregon-WGR968", "Oregon-WGR800", ...)
+//   32  Fine Offset WH1080/WH3080 (OOK)          (model "Fineoffset-WHx080")
+//  155  Fine Offset WH1080/WH3080 (FSK)          (model "Fineoffset-WHx080")
+//   78  Fine Offset WH24/WH65 (incl. 915 MHz WH65B arrays sold as Ambient WS-2902)
+const DEFAULT_DECODERS = '40,12,32,155,78';
+
+/**
+ * Build the rtl_433 argument list from the environment.
+ * Never pass `-R 0` (disables every decoder) or `-a` (rtl_433 exits unless it is 42).
+ */
+function buildRtl433Args(env = process.env) {
+  const args = ['-F', 'json'];
+  const device = (env.SDR_DEVICE || '').trim();
+  if (device) args.push('-d', device);
+  args.push('-f', (env.SDR_FREQUENCY || '').trim() || '433.92M');
+  const decoders = (env.SDR_DECODERS === undefined ? DEFAULT_DECODERS : env.SDR_DECODERS)
+    .split(',')
+    .map((d) => d.trim())
+    .filter(Boolean);
+  for (const d of decoders) {
+    if (!/^[1-9][0-9]*$/.test(d)) throw new Error(`SDR_DECODERS: not a decoder number: ${d}`);
+    args.push('-R', d);
+  }
+  return args;
+}
+
+/**
+ * Protocol family key for an rtl_433 line. Live rtl_433 JSON carries `model`
+ * (e.g. "Acurite-5n1", "Fineoffset-WHx080"), not a `protocol` name; fixtures carry `protocol`.
+ */
+function protocolKey(obs) {
+  const name = typeof obs.protocol === 'string' ? obs.protocol : obs.model;
+  if (typeof name !== 'string') return '';
+  return name.toLowerCase().replace(/[^a-z0-9]/g, '');
+}
 
 // Health tracking
 let lastSuccessfulIngest = Date.now();
@@ -54,27 +95,28 @@ function normalizeToWRF(sdrObs) {
     source: {
       type: 'sdr',
       device_id: sdrObs.id || sdrObs.model || 'unknown',
-      protocol: sdrObs.protocol || 'unknown',
+      protocol: (typeof sdrObs.protocol === 'string' && sdrObs.protocol) || sdrObs.model || 'unknown',
       rssi: sdrObs.rssi !== undefined ? sdrObs.rssi : null,
     },
     observations: {},
   };
 
   // Protocol-specific field mapping
-  if (sdrObs.protocol === 'Acurite' || sdrObs.protocol === 'acurite') {
+  const key = protocolKey(sdrObs);
+  if (key.startsWith('acurite')) {
     wrf.observations = {
       temperature_c: sdrObs.temperature_C || null,
       humidity: sdrObs.humidity || null,
       battery: sdrObs.battery_ok !== undefined ? sdrObs.battery_ok : null,
     };
-  } else if (sdrObs.protocol === 'Oregon' || sdrObs.protocol === 'oregon' || sdrObs.protocol === 'Oregon Scientific') {
+  } else if (key.startsWith('oregon')) {
     wrf.observations = {
       temperature_c: sdrObs.temp_c || sdrObs.temperature_C || null,
       humidity: sdrObs.humidity || null,
       pressure_mb: sdrObs.pressure_mb || null,
       battery: sdrObs.battery_ok !== undefined ? sdrObs.battery_ok : null,
     };
-  } else if (sdrObs.protocol === 'Fine Offset' || sdrObs.protocol === 'fine_offset') {
+  } else if (key.startsWith('fineoffset')) {
     wrf.observations = {
       temperature_c: sdrObs.temp_c || sdrObs.temperature_C || null,
       humidity: sdrObs.humidity || null,
@@ -97,10 +139,12 @@ function normalizeToWRF(sdrObs) {
 /**
  * Filter observation by allowed protocols
  */
-function isAllowedProtocol(protocol) {
-  if (!protocol) return false;
-  const normalized = protocol.toLowerCase().replace(/\s+/g, '_');
-  return ALLOWED_PROTOCOLS.some((p) => normalized.includes(p));
+function isAllowedProtocol(obs, allowed = ALLOWED_PROTOCOLS) {
+  const key = protocolKey(obs || {});
+  if (!key) return false;
+  return allowed
+    .map((p) => p.toLowerCase().replace(/[^a-z0-9]/g, ''))
+    .some((p) => p && key.startsWith(p));
 }
 
 /**
@@ -177,7 +221,7 @@ async function readFixtureMode() {
     for (const line of lines) {
       try {
         const obs = JSON.parse(line);
-        if (isAllowedProtocol(obs.protocol)) {
+        if (isAllowedProtocol(obs)) {
           observations.push(obs);
         }
       } catch (e) {
@@ -198,11 +242,7 @@ async function readFixtureMode() {
  */
 async function streamRTL433() {
   return new Promise((resolve, reject) => {
-    const rtl = spawn('rtl_433', [
-      '-F', 'json',
-      '-R', '0',  // All devices
-      '-a', '*.* ~0x00',  // Minimal filtering, let the normalized list handle it
-    ]);
+    const rtl = spawn('rtl_433', buildRtl433Args());
 
     const observations = [];
     let buffer = '';
@@ -216,7 +256,7 @@ async function streamRTL433() {
         if (!line.trim()) continue;
         try {
           const obs = JSON.parse(line);
-          if (isAllowedProtocol(obs.protocol)) {
+          if (isAllowedProtocol(obs)) {
             observations.push(obs);
             logger.debug(`Received: ${obs.protocol} / ${obs.model} (#${obs.id || '?'})`);
           }
@@ -318,6 +358,10 @@ function startHealthCheck() {
 
 // Main
 const startTime = Date.now();
+
+module.exports = { buildRtl433Args, isAllowedProtocol, normalizeToWRF, protocolKey };
+
+if (require.main !== module) return;
 
 logger.info('SDR Ingest Service starting...');
 logger.info(`Mode: ${SDR_FIXTURE_FILE ? 'fixture' : 'live rtl_433'}`);

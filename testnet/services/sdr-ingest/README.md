@@ -8,11 +8,15 @@ The SDR Ingest service captures RF-transmitted weather observations using an RTL
 
 ### Supported Protocols
 
-- **Acurite** — 5n1 sensors (temperature, humidity, battery)
-- **Oregon Scientific** — WGR918 and similar (temperature, humidity, pressure, wind)
-- **Fine Offset** — WH1080/WH1081 (temperature, humidity, wind, rain)
+- **Acurite** — 5n1 sensors (temperature, humidity, battery) — rtl_433 decoder `40`
+- **Oregon Scientific** — WGR918/WGR968 and similar (temperature, humidity, pressure, wind) — decoder `12`
+- **Fine Offset** — WH1080/WH1081 (temperature, humidity, wind, rain) — decoders `32` (OOK) and `155` (FSK)
+- **Fine Offset 915 MHz** — WH24/WH65B arrays, including those sold as Ambient WS-2902 — decoder `78`,
+  needs `SDR_FREQUENCY=915M`
 
-Observations from other protocols are silently dropped.
+Decoder numbers come from rtl_433's own protocol list (`rtl_433 -R help`, or the list in its README).
+The live JSON names the decoder in `model` (for example `Acurite-5n1`, `Fineoffset-WHx080`); the
+`SDR_PROTOCOLS` filter matches that name by prefix. Observations from other protocols are silently dropped.
 
 ## Hardware Requirements
 
@@ -41,10 +45,32 @@ docker-compose -f docker-compose.testnet.yml \
 
 Assumes an RTL-SDR dongle is physically present on the host and accessible via `/dev/bus/usb`.
 
+The service runs `rtl_433 -F json [-d <SDR_DEVICE>] -f <SDR_FREQUENCY> -R 40 -R 12 -R 32 -R 155 -R 78`.
+
+#### One dongle per service
+
+By default compose maps all of `/dev/bus/usb`, so with no `SDR_DEVICE` rtl_433 opens the first RTL dongle
+it finds, which could be a dongle meant for something else (for example a 1090 MHz aircraft receiver).
+With more than one dongle on the host:
+
+1. Give each dongle its own serial (`rtl_eeprom -d <index> -s <serial>`, then re-plug it).
+2. Set `SDR_DEVICE=:<serial>` for this service.
+3. Narrow the device mapping to that dongle's node, found with `lsusb` (bus/device numbers):
+   `SDR_USB_DEVICE=/dev/bus/usb/<bus>/<device>`. The device number changes when the dongle is re-plugged.
+
 **Environment Variables** (optional):
 - `WRF_INGEST_URL` — Target WRF endpoint (default: `http://localhost:8080/ingest`)
 - `SDR_POLL_INTERVAL` — Seconds between rtl_433 polls (default: `5`)
 - `SDR_PROTOCOLS` — Comma-separated allowed protocols (default: `acurite,oregon,fine_offset`)
+- `SDR_FREQUENCY` — Receive frequency, passed to rtl_433 as `-f` (default: `433.92M`). US Fine Offset /
+  Ambient stations (WS-2902 class) transmit at `915M`. One frequency per instance: run a second instance
+  with its own dongle to cover both bands.
+- `SDR_DEVICE` — Which dongle rtl_433 opens, passed as `-d`: `:<serial>` (recommended; set a serial with
+  `rtl_eeprom -s`) or an index such as `0`. Unset = the first dongle found.
+- `SDR_DECODERS` — Comma-separated rtl_433 `-R` decoder numbers (default: `40,12,32,155,78`). Set it to
+  empty to use rtl_433's default decoder set. `0` is refused, because `-R 0` disables every decoder.
+- `SDR_USB_DEVICE` (compose only) — The USB device node mapped into the container (default: all of
+  `/dev/bus/usb`).
 - `LOG_LEVEL` — `debug|info|warn|error` (default: `info`)
 
 ### Mode 2: Fixture File (Development/Testing)
@@ -131,6 +157,14 @@ Unknown fields are omitted; protocol-specific fields are included when available
 - **Local hardware only**: A compromised host or rtl_433 process can inject false observations.
 - **Timestamp resolution**: Hardware timestamps are approximate; received time is used if not provided.
 - **No replay protection**: Observations can be replayed; the WRF ingestion endpoint should apply deduplication by (device_id, timestamp) tuple.
+
+### Neighbours' stations (owner ruling 2026-12-10)
+
+rtl_433 also decodes nearby stations that belong to other people. Readings from those stations may be used
+only as an **opt-in, local-only quality check** for the owner's own station (for example, "does my
+temperature roughly agree with the station next door?"). They are **never submitted, published or paid**.
+Only the owner's own station counts as an observation. With the current code, set `SDR_PROTOCOLS` and the
+decoders so that only your own station's model is forwarded; a per-device-id allowlist is future work.
 
 ## Compose Profile Integration
 
