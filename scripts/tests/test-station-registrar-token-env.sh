@@ -106,6 +106,16 @@ echo quoted_distinct_token_passes_the_registrar_checks
 check quoteddistinct "WRFCOIN_REGISTRAR_TOKEN=\"$REGISTRAR\""
 if grep -Fq 'WRFCOIN_REGISTRAR_TOKEN' "$TMP/quoteddistinct.out"; then exit 1; fi
 
+echo a_failed_render_never_echoes_a_value
+# A malformed quoted value makes compose refuse to render; its error text can
+# quote the value. The check must report a fixed message and never the value.
+MARKER=SYNTHETIC-MARKER-7f3a9c-not-a-real-token
+check malformed "WRFCOIN_REGISTRAR_TOKEN=\"$MARKER"
+grep -Fq 'UNVERIFIED WRFCOIN_REGISTRAR_TOKEN: effective compose render failed' "$TMP/malformed.out" \
+  || { echo "malformed value did not fail the render as expected" >&2; exit 1; }
+if grep -Fq "$MARKER" "$TMP/malformed.out"; then echo "a value reached the output" >&2; exit 1; fi
+[[ "$(cat "$TMP/malformed.rc")" -ne 0 ]]
+
 echo short_registrar_token_fails
 check short WRFCOIN_REGISTRAR_TOKEN=short
 grep -Fq 'WRFCOIN_REGISTRAR_TOKEN: shorter than 32 characters' "$TMP/short.out"

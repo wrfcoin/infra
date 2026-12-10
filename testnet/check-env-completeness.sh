@@ -140,7 +140,8 @@ if grep -qE '^[[:space:]]+CORS_ORIGIN:' "${present[@]}" 2>/dev/null; then
   cors_args=(--env-file "$ENV_FILE")
   for f in "${present[@]}"; do cors_args+=(-f "$f"); done
   if ! docker compose "${cors_args[@]}" config --format json > "$cors_render" 2> "$cors_render.err"; then
-    echo "  UNVERIFIED CORS_ORIGIN: effective compose render failed: $(tail -n 1 "$cors_render.err")"
+    # Fixed text only: compose's own error can quote an env value (a secret).
+    echo "  UNVERIFIED CORS_ORIGIN: effective compose render failed (run \`docker compose ... config\` by hand to see why; its output can contain secrets)"
     missing=$((missing + 1))
   elif ! cors_report="$(python3 "$PWD/scripts/cors_origin_policy.py" --env-gate "$cors_render")"; then
     printf '%s\n' "$cors_report"
@@ -468,7 +469,8 @@ if grep -qE '^[[:space:]]+WRFCOIN_REGISTRAR_TOKEN:' "${present[@]}" 2>/dev/null;
   if grep -qE '^[[:space:]]*(export[[:space:]]+)?WRFCOIN_REGISTRAR_TOKEN[[:space:]]*=' "$ENV_FILE" \
      || [ "${WRFCOIN_REGISTRAR_TOKEN+set}" = set ]; then reg_set=1; fi
   if ! docker compose "${reg_args[@]}" config --format json > "$reg_render" 2> "$reg_render.err"; then
-    echo "  UNVERIFIED WRFCOIN_REGISTRAR_TOKEN: effective compose render failed: $(tail -n 1 "$reg_render.err")"
+    # Fixed text only: compose's own error can quote an env value (a token).
+    echo "  UNVERIFIED WRFCOIN_REGISTRAR_TOKEN: effective compose render failed (run \`docker compose ... config\` by hand to see why; its output can contain secrets)"
     missing=$((missing + 1))
   else
     reg_report="$(REG_SET="$reg_set" python3 - "$reg_render" <<'PY'
