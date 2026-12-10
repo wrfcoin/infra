@@ -84,3 +84,31 @@ def test_fixture_lines_still_pass_filter():
         lines = [json.loads(l) for l in f if l.strip()]
     got = _js("%s.map(o => m.isAllowedProtocol(o, ['acurite','oregon','fine_offset']))" % json.dumps(lines))
     assert all(got) and len(got) == 5
+
+
+def _fwd(obs, owner_ids):
+    return _js("m.shouldForward(%s, %s, ['acurite','oregon','fine_offset'])" % (json.dumps(obs), json.dumps(owner_ids)))
+
+
+def test_unlisted_device_of_supported_model_is_not_forwarded():
+    # Owner ruling 2026-12-10: neighbours' stations are never forwarded.
+    neighbour = {"model": "Acurite-5n1", "id": 999, "temperature_C": 20.0}
+    assert _fwd(neighbour, "") is False                 # default: forward nothing
+    assert _fwd(neighbour, "Acurite-5n1:1234") is False  # same model, other id
+    assert _fwd(neighbour, "Fineoffset-WHx080:999") is False  # same id, other model
+
+
+def test_listed_owner_device_is_forwarded():
+    own = {"model": "Acurite-5n1", "id": 1234}
+    assert _fwd(own, "Acurite-5n1:1234") is True
+    assert _fwd(own, " Fineoffset-WHx080:7 , Acurite-5n1:1234 ") is True
+    # listed but an unsupported protocol family stays dropped
+    assert _fwd({"model": "LaCrosse-TX141THBv2", "id": 5}, "LaCrosse-TX141THBv2:5") is False
+
+
+def test_main_loops_use_owner_gate():
+    with open(SVC) as f:
+        src = f.read()
+    # both the live and the fixture loop must go through the owner gate
+    assert src.count("shouldForward(obs)") == 2
+    assert "isAllowedProtocol(obs))" not in src

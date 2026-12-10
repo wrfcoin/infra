@@ -62,6 +62,10 @@ With more than one dongle on the host:
 - `WRF_INGEST_URL` — Target WRF endpoint (default: `http://localhost:8080/ingest`)
 - `SDR_POLL_INTERVAL` — Seconds between rtl_433 polls (default: `5`)
 - `SDR_PROTOCOLS` — Comma-separated allowed protocols (default: `acurite,oregon,fine_offset`)
+- `SDR_OWNER_DEVICE_IDS` — **Required to forward anything.** Comma-separated `<model>:<id>` of your own
+  stations, exactly as rtl_433 prints them (for example `Acurite-5n1:1234`). Default empty = forward
+  nothing. Lines from any other device are dropped, even when the model is supported. Some sensors pick a
+  new id after a battery change; update the list when that happens.
 - `SDR_FREQUENCY` — Receive frequency, passed to rtl_433 as `-f` (default: `433.92M`). US Fine Offset /
   Ambient stations (WS-2902 class) transmit at `915M`. One frequency per instance: run a second instance
   with its own dongle to cover both bands.
@@ -80,7 +84,9 @@ docker run -e SDR_FIXTURE_FILE=/app/fixtures/sample_rtl433.jsonl \
   sdr-ingest:latest
 ```
 
-The service will read observations from the fixture file, normalize them, POST them to the WRF endpoint, and exit.
+The service will read observations from the fixture file, keep only the devices in `SDR_OWNER_DEVICE_IDS`
+(for the bundled fixture, for example `-e SDR_OWNER_DEVICE_IDS=5n1:12345`), normalize them, POST them to the
+WRF endpoint, and exit.
 
 ## Troubleshooting
 
@@ -163,8 +169,9 @@ Unknown fields are omitted; protocol-specific fields are included when available
 rtl_433 also decodes nearby stations that belong to other people. Readings from those stations may be used
 only as an **opt-in, local-only quality check** for the owner's own station (for example, "does my
 temperature roughly agree with the station next door?"). They are **never submitted, published or paid**.
-Only the owner's own station counts as an observation. With the current code, set `SDR_PROTOCOLS` and the
-decoders so that only your own station's model is forwarded; a per-device-id allowlist is future work.
+Only the owner's own station counts as an observation. The service enforces this: it forwards only the
+devices listed in `SDR_OWNER_DEVICE_IDS` (exact model and id) and drops every other line, in both live and
+fixture mode. The local comparison itself is not built yet; it must never use the forwarding path.
 
 ## Compose Profile Integration
 

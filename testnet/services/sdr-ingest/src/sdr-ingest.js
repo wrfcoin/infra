@@ -18,6 +18,7 @@
  *  - SDR_PROTOCOLS: Comma-separated list of allowed protocols (default: acurite,oregon,fine_offset)
  *  - SDR_FREQUENCY: rtl_433 receive frequency, passed as -f (default: 433.92M; US Fine Offset/Ambient: 915M)
  *  - SDR_DEVICE: rtl_433 device, passed as -d: ':<serial>' (recommended) or an index (default: unset = first dongle)
+ *  - SDR_OWNER_DEVICE_IDS: Comma-separated '<model>:<id>' of the owner's own stations (default: empty = forward nothing)
  *  - SDR_DECODERS: Comma-separated rtl_433 -R decoder numbers (default: 40,12,32,155,78; empty = rtl_433 defaults)
  *  - LOG_LEVEL: debug|info|warn|error (default: info)
  *  - PORT: Health check port (default: 9000)
@@ -34,6 +35,9 @@ const SDR_POLL_INTERVAL = parseInt(process.env.SDR_POLL_INTERVAL || '5');
 const SDR_FIXTURE_FILE = process.env.SDR_FIXTURE_FILE;
 const ALLOWED_PROTOCOLS = (process.env.SDR_PROTOCOLS || 'acurite,oregon,fine_offset').split(',');
 const LOG_LEVEL = process.env.LOG_LEVEL || 'info';
+// Owner ruling 2026-12-10: only the owner's own stations are ever forwarded.
+// Neighbours' stations are never submitted, published or paid. Empty = forward nothing.
+const OWNER_DEVICE_IDS = process.env.SDR_OWNER_DEVICE_IDS || '';
 
 // rtl_433 decoder numbers, from rtl_433's README protocol list (`rtl_433 -R help`):
 //   40  Acurite 592TXR / 5n1 / 3n1 / Atlas      (model "Acurite-5n1", ...)
@@ -148,6 +152,28 @@ function isAllowedProtocol(obs, allowed = ALLOWED_PROTOCOLS) {
 }
 
 /**
+ * Parse SDR_OWNER_DEVICE_IDS ('<model>:<id>,...') into a set of exact keys.
+ */
+function ownerDeviceKeys(list) {
+  return new Set(
+    String(list || '')
+      .split(',')
+      .map((k) => k.trim())
+      .filter((k) => k.includes(':')),
+  );
+}
+
+/**
+ * Forward only a supported-protocol line from a device the owner listed, matched
+ * exactly on rtl_433's model and id. Everything else (neighbours) is dropped.
+ */
+function shouldForward(obs, ownerIds = OWNER_DEVICE_IDS, allowed = ALLOWED_PROTOCOLS) {
+  if (!obs || !isAllowedProtocol(obs, allowed)) return false;
+  if (typeof obs.model !== 'string' || obs.id === undefined || obs.id === null) return false;
+  return ownerDeviceKeys(ownerIds).has(`${obs.model}:${obs.id}`);
+}
+
+/**
  * Ingest observation to WRF endpoint
  */
 async function ingestToWRF(wrfObs) {
@@ -221,7 +247,7 @@ async function readFixtureMode() {
     for (const line of lines) {
       try {
         const obs = JSON.parse(line);
-        if (isAllowedProtocol(obs)) {
+        if (shouldForward(obs)) {
           observations.push(obs);
         }
       } catch (e) {
@@ -256,7 +282,7 @@ async function streamRTL433() {
         if (!line.trim()) continue;
         try {
           const obs = JSON.parse(line);
-          if (isAllowedProtocol(obs)) {
+          if (shouldForward(obs)) {
             observations.push(obs);
             logger.debug(`Received: ${obs.protocol} / ${obs.model} (#${obs.id || '?'})`);
           }
@@ -359,7 +385,7 @@ function startHealthCheck() {
 // Main
 const startTime = Date.now();
 
-module.exports = { buildRtl433Args, isAllowedProtocol, normalizeToWRF, protocolKey };
+module.exports = { buildRtl433Args, isAllowedProtocol, shouldForward, normalizeToWRF, protocolKey };
 
 if (require.main !== module) return;
 
@@ -368,6 +394,7 @@ logger.info(`Mode: ${SDR_FIXTURE_FILE ? 'fixture' : 'live rtl_433'}`);
 logger.info(`WRF endpoint: ${WRF_INGEST_URL}`);
 logger.info(`Poll interval: ${SDR_POLL_INTERVAL}s`);
 logger.info(`Allowed protocols: ${ALLOWED_PROTOCOLS.join(', ')}`);
+logger.info(`Owner devices forwarded: ${ownerDeviceKeys(OWNER_DEVICE_IDS).size} (others dropped)`);
 
 startHealthCheck();
 ingestLoop().catch((err) => {
