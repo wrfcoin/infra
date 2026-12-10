@@ -454,14 +454,31 @@ if [ -n "$operator_token" ] && [ "$operator_token" = "$contributor_token" ]; the
 fi
 # The station registrar's scoped token. The node ignores a short one or a copy
 # of another token, and the registrar is then refused (403) on every call.
-registrar_token=$(sed -n 's/^WRFCOIN_REGISTRAR_TOKEN=//p' "$ENV_FILE" | tail -n 1)
-if grep -q '^WRFCOIN_REGISTRAR_TOKEN=' "$ENV_FILE" && [ -z "$registrar_token" ]; then
+# Values are read the way compose's dotenv parser reads them (optional `export`,
+# whitespace trimmed, one pair of matching quotes removed, an unquoted value's
+# ` #` comment dropped), so `TOKEN="abc"` and `TOKEN=abc` compare equal.
+dotenv_line() { grep -E "^[[:space:]]*(export[[:space:]]+)?$1[[:space:]]*=" "$ENV_FILE" | tail -n 1; }
+dotenv_has() { [ -n "$(dotenv_line "$1")" ]; }
+dotenv_val() {
+  local v
+  v="$(dotenv_line "$1")"
+  v="${v#*=}"
+  v="$(trim_ws "$v")"
+  case "$v" in
+    \"*\") [ "${#v}" -ge 2 ] && v="${v:1:${#v}-2}" ;;
+    \'*\') [ "${#v}" -ge 2 ] && v="${v:1:${#v}-2}" ;;
+    *) v="${v%%[[:space:]]#*}"; v="$(trim_ws "$v")" ;;
+  esac
+  printf '%s' "$v"
+}
+registrar_token=$(dotenv_val WRFCOIN_REGISTRAR_TOKEN)
+if dotenv_has WRFCOIN_REGISTRAR_TOKEN && [ -z "$registrar_token" ]; then
   echo "  FAIL  WRFCOIN_REGISTRAR_TOKEN: present but empty; set a value or delete the line (empty means the registrar has no node token)"
   missing=$((missing + 1))
 fi
 if [ -n "$registrar_token" ]; then
   for other in WRFCOIN_OPERATOR_TOKEN WRFCOIN_CONTRIBUTOR_TOKEN WRFCOIN_ORACLE_TOKEN WRFCOIN_READER_TOKEN; do
-    if [ "$registrar_token" = "$(sed -n "s/^${other}=//p" "$ENV_FILE" | tail -n 1)" ]; then
+    if [ "$registrar_token" = "$(dotenv_val "$other")" ]; then
       echo "  UNSAFE AUTHORITY: WRFCOIN_REGISTRAR_TOKEN must differ from ${other}"
       missing=$((missing + 1))
     fi
@@ -471,8 +488,9 @@ if [ -n "$registrar_token" ]; then
     missing=$((missing + 1))
   fi
 fi
-legacy_registrar_token=$(sed -n 's/^STATION_REGISTRAR_NODE_TOKEN=//p' "$ENV_FILE" | tail -n 1)
-if [ -n "$legacy_registrar_token" ] && [ "$legacy_registrar_token" = "$operator_token" ]; then
+legacy_registrar_token=$(dotenv_val STATION_REGISTRAR_NODE_TOKEN)
+operator_token_value=$(dotenv_val WRFCOIN_OPERATOR_TOKEN)
+if [ -n "$legacy_registrar_token" ] && [ "$legacy_registrar_token" = "$operator_token_value" ]; then
   if [ -n "$registrar_token" ]; then
     echo "  WARN  STATION_REGISTRAR_NODE_TOKEN: still a copy of WRFCOIN_OPERATOR_TOKEN but unused (WRFCOIN_REGISTRAR_TOKEN is set); delete the line"
   else

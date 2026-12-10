@@ -75,6 +75,25 @@ check reuse WRFCOIN_REGISTRAR_TOKEN=operator-token-0123456789abcdef0123456789
 grep -Fq 'WRFCOIN_REGISTRAR_TOKEN must differ from WRFCOIN_OPERATOR_TOKEN' "$TMP/reuse.out"
 [[ "$(cat "$TMP/reuse.rc")" -ne 0 ]]
 
+echo reuse_is_caught_through_dotenv_quoting_export_and_comments
+OP=operator-token-0123456789abcdef0123456789
+i=0
+for line in "WRFCOIN_REGISTRAR_TOKEN=\"$OP\"" "WRFCOIN_REGISTRAR_TOKEN='$OP'" "export WRFCOIN_REGISTRAR_TOKEN=$OP" \
+            "WRFCOIN_REGISTRAR_TOKEN = $OP " "WRFCOIN_REGISTRAR_TOKEN=$OP # same as the operator"; do
+  i=$((i + 1))
+  check "quoted$i" "$line"
+  grep -Fq 'WRFCOIN_REGISTRAR_TOKEN must differ from WRFCOIN_OPERATOR_TOKEN' "$TMP/quoted$i.out" || { echo "missed reuse: $line" >&2; exit 1; }
+  [[ "$(cat "$TMP/quoted$i.rc")" -ne 0 ]]
+done
+
+echo quoted_empty_registrar_token_fails
+check quotedempty 'WRFCOIN_REGISTRAR_TOKEN=""'
+grep -Fq 'WRFCOIN_REGISTRAR_TOKEN: present but empty' "$TMP/quotedempty.out"
+
+echo quoted_distinct_token_passes_the_registrar_checks
+check quoteddistinct "WRFCOIN_REGISTRAR_TOKEN=\"$REGISTRAR\""
+if grep -Fq 'WRFCOIN_REGISTRAR_TOKEN' "$TMP/quoteddistinct.out"; then exit 1; fi
+
 echo short_registrar_token_fails
 check short WRFCOIN_REGISTRAR_TOKEN=short
 grep -Fq 'WRFCOIN_REGISTRAR_TOKEN: shorter than 32 characters' "$TMP/short.out"
