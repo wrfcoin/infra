@@ -33,6 +33,8 @@ const FEATURE = 'station_registrar_key';
 // Website stations (core4 `station_registrar_web_v1`), behind their own switch.
 const WEB_FEATURE = 'station_registrar_web_v1';
 const WEB_SIGNATURE_HEADER = 'x-registrar-web-signature';
+// How many held records one release step looks at past blocked ones.
+const MAX_CANDIDATES_PER_TICK = 25;
 // From this feature a registration needs integer coordinates; the CLI
 // contract below does not build them yet, so the service stops rather than
 // sign a registration the chain would apply as nothing.
@@ -589,28 +591,40 @@ function createService({ config, store, runCli, node, now = () => Date.now() }) 
       if (config.webEnabled && webConfigured()) {
         webReady = await chainHead({ web: true }).then(() => true, () => false);
       }
-      const next = records.filter((r) => r.status === 'held' && r.releaseAt <= at
+      const candidates = records.filter((r) => r.status === 'held' && r.releaseAt <= at
         && (policy.kindOf(r) !== 'web' || webReady))
-        .sort((a, b) => a.acceptedAt - b.acceptedAt)[0];
-      if (!next) return { action: 'idle' };
+        .sort((a, b) => a.acceptedAt - b.acceptedAt)
+        .slice(0, MAX_CANDIDATES_PER_TICK);
+      if (candidates.length === 0) return { action: 'idle' };
 
-      let state;
-      try {
-        state = await stationState(next.stationId);
-      } catch (_error) {
-        return { action: 'wait', reason: 'chain' };
+      // The oldest candidate whose ceiling allows it. A record blocked by a
+      // ceiling or an owner limit stays held and does not stop the ones behind
+      // it (a website owner at their limit must not stall phones, or the other
+      // way round). Still at most one signed per tick.
+      let next = null;
+      for (const candidate of candidates) {
+        let state;
+        try {
+          state = await stationState(candidate.stationId);
+        } catch (_error) {
+          return { action: 'wait', reason: 'chain' };
+        }
+        if (state.registered || state.nonce !== 0) {
+          await update(candidate.stationId, at, {
+            status: 'refused', code: state.registered ? 'STATION_ALREADY_REGISTERED' : 'STATION_NOT_NEW', row: undefined,
+          });
+          return { action: 'refused', stationId: candidate.stationId };
+        }
+        try {
+          await assertBelowCeiling(candidate);
+        } catch (error) {
+          if (error instanceof RegistrarError && error.status === 409) continue;
+          return { action: 'wait', reason: 'chain' };
+        }
+        next = candidate;
+        break;
       }
-      if (state.registered || state.nonce !== 0) {
-        await update(next.stationId, at, {
-          status: 'refused', code: state.registered ? 'STATION_ALREADY_REGISTERED' : 'STATION_NOT_NEW', row: undefined,
-        });
-        return { action: 'refused', stationId: next.stationId };
-      }
-      try {
-        await assertBelowCeiling(next);
-      } catch (_error) {
-        return { action: 'wait', reason: 'ceiling' };
-      }
+      if (!next) return { action: 'wait', reason: 'ceiling' };
       if (stopped()) return { action: 'idle' };
 
       const outcome = await signAndSubmit(next, at);

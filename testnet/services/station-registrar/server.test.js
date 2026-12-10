@@ -726,3 +726,44 @@ test('held website records wait while the website switch or feature is off; phon
   assert.ok(!sign.includes('--web'));
   assert.equal(s.store.snapshot().find((r) => r.kind === 'web').status, 'held');
 });
+
+test('a website record blocked at release by its owner limit does not stall the phones behind it', async () => {
+  const s = webSetup();
+  const heavy = owner();
+  await withServer(s.service, async (base) => {
+    assert.equal((await postWeb(base, webBody(webRow(heavy)))).status, 202);
+  });
+  s.clock.now = (T0 + 10) * 1000;
+  const phoneRow = row();
+  await withServer(s.service, async (base) => {
+    assert.equal((await post(base, phoneRow, '198.51.100.40')).status, 202);
+  });
+  // During the hold the owner reaches the chain's per-owner limit (e.g. the manual batch).
+  s.chain.stations = Array.from({ length: 4 }, () => ({
+    hardware_model: 'personal-weather-station', is_active: true, owner_address: heavy,
+  }));
+  s.clock.now = (T0 + 86400 + 10) * 1000;
+  const step = await s.service.tick();
+  assert.equal(step.action, 'submitted');
+  assert.equal(step.stationId, phoneRow.station_id);
+  const web = s.store.snapshot().find((r) => r.kind === 'web');
+  assert.equal(web.status, 'held', 'the blocked website record waits, unchanged');
+  // Nothing else is eligible: the next steps wait (in flight, then ceiling), never sign it.
+  s.chain.registered.add(phoneRow.station_id);
+  assert.equal((await s.service.tick()).action, 'confirmed');
+  s.chain.height += 1;
+  assert.deepEqual(await s.service.tick(), { action: 'wait', reason: 'ceiling' });
+  assert.equal(s.cli.calls.filter((c) => c.includes('--key-file')).length, 1);
+});
+
+test('a chain read failure at release is a wait, not a skip', async () => {
+  const s = webSetup();
+  await withServer(s.service, async (base) => {
+    assert.equal((await postWeb(base, webBody(webRow()))).status, 202);
+  });
+  s.clock.now = (T0 + 86400) * 1000;
+  const realGet = s.service; // unchanged service; break only the station list
+  s.chain.stations = null; // the list answers without an array
+  assert.deepEqual(await realGet.tick(), { action: 'wait', reason: 'chain' });
+  assert.equal(s.cli.calls.filter((c) => c.includes('--key-file')).length, 0);
+});
