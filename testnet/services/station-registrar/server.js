@@ -30,6 +30,9 @@ const MAX_BODY_BYTES = 8 * 1024;
 const HEX64 = /^[0-9a-f]{64}$/;
 const STATION_ID = /^mob-[0-9a-f]{32}$/;
 const FEATURE = 'station_registrar_key';
+// Website stations (core4 `station_registrar_web_v1`), behind their own switch.
+const WEB_FEATURE = 'station_registrar_web_v1';
+const WEB_SIGNATURE_HEADER = 'x-registrar-web-signature';
 // From this feature a registration needs integer coordinates; the CLI
 // contract below does not build them yet, so the service stops rather than
 // sign a registration the chain would apply as nothing.
@@ -75,6 +78,19 @@ function loadConfig(env = process.env) {
       dailyPerIp: int(env.STATION_REGISTRAR_DAILY_PER_IP, 3, 1, 100),
       dailyPerCell: int(env.STATION_REGISTRAR_DAILY_PER_CELL, 3, 1, 100),
       holdSeconds: int(env.STATION_REGISTRAR_HOLD_SECONDS, policy.DAY_SECONDS, 3600, 7 * policy.DAY_SECONDS),
+    },
+    // Website stations: OFF unless STATION_REGISTRAR_WEB_ENABLED=true AND the
+    // backend's shared secret is set. Their own limits, counted apart from phones.
+    webEnabled: env.STATION_REGISTRAR_WEB_ENABLED === 'true',
+    webSharedSecret: env.STATION_REGISTRAR_WEB_SHARED_SECRET || '',
+    webSoftCeiling: int(env.STATION_REGISTRAR_WEB_SOFT_CEILING, policy.CHAIN_WEB_CEILING, 1, policy.CHAIN_WEB_CEILING),
+    webPerOwner: int(env.STATION_REGISTRAR_WEB_PER_OWNER, policy.CHAIN_WEB_PER_OWNER, 1, policy.CHAIN_WEB_PER_OWNER),
+    webLimits: {
+      dailyTotal: int(env.STATION_REGISTRAR_WEB_DAILY_TOTAL, 20, 1, 100),
+      dailyPerIp: int(env.STATION_REGISTRAR_WEB_DAILY_PER_IP, 3, 1, 100),
+      dailyPerCell: int(env.STATION_REGISTRAR_WEB_DAILY_PER_CELL, 3, 1, 100),
+      dailyPerOwner: int(env.STATION_REGISTRAR_WEB_DAILY_PER_OWNER, 2, 1, 100),
+      holdSeconds: int(env.STATION_REGISTRAR_WEB_HOLD_SECONDS, policy.DAY_SECONDS, 3600, 7 * policy.DAY_SECONDS),
     },
   };
 }
@@ -239,7 +255,7 @@ function createService({ config, store, runCli, node, now = () => Date.now() }) 
 
   // Chain identity, height and the features that decide whether a registrar
   // registration can apply at all.
-  async function chainHead() {
+  async function chainHead({ web = false } = {}) {
     let info;
     let pending;
     try {
@@ -259,6 +275,9 @@ function createService({ config, store, runCli, node, now = () => Date.now() }) 
     }
     if (!features.includes(FEATURE)) {
       throw new RegistrarError(503, 'REGISTRAR_NOT_ACTIVE', 'Registrar registration is not active on this chain yet');
+    }
+    if (web && !features.includes(WEB_FEATURE)) {
+      throw new RegistrarError(503, 'REGISTRAR_WEB_NOT_ACTIVE', 'Website station registration is not active on this chain yet');
     }
     if (UNSUPPORTED_FEATURES.some((name) => features.includes(name))) {
       throw new RegistrarError(503, 'REGISTRAR_FORMAT_UNSUPPORTED', 'The chain needs a registration form this service does not build yet');
@@ -286,11 +305,12 @@ function createService({ config, store, runCli, node, now = () => Date.now() }) 
     return { registered: false, nonce };
   }
 
-  // Active phone stations in the registry. The chain's own count also leaves
-  // out owner-suspended stations, so this count is never below the chain's:
-  // stopping here is never later than the chain would.
-  async function phoneCount() {
-    let count = 0;
+  // Active stations in the registry, by class. The chain's own counts also
+  // leave out owner-suspended stations, so these are never below the chain's:
+  // stopping here is never later than the chain would. `owner` (website only)
+  // also counts that owner's active website stations.
+  async function stationCounts(owner = null) {
+    const counts = { phone: 0, web: 0, webOwner: 0 };
     let after = '';
     for (let page = 0; page < 100; page += 1) {
       let answer;
@@ -301,16 +321,38 @@ function createService({ config, store, runCli, node, now = () => Date.now() }) 
       }
       const rows = answer.data?.stations;
       if (answer.status !== 200 || !Array.isArray(rows)) throw unavailable('The service cannot read the station list right now; try later');
-      count += rows.filter((s) => s?.hardware_model === policy.PHONE_HARDWARE_MODEL && s?.is_active === true).length;
-      if (answer.data.has_more !== true) return count;
+      for (const s of rows) {
+        if (s?.is_active !== true) continue;
+        if (s.hardware_model === policy.PHONE_HARDWARE_MODEL) counts.phone += 1;
+        if (s.hardware_model === policy.WEB_HARDWARE_MODEL) {
+          counts.web += 1;
+          if (owner && typeof s.owner_address === 'string' && s.owner_address.toLowerCase().replace(/^wrf/, '0x') === owner) {
+            counts.webOwner += 1;
+          }
+        }
+      }
+      if (answer.data.has_more !== true) return counts;
       after = answer.data.next_cursor;
       if (typeof after !== 'string' || !after) throw unavailable('The station list could not be paged');
     }
     throw unavailable('The station list is longer than this service reads');
   }
 
-  async function assertBelowCeiling() {
-    const count = await phoneCount();
+  async function assertBelowCeiling(record = null) {
+    if (record && policy.kindOf(record) === 'web') {
+      const owner = record.owner || record.row?.owner_address;
+      const counts = await stationCounts(owner);
+      if (counts.web >= config.webSoftCeiling) {
+        throw new RegistrarError(409, 'REGISTRAR_CEILING', 'The testnet website station ceiling is reached; no new website stations for now', {
+          webStations: counts.web, ceiling: config.webSoftCeiling,
+        });
+      }
+      if (counts.webOwner >= config.webPerOwner) {
+        throw new RegistrarError(409, 'REGISTRAR_OWNER_LIMIT', 'This wallet has the most website stations allowed');
+      }
+      return;
+    }
+    const count = (await stationCounts()).phone;
     if (count >= config.softCeiling) {
       throw new RegistrarError(409, 'REGISTRAR_CEILING', 'The testnet phone station ceiling is reached; no new phone stations for now', {
         phoneStations: count, ceiling: config.softCeiling,
@@ -327,18 +369,19 @@ function createService({ config, store, runCli, node, now = () => Date.now() }) 
     }
   }
 
-  function cliArgs(file) {
-    return ['station', 'registrar-sign', '--row-file', file, '--chain-id', config.chainId,
+  function cliArgs(file, kind = 'phone') {
+    const args = ['station', 'registrar-sign', '--row-file', file, '--chain-id', config.chainId,
       '--network-id', config.networkId, '--genesis-hash', config.genesisHash, '--expected-nonce', '0'];
+    return kind === 'web' ? [...args, '--web'] : args;
   }
 
   // Keyless: the CLI checks the owner proof and the registrar shape exactly as
   // the chain will. No key file is read.
-  async function checkRow(row) {
+  async function checkRow(row, kind = 'phone') {
     return withDir(async (dir) => {
       const file = path.join(dir, 'row.json');
       fs.writeFileSync(file, JSON.stringify(row), { mode: 0o600 });
-      const result = await runCli([...cliArgs(file), '--check']);
+      const result = await runCli([...cliArgs(file, kind), '--check']);
       if (!result.ok) throw new RegistrarError(422, 'REGISTRATION_REFUSED', result.message);
       if (result.data?.station_id !== row.station_id || result.data?.owner_proof !== 'valid') {
         throw new RegistrarError(503, 'REGISTRAR_UNAVAILABLE', 'The registration check returned an unexpected answer');
@@ -382,6 +425,69 @@ function createService({ config, store, runCli, node, now = () => Date.now() }) 
     });
   }
 
+  function webConfigured() {
+    return configured() && config.webSharedSecret.length >= 32;
+  }
+
+  // The backend's request for a WEBSITE station. The backend has already shown,
+  // with the owner's own brand account, that the device is theirs and reporting,
+  // and that the device was never registered before; the HMAC over the exact
+  // body is how this service knows the request came through that check.
+  async function webRequest(rawBody, signature, address) {
+    if (stopped()) throw new RegistrarError(503, 'REGISTRAR_STOPPED', 'Station registration is paused');
+    if (!config.webEnabled) throw new RegistrarError(503, 'REGISTRAR_WEB_DISABLED', 'Website station registration is not enabled');
+    if (!webConfigured()) throw new RegistrarError(503, 'REGISTRAR_UNAVAILABLE', 'Website station registration is not configured');
+    const expected = crypto.createHmac('sha256', config.webSharedSecret).update(rawBody).digest();
+    const given = typeof signature === 'string' && HEX64.test(signature) ? Buffer.from(signature, 'hex') : null;
+    if (!given || !crypto.timingSafeEqual(given, expected)) {
+      throw new RegistrarError(403, 'REQUEST_NOT_AUTHENTICATED', 'Website requests come from the backend only');
+    }
+    if (!address) throw new RegistrarError(400, 'CLIENT_ADDRESS_UNKNOWN', 'The service could not tell where the request came from');
+    let body;
+    try {
+      body = JSON.parse(rawBody.toString('utf8'));
+    } catch (_error) {
+      throw new RegistrarError(400, 'INVALID_REQUEST', 'Body must be JSON');
+    }
+    if (!body || typeof body !== 'object' || Object.keys(body).sort().join(',') !== 'device_hash,row'
+      || typeof body.device_hash !== 'string' || !HEX64.test(body.device_hash)) {
+      throw new RegistrarError(400, 'INVALID_REQUEST', 'Body must be { row, device_hash }');
+    }
+    const refusal = policy.webShapeRefusal(body.row);
+    if (refusal) throw new RegistrarError(422, 'REGISTRATION_REFUSED', refusal);
+    const row = Object.fromEntries(policy.ROW_KEYS.map((key) => [key, body.row[key]]));
+
+    await chainHead({ web: true });
+    const station = await stationState(row.station_id);
+    if (station.registered) throw new RegistrarError(409, 'STATION_ALREADY_REGISTERED', 'This station is already on chain');
+    if (station.nonce !== 0) throw new RegistrarError(409, 'STATION_NOT_NEW', 'This station has owner history; the registrar registers new stations only');
+    await assertBelowCeiling({ kind: 'web', owner: row.owner_address });
+    await checkRow(row, 'web');
+
+    const at = seconds();
+    const entry = {
+      kind: 'web',
+      stationId: row.station_id,
+      ipHash: ipHash(config.ipSalt, address),
+      cell: policy.cellOf(row.latitude, row.longitude),
+      owner: row.owner_address,
+      deviceHash: body.device_hash,
+    };
+    return store.transact(at, (records) => {
+      const code = policy.limitRefusal(config.webLimits, records, entry, at);
+      if (code) {
+        const status = ['ALREADY_REQUESTED', 'DUPLICATE_DEVICE'].includes(code) ? 409 : 429;
+        throw new RegistrarError(status, code, status === 409
+          ? 'This station or device was already requested' : 'Registration is refused by the testnet limits; try later', {
+          retryAfterSeconds: policy.limitRetryAfter(code, records, entry, at),
+        });
+      }
+      const releaseAt = at + config.webLimits.holdSeconds;
+      records.push({ ...entry, acceptedAt: at, releaseAt, status: 'held', row, updatedAt: at });
+      return { stationId: row.station_id, status: 'held', releaseAt: new Date(releaseAt * 1000).toISOString() };
+    });
+  }
+
   function publicStatus(record) {
     const out = { stationId: record.stationId, status: record.status };
     if (record.status === 'held') out.releaseAt = new Date(record.releaseAt * 1000).toISOString();
@@ -403,7 +509,7 @@ function createService({ config, store, runCli, node, now = () => Date.now() }) 
       const file = path.join(dir, 'row.json');
       const out = path.join(dir, 'signed.json');
       fs.writeFileSync(file, JSON.stringify(record.row), { mode: 0o600 });
-      const result = await runCli([...cliArgs(file), '--submitted-at', String(at), '--key-file', config.keyFile, '--out', out]);
+      const result = await runCli([...cliArgs(file, policy.kindOf(record)), '--submitted-at', String(at), '--key-file', config.keyFile, '--out', out]);
       // The CLI's answer names the signed tx: its id as 64 hex (the artifact
       // serializes the id as bytes) and the station it signed for.
       const transactionId = result.data?.transaction_id;
@@ -477,7 +583,14 @@ function createService({ config, store, runCli, node, now = () => Date.now() }) 
       const last = Math.max(0, ...records.map((r) => r.submittedHeight || 0));
       if (head.height <= last) return { action: 'wait', reason: 'same-block' };
 
-      const next = records.filter((r) => r.status === 'held' && r.releaseAt <= at)
+      // A website record is released only while its switch is on and the
+      // chain has `station_registrar_web_v1`; until then it waits, held.
+      let webReady = false;
+      if (config.webEnabled && webConfigured()) {
+        webReady = await chainHead({ web: true }).then(() => true, () => false);
+      }
+      const next = records.filter((r) => r.status === 'held' && r.releaseAt <= at
+        && (policy.kindOf(r) !== 'web' || webReady))
         .sort((a, b) => a.acceptedAt - b.acceptedAt)[0];
       if (!next) return { action: 'idle' };
 
@@ -494,7 +607,7 @@ function createService({ config, store, runCli, node, now = () => Date.now() }) 
         return { action: 'refused', stationId: next.stationId };
       }
       try {
-        await assertBelowCeiling();
+        await assertBelowCeiling(next);
       } catch (_error) {
         return { action: 'wait', reason: 'ceiling' };
       }
@@ -542,11 +655,15 @@ function createService({ config, store, runCli, node, now = () => Date.now() }) 
   async function handle(req, res) {
     const url = new URL(req.url, 'http://local');
     if (req.method === 'GET' && url.pathname === '/health') {
-      return send(res, 200, { ok: true, enabled: config.enabled, stopped: stopped(), configured: configured() });
+      return send(res, 200, {
+        ok: true, enabled: config.enabled, stopped: stopped(), configured: configured(), webEnabled: config.webEnabled,
+      });
     }
     if (req.method === 'GET' && url.pathname.startsWith('/station-registrar/requests/')) {
       const stationId = url.pathname.slice('/station-registrar/requests/'.length);
-      if (!STATION_ID.test(stationId)) return sendError(res, new RegistrarError(400, 'INVALID_STATION_ID', 'Not a phone station id'));
+      if (!STATION_ID.test(stationId) && !policy.WEB_STATION_ID.test(stationId)) {
+        return sendError(res, new RegistrarError(400, 'INVALID_STATION_ID', 'Not a station id'));
+      }
       const record = store.snapshot().find((r) => r.stationId === stationId);
       if (!record) return sendError(res, new RegistrarError(404, 'NOT_REQUESTED', 'No request for this station'));
       return send(res, 200, { ok: true, data: publicStatus(record) });
@@ -560,13 +677,32 @@ function createService({ config, store, runCli, node, now = () => Date.now() }) 
         return sendError(res, error);
       }
     }
+    if (req.method === 'POST' && url.pathname === '/station-registrar/web-requests') {
+      try {
+        const raw = await readRawBody(req);
+        const data = await webRequest(raw, req.headers[WEB_SIGNATURE_HEADER], clientAddress(req, config.trustedProxies));
+        return send(res, 202, { ok: true, data });
+      } catch (error) {
+        return sendError(res, error);
+      }
+    }
     return send(res, 404, { ok: false, error: { code: 'NOT_FOUND', message: 'Not found' } });
   }
 
-  return { handle, request, tick, stopped, configured };
+  return { handle, request, webRequest, tick, stopped, configured };
 }
 
 function readBody(req) {
+  return readRawBody(req).then((raw) => {
+    try {
+      return JSON.parse(raw.toString('utf8'));
+    } catch (_error) {
+      throw new RegistrarError(400, 'INVALID_REQUEST', 'Body must be JSON');
+    }
+  });
+}
+
+function readRawBody(req) {
   return new Promise((resolve, reject) => {
     let size = 0;
     const chunks = [];
@@ -579,13 +715,7 @@ function readBody(req) {
       }
       chunks.push(chunk);
     });
-    req.on('end', () => {
-      try {
-        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
-      } catch (_error) {
-        reject(new RegistrarError(400, 'INVALID_REQUEST', 'Body must be JSON'));
-      }
-    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
     req.on('error', reject);
   });
 }

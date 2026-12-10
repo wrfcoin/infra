@@ -41,6 +41,12 @@ assert.equal(s.environment.STATION_REGISTRAR_ENABLED, 'false');
 assert.equal(s.environment.WRFCOIN_NETWORK_ID, 'testnet');
 assert.equal(s.environment.STATION_REGISTRAR_SOFT_CEILING, '128');
 assert.equal(s.environment.STATION_REGISTRAR_HOLD_SECONDS, '86400');
+// Website stations: off by default, no secret, their own limits.
+assert.equal(s.environment.STATION_REGISTRAR_WEB_ENABLED, 'false');
+assert.equal(s.environment.STATION_REGISTRAR_WEB_SHARED_SECRET, '');
+assert.equal(s.environment.STATION_REGISTRAR_WEB_SOFT_CEILING, '128');
+assert.equal(s.environment.STATION_REGISTRAR_WEB_PER_OWNER, '4');
+assert.equal(s.environment.STATION_REGISTRAR_WEB_HOLD_SECONDS, '86400');
 for (const k of ['STATION_REGISTRAR_GENESIS_HASH', 'STATION_REGISTRAR_NODE_TOKEN', 'STATION_REGISTRAR_IP_SALT']) {
   assert.equal(s.environment[k], '', `${k} empty by default (fail closed)`);
 }
@@ -64,6 +70,9 @@ assert.deepEqual(s.networks['wrfcoin-ingress'].aliases, ['station-registrar-ingr
 assert.ok(!(s.networks['wrfcoin-testnet'].aliases || []).includes('station-registrar-ingress'), 'alias is ingress-only');
 assert.equal(backend.environment.STATION_REGISTRAR_URL, 'http://station-registrar-ingress:8095');
 assert.equal(backend.environment.STATION_REGISTRAR_PROXY_ENABLED, 'false');
+assert.equal(backend.environment.WEBSITE_STATION_AUTO_REGISTRATION_ENABLED, 'false');
+assert.equal(backend.environment.STATION_REGISTRAR_WEB_SHARED_SECRET, '');
+assert.equal(backend.environment.WEBSITE_STATION_DEVICE_HASH_SALT, '');
 // Enabled with the host env setting the list empty still renders the backend's address (`:-`),
 // so an empty trusted list cannot come from the env file; the service refuses one anyway.
 const enabledEmpty = read('enabled-empty')[name].environment;
