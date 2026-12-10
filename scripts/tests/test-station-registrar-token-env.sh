@@ -78,8 +78,13 @@ grep -Fq 'WRFCOIN_REGISTRAR_TOKEN must differ from WRFCOIN_OPERATOR_TOKEN' "$TMP
 echo reuse_is_caught_through_dotenv_quoting_export_and_comments
 OP=operator-token-0123456789abcdef0123456789
 i=0
+# shellcheck disable=SC2016 # the literal ${...} is the env-file interpolation under test
 for line in "WRFCOIN_REGISTRAR_TOKEN=\"$OP\"" "WRFCOIN_REGISTRAR_TOKEN='$OP'" "export WRFCOIN_REGISTRAR_TOKEN=$OP" \
-            "WRFCOIN_REGISTRAR_TOKEN = $OP " "WRFCOIN_REGISTRAR_TOKEN=$OP # same as the operator"; do
+            "WRFCOIN_REGISTRAR_TOKEN=$OP # same as the operator" \
+            "WRFCOIN_REGISTRAR_TOKEN=\"$OP\" # quoted, then a comment" \
+            "WRFCOIN_REGISTRAR_TOKEN=\"  $OP  \"" \
+            'WRFCOIN_REGISTRAR_TOKEN=${WRFCOIN_OPERATOR_TOKEN}' \
+            'WRFCOIN_REGISTRAR_TOKEN="${WRFCOIN_OPERATOR_TOKEN}" # interpolated'; do
   i=$((i + 1))
   check "quoted$i" "$line"
   grep -Fq 'WRFCOIN_REGISTRAR_TOKEN must differ from WRFCOIN_OPERATOR_TOKEN' "$TMP/quoted$i.out" || { echo "missed reuse: $line" >&2; exit 1; }
@@ -87,8 +92,15 @@ for line in "WRFCOIN_REGISTRAR_TOKEN=\"$OP\"" "WRFCOIN_REGISTRAR_TOKEN='$OP'" "e
 done
 
 echo quoted_empty_registrar_token_fails
-check quotedempty 'WRFCOIN_REGISTRAR_TOKEN=""'
-grep -Fq 'WRFCOIN_REGISTRAR_TOKEN: present but empty' "$TMP/quotedempty.out"
+check quotedempty 'WRFCOIN_REGISTRAR_TOKEN="" # nothing yet'
+grep -Fq 'WRFCOIN_REGISTRAR_TOKEN: set but empty' "$TMP/quotedempty.out"
+[[ "$(cat "$TMP/quotedempty.rc")" -ne 0 ]]
+
+echo exported_process_env_wins_over_the_env_file
+WRFCOIN_REGISTRAR_TOKEN=operator-token-0123456789abcdef0123456789 check exported "WRFCOIN_REGISTRAR_TOKEN=$REGISTRAR"
+grep -Fq 'WRFCOIN_REGISTRAR_TOKEN must differ from WRFCOIN_OPERATOR_TOKEN' "$TMP/exported.out"
+WRFCOIN_REGISTRAR_TOKEN='' check exportedempty "WRFCOIN_REGISTRAR_TOKEN=$REGISTRAR"
+grep -Fq 'WRFCOIN_REGISTRAR_TOKEN: set but empty' "$TMP/exportedempty.out"
 
 echo quoted_distinct_token_passes_the_registrar_checks
 check quoteddistinct "WRFCOIN_REGISTRAR_TOKEN=\"$REGISTRAR\""
@@ -101,16 +113,20 @@ grep -Fq 'WRFCOIN_REGISTRAR_TOKEN: shorter than 32 characters' "$TMP/short.out"
 
 echo empty_registrar_token_line_fails
 check emptyline WRFCOIN_REGISTRAR_TOKEN=
-grep -Fq 'WRFCOIN_REGISTRAR_TOKEN: present but empty' "$TMP/emptyline.out"
+grep -Fq 'WRFCOIN_REGISTRAR_TOKEN: set but empty' "$TMP/emptyline.out"
 [[ "$(cat "$TMP/emptyline.rc")" -ne 0 ]]
 
 echo example_env_has_no_registrar_problem
 check example
 if grep -Fq 'WRFCOIN_REGISTRAR_TOKEN' "$TMP/example.out"; then exit 1; fi
 
+echo registrar_on_the_operator_copy_warns
+check fallback STATION_REGISTRAR_NODE_TOKEN=operator-token-0123456789abcdef0123456789
+grep -Fq 'the registrar runs on a copy of WRFCOIN_OPERATOR_TOKEN' "$TMP/fallback.out"
+
 echo leftover_operator_copy_warns
 check leftover "WRFCOIN_REGISTRAR_TOKEN=$REGISTRAR" STATION_REGISTRAR_NODE_TOKEN=operator-token-0123456789abcdef0123456789
-grep -Fq 'STATION_REGISTRAR_NODE_TOKEN: still a copy of WRFCOIN_OPERATOR_TOKEN but unused' "$TMP/leftover.out"
+grep -Fq 'STATION_REGISTRAR_NODE_TOKEN: still in the env file but unused' "$TMP/leftover.out"
 if grep -Fq 'WRFCOIN_REGISTRAR_TOKEN must differ' "$TMP/leftover.out"; then exit 1; fi
 if grep -Fq 'WRFCOIN_REGISTRAR_TOKEN: shorter' "$TMP/leftover.out"; then exit 1; fi
 

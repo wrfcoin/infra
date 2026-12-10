@@ -454,48 +454,76 @@ if [ -n "$operator_token" ] && [ "$operator_token" = "$contributor_token" ]; the
 fi
 # The station registrar's scoped token. The node ignores a short one or a copy
 # of another token, and the registrar is then refused (403) on every call.
-# Values are read the way compose's dotenv parser reads them (optional `export`,
-# whitespace trimmed, one pair of matching quotes removed, an unquoted value's
-# ` #` comment dropped), so `TOKEN="abc"` and `TOKEN=abc` compare equal.
-dotenv_line() { grep -E "^[[:space:]]*(export[[:space:]]+)?$1[[:space:]]*=" "$ENV_FILE" | tail -n 1; }
-dotenv_has() { [ -n "$(dotenv_line "$1")" ]; }
-dotenv_val() {
-  local v
-  v="$(dotenv_line "$1")"
-  v="${v#*=}"
-  v="$(trim_ws "$v")"
-  case "$v" in
-    \"*\") [ "${#v}" -ge 2 ] && v="${v:1:${#v}-2}" ;;
-    \'*\') [ "${#v}" -ge 2 ] && v="${v:1:${#v}-2}" ;;
-    *) v="${v%%[[:space:]]#*}"; v="$(trim_ws "$v")" ;;
-  esac
-  printf '%s' "$v"
-}
-registrar_token=$(dotenv_val WRFCOIN_REGISTRAR_TOKEN)
-if dotenv_has WRFCOIN_REGISTRAR_TOKEN && [ -z "$registrar_token" ]; then
-  echo "  FAIL  WRFCOIN_REGISTRAR_TOKEN: present but empty; set a value or delete the line (empty means the registrar has no node token)"
-  missing=$((missing + 1))
-fi
-if [ -n "$registrar_token" ]; then
-  for other in WRFCOIN_OPERATOR_TOKEN WRFCOIN_CONTRIBUTOR_TOKEN WRFCOIN_ORACLE_TOKEN WRFCOIN_READER_TOKEN; do
-    if [ "$registrar_token" = "$(dotenv_val "$other")" ]; then
-      echo "  UNSAFE AUTHORITY: WRFCOIN_REGISTRAR_TOKEN must differ from ${other}"
-      missing=$((missing + 1))
-    fi
-  done
-  if [ "${#registrar_token}" -lt 32 ]; then
-    echo "  FAIL  WRFCOIN_REGISTRAR_TOKEN: shorter than 32 characters; the node ignores it"
+# Checked on the EFFECTIVE compose render of this exact file set with this env
+# file AND this process environment (dotenv quoting, comments, interpolation and
+# an exported value's precedence all resolved by compose itself), with the
+# node's own normalization (surrounding whitespace trimmed). Only key names and
+# verdicts are printed, never a value.
+if grep -qE '^[[:space:]]+WRFCOIN_REGISTRAR_TOKEN:' "${present[@]}" 2>/dev/null; then
+  reg_render="$(mktemp "${TMPDIR:-/tmp}/registrar-render.XXXXXX")"
+  reg_args=(--env-file "$ENV_FILE" --profile station-registrar)
+  for f in "${present[@]}"; do reg_args+=(-f "$f"); done
+  # Set at all (a line in the env file, `export` or not, or the process env)?
+  reg_set=0
+  if grep -qE '^[[:space:]]*(export[[:space:]]+)?WRFCOIN_REGISTRAR_TOKEN[[:space:]]*=' "$ENV_FILE" \
+     || [ "${WRFCOIN_REGISTRAR_TOKEN+set}" = set ]; then reg_set=1; fi
+  if ! docker compose "${reg_args[@]}" config --format json > "$reg_render" 2> "$reg_render.err"; then
+    echo "  UNVERIFIED WRFCOIN_REGISTRAR_TOKEN: effective compose render failed: $(tail -n 1 "$reg_render.err")"
     missing=$((missing + 1))
-  fi
-fi
-legacy_registrar_token=$(dotenv_val STATION_REGISTRAR_NODE_TOKEN)
-operator_token_value=$(dotenv_val WRFCOIN_OPERATOR_TOKEN)
-if [ -n "$legacy_registrar_token" ] && [ "$legacy_registrar_token" = "$operator_token_value" ]; then
-  if [ -n "$registrar_token" ]; then
-    echo "  WARN  STATION_REGISTRAR_NODE_TOKEN: still a copy of WRFCOIN_OPERATOR_TOKEN but unused (WRFCOIN_REGISTRAR_TOKEN is set); delete the line"
   else
-    echo "  WARN  STATION_REGISTRAR_NODE_TOKEN: a copy of WRFCOIN_OPERATOR_TOKEN (migration fallback); set WRFCOIN_REGISTRAR_TOKEN, then delete this line"
+    reg_report="$(REG_SET="$reg_set" python3 - "$reg_render" <<'PY'
+import json, os, sys
+cfg = json.load(open(sys.argv[1]))
+services = cfg.get("services") or {}
+def env_of(name):
+    svc = services.get(name)
+    if svc is None:
+        return None
+    env = svc.get("environment") or {}
+    if isinstance(env, list):
+        env = dict(e.split("=", 1) if "=" in e else (e, None) for e in env)
+    # The node trims every configured token (core4 collect_token_store).
+    return {k: (v or "").strip() for k, v in env.items()}
+node = env_of("wrfcoin-node")
+registrar = env_of("wrfcoin-station-registrar")
+fails = 0
+if node is not None:
+    reg = node.get("WRFCOIN_REGISTRAR_TOKEN", "")
+    if os.environ["REG_SET"] == "1" and not reg:
+        print("  FAIL  WRFCOIN_REGISTRAR_TOKEN: set but empty; set a value or delete it (empty means the registrar has no node token)")
+        fails += 1
+    if reg:
+        for other in ("WRFCOIN_OPERATOR_TOKEN", "WRFCOIN_CONTRIBUTOR_TOKEN", "WRFCOIN_ORACLE_TOKEN", "WRFCOIN_READER_TOKEN"):
+            if reg == node.get(other, ""):
+                print(f"  UNSAFE AUTHORITY: WRFCOIN_REGISTRAR_TOKEN must differ from {other}")
+                fails += 1
+        if len(reg) < 32:
+            print("  FAIL  WRFCOIN_REGISTRAR_TOKEN: shorter than 32 characters; the node ignores it")
+            fails += 1
+    if registrar is not None:
+        sent = registrar.get("STATION_REGISTRAR_NODE_TOKEN", "")
+        op = node.get("WRFCOIN_OPERATOR_TOKEN", "")
+        if reg and sent != reg:
+            print("  FAIL  STATION_REGISTRAR_NODE_TOKEN: the registrar does not get the node's WRFCOIN_REGISTRAR_TOKEN")
+            fails += 1
+        elif sent and sent == op:
+            print("  WARN  STATION_REGISTRAR_NODE_TOKEN: the registrar runs on a copy of WRFCOIN_OPERATOR_TOKEN (migration fallback); set WRFCOIN_REGISTRAR_TOKEN, then delete the old line")
+print(f"REG_FAILS={fails}")
+PY
+)" || reg_report="REG_FAILS=render-unreadable"
+    printf '%s\n' "$reg_report" | grep -v '^REG_FAILS='
+    case "$(printf '%s\n' "$reg_report" | sed -n 's/^REG_FAILS=//p')" in
+      0) ;;
+      ''|*[!0-9]*) echo "  UNVERIFIED WRFCOIN_REGISTRAR_TOKEN: render unreadable"; missing=$((missing + 1)) ;;
+      *) missing=$((missing + $(printf '%s\n' "$reg_report" | sed -n 's/^REG_FAILS=//p'))) ;;
+    esac
   fi
+  rm -f "$reg_render" "$reg_render.err"
+fi
+# The old operator-token copy still in the env file after the switch (unused).
+if grep -qE '^[[:space:]]*(export[[:space:]]+)?STATION_REGISTRAR_NODE_TOKEN[[:space:]]*=' "$ENV_FILE" \
+   && grep -qE '^[[:space:]]*(export[[:space:]]+)?WRFCOIN_REGISTRAR_TOKEN[[:space:]]*=' "$ENV_FILE"; then
+  echo "  WARN  STATION_REGISTRAR_NODE_TOKEN: still in the env file but unused (WRFCOIN_REGISTRAR_TOKEN is set); delete the line"
 fi
 
 echo
