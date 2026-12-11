@@ -1535,7 +1535,8 @@
 	# Phone station registration (core4 station_registrar_key; backend station-registrar-routes.ts -> infra
 	# services/station-registrar). POST: the owner-signed phone row the app already builds; the service checks
 	# it with the core4 CLI, applies the limits (3 a day per address, 3 per 0.1 degree cell, 20 a day), holds it
-	# 24 h, then signs with the online registrar key. No bearer (the wallet's owner signature is the proof), JSON
+	# 24 h, then signs with the online registrar key. The backend forwards it only with the owner's wallet session
+	# for a station the app registered (the edge does not require the header itself), JSON
 	# only, 8 KiB (the backend's and the service's cap), exact path, no query. Each POST can cost the service one
 	# CLI check and a few node reads, so writes get their own small zone station_registrar_write below. GET: the
 	# status of one request by its phone station id (mob- + 32 hex), status fields only, no query. The backend
