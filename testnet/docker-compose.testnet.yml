@@ -1213,6 +1213,8 @@ services:
       STATION_REGISTRAR_DAILY_PER_CELL: ${STATION_REGISTRAR_DAILY_PER_CELL:-3}
       STATION_REGISTRAR_HOLD_SECONDS: ${STATION_REGISTRAR_HOLD_SECONDS:-86400}
       STATION_REGISTRAR_SOFT_CEILING: ${STATION_REGISTRAR_SOFT_CEILING:-128}
+      # The DAILY_TOTAL page goes to Alertmanager (severity critical -> ntfy). Empty: no page.
+      STATION_REGISTRAR_ALERTMANAGER_URL: ${STATION_REGISTRAR_ALERTMANAGER_URL-http://alertmanager:9093}
       # Website stations (core4 station_registrar_web_v1). Default OFF; their own limits.
       # The shared secret authenticates the backend's ownership-checked requests. Empty = 503.
       STATION_REGISTRAR_WEB_ENABLED: ${STATION_REGISTRAR_WEB_ENABLED:-false}

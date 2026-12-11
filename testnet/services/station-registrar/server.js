@@ -39,6 +39,13 @@ const MAX_CANDIDATES_PER_TICK = 25;
 // contract below does not build them yet, so the service stops rather than
 // sign a registration the chain would apply as nothing.
 const UNSUPPORTED_FEATURES = ['station_coordinates_fixed_point'];
+// How long a request may reuse the chain head and the station counts read by
+// an earlier request or tick. A request never makes those reads itself while
+// one this young is at hand; the release loop always reads them fresh.
+const READ_CACHE_MAX_MS = 30 * 1000;
+// Station ids already known to be registered or to have owner history. Both
+// are permanent on chain, so they are remembered rather than re-read.
+const NOT_NEW_MEMORY = 10000;
 
 class RegistrarError extends Error {
   constructor(status, code, message, extra = {}) {
@@ -71,6 +78,9 @@ function loadConfig(env = process.env) {
     ipSalt: env.STATION_REGISTRAR_IP_SALT || '',
     trustedProxies: (env.STATION_REGISTRAR_TRUSTED_PROXIES || '').split(',').map((s) => s.trim()).filter(Boolean),
     port: int(env.PORT, 8095, 1, 65535),
+    // Where the daily-total alert goes (Alertmanager's API; it routes
+    // severity=critical to the ntfy receiver). Empty: no alert is sent.
+    alertmanagerUrl: (env.STATION_REGISTRAR_ALERTMANAGER_URL || '').replace(/\/+$/, ''),
     softCeiling: int(env.STATION_REGISTRAR_SOFT_CEILING, policy.CHAIN_PHONE_CEILING, 1, policy.CHAIN_PHONE_CEILING),
     tickSeconds: int(env.STATION_REGISTRAR_TICK_SECONDS, 30, 5, 3600),
     confirmBlocks: int(env.STATION_REGISTRAR_CONFIRM_BLOCKS, 6, 1, 1000),
@@ -105,12 +115,13 @@ function normalizeIp(address) {
   return net.isIP(bare) ? bare.toLowerCase() : null;
 }
 
-// The limit key for an address: the IPv4 address, or the /64 an IPv6 address
-// sits in (one home gets a whole /64, so per-address IPv6 limits stop nothing).
+// The limit key for an address: the IPv4 address, or the /48 an IPv6 address
+// sits in. One home gets a whole /64 and a free tunnel broker hands out a
+// whole /48, so counting per address or per /64 stops nothing.
 function ipLimitKey(address) {
   if (net.isIP(address) === 4) return address;
   if (address.includes('.')) return address; // IPv6 with an embedded IPv4 tail: keep it whole
-  return `${expandIpv6(address).slice(0, 4).join(':')}::/64`;
+  return `${expandIpv6(address).slice(0, 3).join(':')}::/48`;
 }
 
 function expandIpv6(address) {
@@ -228,7 +239,7 @@ function unwrap(body) {
 
 // --- the service -----------------------------------------------------------
 
-function createService({ config, store, runCli, node, now = () => Date.now() }) {
+function createService({ config, store, runCli, node, now = () => Date.now(), alert = async () => {} }) {
   const seconds = () => Math.floor(now() / 1000);
   let ticking = false;
   // Per kind: where the last full scan of blocked records stopped, so the next
@@ -258,9 +269,14 @@ function createService({ config, store, runCli, node, now = () => Date.now() }) 
     return { status, data: unwrap(body) };
   }
 
-  // Chain identity, height and the features that decide whether a registrar
-  // registration can apply at all.
-  async function chainHead({ web = false } = {}) {
+  // One-tick memory of the node reads every request would otherwise repeat.
+  const cacheMs = Math.min(config.tickSeconds * 1000, READ_CACHE_MAX_MS);
+  const cache = { head: null, counts: null };
+  const notNew = new Map();
+  const young = (entry) => entry && now() - entry.at >= 0 && now() - entry.at < cacheMs;
+
+  async function readHead(fresh) {
+    if (!fresh && young(cache.head)) return cache.head.value;
     let info;
     let pending;
     try {
@@ -275,7 +291,16 @@ function createService({ config, store, runCli, node, now = () => Date.now() }) 
       || !Array.isArray(features)) {
       throw unavailable('The service cannot read the chain right now; try later');
     }
-    if (String(info.data?.chain_id) !== config.chainId || String(info.data?.network_id ?? config.networkId) !== config.networkId) {
+    const value = { info: info.data, height, features };
+    cache.head = { at: now(), value };
+    return value;
+  }
+
+  // Chain identity, height and the features that decide whether a registrar
+  // registration can apply at all.
+  async function chainHead({ web = false, fresh = false } = {}) {
+    const { info, height, features } = await readHead(fresh);
+    if (String(info?.chain_id) !== config.chainId || String(info?.network_id ?? config.networkId) !== config.networkId) {
       throw new RegistrarError(503, 'REGISTRAR_WRONG_CHAIN', 'The node is on another chain');
     }
     if (!features.includes(FEATURE)) {
@@ -292,6 +317,17 @@ function createService({ config, store, runCli, node, now = () => Date.now() }) 
 
   // Is the station new on chain? Not in the registry and owner-ledger nonce 0.
   async function stationState(stationId) {
+    const known = notNew.get(stationId);
+    if (known) return known;
+    const state = await readStationState(stationId);
+    if (state.registered || state.nonce !== 0) {
+      if (notNew.size >= NOT_NEW_MEMORY) notNew.delete(notNew.keys().next().value);
+      notNew.set(stationId, state);
+    }
+    return state;
+  }
+
+  async function readStationState(stationId) {
     let reg;
     let ledger;
     try {
@@ -314,8 +350,14 @@ function createService({ config, store, runCli, node, now = () => Date.now() }) 
   // leave out owner-suspended stations, so these are never below the chain's:
   // stopping here is never later than the chain would. `owner` (website only)
   // also counts that owner's active website stations.
-  async function stationCounts(owner = null) {
-    const counts = { phone: 0, web: 0, webOwner: 0 };
+  async function stationCounts(owner = null, { fresh = false } = {}) {
+    if (fresh || !young(cache.counts)) cache.counts = { at: now(), value: await readStationCounts() };
+    const { phone, web, webByOwner } = cache.counts.value;
+    return { phone, web, webOwner: owner ? webByOwner.get(String(owner).toLowerCase()) || 0 : 0 };
+  }
+
+  async function readStationCounts() {
+    const counts = { phone: 0, web: 0, webByOwner: new Map() };
     let after = '';
     for (let page = 0; page < 100; page += 1) {
       let answer;
@@ -332,8 +374,9 @@ function createService({ config, store, runCli, node, now = () => Date.now() }) 
         if (stationClass === 'phone') counts.phone += 1;
         if (stationClass === 'web') {
           counts.web += 1;
-          if (owner && typeof s.owner_address === 'string' && s.owner_address.toLowerCase().replace(/^wrf/, '0x') === owner) {
-            counts.webOwner += 1;
+          if (typeof s.owner_address === 'string') {
+            const listedOwner = s.owner_address.toLowerCase().replace(/^wrf/, '0x');
+            counts.webByOwner.set(listedOwner, (counts.webByOwner.get(listedOwner) || 0) + 1);
           }
         }
       }
@@ -344,10 +387,10 @@ function createService({ config, store, runCli, node, now = () => Date.now() }) 
     throw unavailable('The station list is longer than this service reads');
   }
 
-  async function assertBelowCeiling(record = null) {
+  async function assertBelowCeiling(record = null, { fresh = false } = {}) {
     if (record && policy.kindOf(record) === 'web') {
       const owner = record.owner || record.row?.owner_address;
-      const counts = await stationCounts(owner);
+      const counts = await stationCounts(owner, { fresh });
       if (counts.web >= config.webSoftCeiling) {
         throw new RegistrarError(409, 'REGISTRAR_CEILING', 'The testnet website station ceiling is reached; no new website stations for now', {
           webStations: counts.web, ceiling: config.webSoftCeiling,
@@ -358,7 +401,7 @@ function createService({ config, store, runCli, node, now = () => Date.now() }) 
       }
       return;
     }
-    const count = (await stationCounts()).phone;
+    const count = (await stationCounts(null, { fresh })).phone;
     if (count >= config.softCeiling) {
       throw new RegistrarError(409, 'REGISTRAR_CEILING', 'The testnet phone station ceiling is reached; no new phone stations for now', {
         phoneStations: count, ceiling: config.softCeiling,
@@ -395,6 +438,25 @@ function createService({ config, store, runCli, node, now = () => Date.now() }) 
     });
   }
 
+  function assertOwnerProof(row) {
+    const refusal = policy.ownerProofRefusal(row, config.chainId, config.networkId);
+    if (refusal) throw new RegistrarError(422, 'REGISTRATION_REFUSED', refusal);
+  }
+
+  // The daily limits. Run read-only on a snapshot before any node read, and
+  // again inside the store transaction, which is the one that decides.
+  function assertWithinLimits(limits, records, entry, at) {
+    const code = policy.limitRefusal(limits, records, entry, at);
+    if (!code) return;
+    const status = ['ALREADY_REQUESTED', 'DUPLICATE_DEVICE'].includes(code) ? 409 : 429;
+    let message = 'Registration is refused by the testnet limits; try later';
+    if (code === 'ALREADY_REQUESTED') message = 'This station was already requested';
+    if (status === 409 && policy.kindOf(entry) === 'web') message = 'This station or device was already requested';
+    throw new RegistrarError(status, code, message, {
+      retryAfterSeconds: policy.limitRetryAfter(code, records, entry, at),
+    });
+  }
+
   async function request(body, address) {
     if (stopped()) throw new RegistrarError(503, 'REGISTRAR_STOPPED', 'Station registration is paused');
     if (!configured()) throw new RegistrarError(503, 'REGISTRAR_UNAVAILABLE', 'Station registration is not configured');
@@ -402,6 +464,15 @@ function createService({ config, store, runCli, node, now = () => Date.now() }) 
     const refusal = policy.shapeRefusal(body);
     if (refusal) throw new RegistrarError(422, 'REGISTRATION_REFUSED', refusal);
     const row = Object.fromEntries(policy.ROW_KEYS.map((key) => [key, body[key]]));
+    // Everything that needs no I/O comes first, so a request that would be
+    // refused anyway costs no node read and no CLI process.
+    assertOwnerProof(row);
+    const entry = {
+      stationId: row.station_id,
+      ipHash: ipHash(config.ipSalt, address),
+      cell: policy.cellOf(row.latitude, row.longitude),
+    };
+    assertWithinLimits(config.limits, store.snapshot(), entry, seconds());
 
     await chainHead();
     const station = await stationState(row.station_id);
@@ -411,20 +482,8 @@ function createService({ config, store, runCli, node, now = () => Date.now() }) 
     await checkRow(row);
 
     const at = seconds();
-    const entry = {
-      stationId: row.station_id,
-      ipHash: ipHash(config.ipSalt, address),
-      cell: policy.cellOf(row.latitude, row.longitude),
-    };
     return store.transact(at, (records) => {
-      const code = policy.limitRefusal(config.limits, records, entry, at);
-      if (code) {
-        const status = code === 'ALREADY_REQUESTED' ? 409 : 429;
-        throw new RegistrarError(status, code, code === 'ALREADY_REQUESTED'
-          ? 'This station was already requested' : 'Registration is refused by the testnet limits; try later', {
-          retryAfterSeconds: policy.limitRetryAfter(code, records, entry, at),
-        });
-      }
+      assertWithinLimits(config.limits, records, entry, at);
       const releaseAt = at + config.limits.holdSeconds;
       records.push({ ...entry, acceptedAt: at, releaseAt, status: 'held', row, updatedAt: at });
       return { stationId: row.station_id, status: 'held', releaseAt: new Date(releaseAt * 1000).toISOString() };
@@ -462,6 +521,16 @@ function createService({ config, store, runCli, node, now = () => Date.now() }) 
     const refusal = policy.webShapeRefusal(body.row);
     if (refusal) throw new RegistrarError(422, 'REGISTRATION_REFUSED', refusal);
     const row = Object.fromEntries(policy.ROW_KEYS.map((key) => [key, body.row[key]]));
+    assertOwnerProof(row);
+    const entry = {
+      kind: 'web',
+      stationId: row.station_id,
+      ipHash: ipHash(config.ipSalt, address),
+      cell: policy.cellOf(row.latitude, row.longitude),
+      owner: row.owner_address,
+      deviceHash: body.device_hash,
+    };
+    assertWithinLimits(config.webLimits, store.snapshot(), entry, seconds());
 
     await chainHead({ web: true });
     const station = await stationState(row.station_id);
@@ -471,23 +540,8 @@ function createService({ config, store, runCli, node, now = () => Date.now() }) 
     await checkRow(row, 'web');
 
     const at = seconds();
-    const entry = {
-      kind: 'web',
-      stationId: row.station_id,
-      ipHash: ipHash(config.ipSalt, address),
-      cell: policy.cellOf(row.latitude, row.longitude),
-      owner: row.owner_address,
-      deviceHash: body.device_hash,
-    };
     return store.transact(at, (records) => {
-      const code = policy.limitRefusal(config.webLimits, records, entry, at);
-      if (code) {
-        const status = ['ALREADY_REQUESTED', 'DUPLICATE_DEVICE'].includes(code) ? 409 : 429;
-        throw new RegistrarError(status, code, status === 409
-          ? 'This station or device was already requested' : 'Registration is refused by the testnet limits; try later', {
-          retryAfterSeconds: policy.limitRetryAfter(code, records, entry, at),
-        });
-      }
+      assertWithinLimits(config.webLimits, records, entry, at);
       const releaseAt = at + config.webLimits.holdSeconds;
       records.push({ ...entry, acceptedAt: at, releaseAt, status: 'held', row, updatedAt: at });
       return { stationId: row.station_id, status: 'held', releaseAt: new Date(releaseAt * 1000).toISOString() };
@@ -551,6 +605,33 @@ function createService({ config, store, runCli, node, now = () => Date.now() }) 
     });
   }
 
+  // While a kind's trailing-24 h count is at DAILY_TOTAL, real owners are
+  // being refused: page someone. Counts only, no station, address or cell.
+  // Sent every tick while it lasts; Alertmanager resolves it once ticks stop
+  // re-sending it (endsAt).
+  async function alertDailyTotal(at) {
+    const alerts = [];
+    for (const [kind, limits] of [['phone', config.limits], ['web', config.webLimits]]) {
+      const accepted = store.snapshot().filter((r) => policy.kindOf(r) === kind && r.acceptedAt + policy.DAY_SECONDS > at).length;
+      if (accepted < limits.dailyTotal) continue;
+      alerts.push({
+        labels: { alertname: 'StationRegistrarDailyTotalReached', severity: 'critical', service: 'station-registrar', kind },
+        annotations: {
+          summary: `Station registrar: ${kind} DAILY_TOTAL reached`,
+          description: `${accepted} ${kind} requests accepted in the last 24 h (limit ${limits.dailyTotal}). `
+            + 'New owners get DAILY_TOTAL until the oldest ages out. Check state.json for one requester taking every slot.',
+        },
+        endsAt: new Date((at + 3 * config.tickSeconds) * 1000).toISOString(),
+      });
+    }
+    if (alerts.length === 0) return;
+    try {
+      await alert(alerts);
+    } catch (error) {
+      console.error('[station-registrar] alert not sent:', error && error.name);
+    }
+  }
+
   // One step of the release loop. At most one registration is in flight: the
   // next is signed only when the previous one is in the registry, or it is
   // marked for review, and the chain has moved past the block it went into.
@@ -559,9 +640,11 @@ function createService({ config, store, runCli, node, now = () => Date.now() }) 
     ticking = true;
     try {
       const at = seconds();
+      await alertDailyTotal(at);
       let head;
       try {
-        head = await chainHead();
+        // The release loop never works from a cached head.
+        head = await chainHead({ fresh: true });
       } catch (_error) {
         return { action: 'wait', reason: 'chain' };
       }
@@ -627,6 +710,9 @@ function createService({ config, store, runCli, node, now = () => Date.now() }) 
       // tick without more reads. Still at most one signed per tick.
       const blockedKinds = new Set();
       const blockedOwners = new Set();
+      // The station list is read once per tick, fresh, however many
+      // candidates are looked at.
+      let countsFresh = false;
       const ownerOf = (r) => String(r.owner || r.row?.owner_address || '').toLowerCase();
       let next = null;
       for (const candidate of candidates) {
@@ -645,7 +731,9 @@ function createService({ config, store, runCli, node, now = () => Date.now() }) 
           return { action: 'refused', stationId: candidate.stationId };
         }
         try {
-          await assertBelowCeiling(candidate);
+          const fresh = !countsFresh;
+          countsFresh = true;
+          await assertBelowCeiling(candidate, { fresh });
         } catch (error) {
           if (error instanceof RegistrarError && error.status === 409) {
             if (error.code === 'REGISTRAR_OWNER_LIMIT') blockedOwners.add(ownerOf(candidate));
@@ -747,6 +835,27 @@ function createService({ config, store, runCli, node, now = () => Date.now() }) 
   return { handle, request, webRequest, tick, stopped, configured };
 }
 
+// POST alerts to Alertmanager's v2 API, as the webhook receiver's own
+// alerts arrive. node:http directly, same reason as createNodeClient.
+function createAlertSender(alertmanagerUrl) {
+  if (!alertmanagerUrl) return async () => {};
+  return (alerts) => new Promise((resolve, reject) => {
+    const target = new URL(`${alertmanagerUrl.replace(/\/+$/, '')}/api/v2/alerts`);
+    const transport = target.protocol === 'https:' ? https : target.protocol === 'http:' ? http : null;
+    if (!transport) return reject(new Error('unsupported alertmanager protocol'));
+    const payload = Buffer.from(JSON.stringify(alerts), 'utf8');
+    const req = transport.request(target, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'content-length': String(payload.length) },
+    }, (res) => {
+      res.resume();
+      res.on('end', () => (res.statusCode === 200 ? resolve() : reject(new Error(`alertmanager answered ${res.statusCode}`))));
+    });
+    req.setTimeout(5000, () => req.destroy(new Error('alertmanager timed out')));
+    req.on('error', reject);
+    req.end(payload);
+  });
+}
+
 function readBody(req) {
   return readRawBody(req).then((raw) => {
     try {
@@ -785,6 +894,7 @@ async function main() {
     store,
     runCli: createCliRunner(config.cli),
     node: createNodeClient(config),
+    alert: createAlertSender(config.alertmanagerUrl),
   });
   http.createServer((req, res) => { service.handle(req, res); }).listen(config.port, () => {
     console.log(`[station-registrar] listening on ${config.port}; enabled=${config.enabled}`);
@@ -802,6 +912,6 @@ if (require.main === module) {
 }
 
 module.exports = {
-  RegistrarError, clientAddress, cliEnv, createCliRunner, createNodeClient, createService, ipHash, ipLimitKey,
+  RegistrarError, clientAddress, cliEnv, createAlertSender, createCliRunner, createNodeClient, createService, ipHash, ipLimitKey,
   loadConfig, normalizeIp, parseCliOutput,
 };

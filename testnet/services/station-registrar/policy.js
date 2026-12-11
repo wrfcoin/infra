@@ -147,6 +147,55 @@ function webShapeRefusal(row) {
   return null;
 }
 
+// core4 `STATION_OWNERSHIP_DOMAIN` and `station_ownership_message_with_domain`:
+// domain, then chain id, network id, station id and owner address, each as a
+// u32 little-endian length and its UTF-8 bytes.
+const STATION_OWNERSHIP_DOMAIN = Buffer.from('wrfcoin_station_ownership_v1', 'utf8');
+const ED25519_SPKI_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
+
+function lengthPrefixed(text) {
+  const bytes = Buffer.from(String(text), 'utf8');
+  const length = Buffer.alloc(4);
+  length.writeUInt32LE(bytes.length, 0);
+  return Buffer.concat([length, bytes]);
+}
+
+function stationOwnershipMessage(chainId, networkId, stationId, ownerAddress) {
+  return Buffer.concat([
+    STATION_OWNERSHIP_DOMAIN,
+    lengthPrefixed(chainId), lengthPrefixed(networkId),
+    lengthPrefixed(stationId), lengthPrefixed(ownerAddress),
+  ]);
+}
+
+// core4 `PublicKey::to_address`: the first 20 bytes of SHA3-256 of the key.
+function addressOfPubkey(pubkeyHex) {
+  return `0x${crypto.createHash('sha3-256').update(Buffer.from(pubkeyHex, 'hex')).digest('hex').slice(0, 40)}`;
+}
+
+// Why the owner proof of a row that passed the shape check cannot be valid,
+// or null. A local, no-I/O filter run before any node read or CLI call: the
+// key must derive to owner_address (core4 owner_address_bound_to_pubkey) and
+// the ed25519 signature must verify over the ownership message. OpenSSL's
+// check accepts everything core4's verify_strict accepts, so a refusal here
+// is always a refusal there; the CLI's --check stays the deciding check.
+function ownerProofRefusal(row, chainId, networkId) {
+  if (addressOfPubkey(row.owner_pubkey) !== row.owner_address) {
+    return 'owner proof must be bound to owner_address';
+  }
+  let valid = false;
+  try {
+    const key = crypto.createPublicKey({
+      key: Buffer.concat([ED25519_SPKI_PREFIX, Buffer.from(row.owner_pubkey, 'hex')]), format: 'der', type: 'spki',
+    });
+    valid = crypto.verify(null, stationOwnershipMessage(chainId, networkId, row.station_id, row.owner_address),
+      key, Buffer.from(row.owner_signature, 'hex'));
+  } catch (_error) {
+    valid = false;
+  }
+  return valid ? null : 'owner_signature does not verify';
+}
+
 // The daily limits over the accepted records (trailing 24 h), in core4's
 // order. `records` is every record the store holds; `request` is
 // { stationId, ipHash, cell } for a phone, plus { kind: 'web', owner,
@@ -187,5 +236,6 @@ function limitRetryAfter(code, records, request, nowSeconds) {
 module.exports = {
   CHAIN_PHONE_CEILING, CHAIN_WEB_CEILING, CHAIN_WEB_PER_OWNER, DAY_SECONDS, MOBILE_STATION_SLOT,
   PHONE_HARDWARE_MODEL, ROW_KEYS, WEB_HARDWARE_MODEL, WEB_STATION_ID,
-  cellOf, kindOf, limitRefusal, listedStationClass, limitRetryAfter, mobileStationId, onTenthDegreeGrid, shapeRefusal, webShapeRefusal,
+  addressOfPubkey, cellOf, kindOf, limitRefusal, listedStationClass, limitRetryAfter, mobileStationId, onTenthDegreeGrid,
+  ownerProofRefusal, shapeRefusal, stationOwnershipMessage, webShapeRefusal,
 };
