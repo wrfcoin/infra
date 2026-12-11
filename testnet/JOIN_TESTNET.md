@@ -318,8 +318,12 @@ address reads need your node's **Reader** token.
 
 **1. Your Reader token.** The join script already made one: `setup-env.sh`
 wrote `WRFCOIN_READER_TOKEN=<random>` into `~/wrfcoin/infra/testnet/.env`, and
-compose passes it to the `wrfcoin-node` container. To choose your own, edit
-that line (`WRFCOIN_READER_TOKEN=<your-reader-token>`) and recreate the node:
+compose passes it to the `wrfcoin-node` container. Using that token is
+simplest.
+
+To choose your own on a plain join node (only `postgres`, `redis` and
+`wrfcoin-node` running, as the join script starts them), edit that line
+(`WRFCOIN_READER_TOKEN=<your-reader-token>`) and recreate the node:
 
 ```bash
 cd ~/wrfcoin/infra/testnet
@@ -327,13 +331,21 @@ docker compose -f docker-compose.testnet.yml -f docker-compose.override.yml \
   up -d --no-build wrfcoin-node
 ```
 
-Put the token in a header file once, so it never appears in a command line,
-URL or screenshot:
+If you also run other services from this compose file, keep the generated
+token. Several of them read `WRFCOIN_READER_TOKEN` too, and the bundled
+Prometheus scrapes with `testnet/prometheus-bearer-token`, which `setup-env.sh`
+filled from the same value. Changing the token then means writing the new value
+into that file as well and recreating every service that uses it.
+
+Put the token in a private header file, so it never appears in a command line,
+URL or screenshot. The file is written fresh with owner-only permissions, then
+moved into place:
 
 ```bash
-( umask 077; printf 'Authorization: Bearer %s\n' \
+tmp=$(mktemp ~/.wrfcoin-reader.XXXXXX) &&
+printf 'Authorization: Bearer %s\n' \
   "$(sed -n 's/^WRFCOIN_READER_TOKEN=//p' ~/wrfcoin/infra/testnet/.env | tail -1)" \
-  > ~/.wrfcoin-reader.hdr )
+  > "$tmp" && mv -f "$tmp" ~/.wrfcoin-reader.hdr
 NODE=http://localhost:8556
 ADDR=0x<address-to-check>   # lower-case hex, as step 3 prints it
 ```
@@ -372,9 +384,10 @@ your node is on the same chain as everyone else, compare that block's hash
 (`curl -s $NODE/chain/block/$H | jq -r .data.hash`) with the explorer or with
 another node.
 
-A `forecast_reward` is **not** paid for accuracy yet. Today its size comes from
-an oracle-signed score receipt attached to the forecast, or, without one, from a
-fixed formula on the forecast file's shape. Nothing compares the forecast with
+A `forecast_reward` is **not** paid for accuracy yet. Its *skill* input (which,
+with the block budget, oracle confidence and multipliers, sets the amount) comes
+from an oracle-signed score receipt attached to the forecast, or, without one,
+from a fixed formula on the forecast file's contents. Nothing compares the forecast with
 the weather that happened. Accuracy-scored forecast pay is planned for a later
 node release.
 
