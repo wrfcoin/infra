@@ -1079,7 +1079,7 @@ test('a release step reads the station list once however many candidates are blo
     owner_address: o, station_id: `pws-${hex(16, i)}`,
   })));
   for (const [i, o] of owners.entries()) {
-    s.store.transact(T0, (records) => {
+    await s.store.transact(T0, (records) => {
       const r = webRow(o);
       records.push({
         kind: 'web', stationId: r.station_id, ipHash: `ip${i}`, cell: `c${i}`, owner: o, deviceHash: `${i}`.repeat(64).slice(0, 64),
@@ -1087,9 +1087,15 @@ test('a release step reads the station list once however many candidates are blo
       });
     });
   }
+  const held = s.store.snapshot().filter((r) => r.status === 'held');
+  assert.equal(held.length, 6);
   s.clock.now = (T0 + 90000) * 1000;
   assert.equal((await s.service.tick()).reason, 'ceiling');
   assert.equal(s.chain.gets.filter((r) => r.startsWith('/transactions/station/registrations?')).length, 1);
+  // Every one of the six candidates was looked at (its registry entry read), each once.
+  for (const r of held) {
+    assert.equal(s.chain.gets.filter((g) => g === `/transactions/station/registrations/${r.stationId}`).length, 1, r.stationId);
+  }
   assert.equal(s.chain.posts.length, 0);
 });
 
@@ -1314,6 +1320,64 @@ test('a request-side station-list read finishing late does not change what a rel
   // The tick read the list itself; it did not join the request's read.
   assert.equal(listReads() - readsBefore, 2);
   await late;
+  // Both reads started in the same millisecond. The request-side read started
+  // first and finished last; it must not replace the tick's newer list in the
+  // cache: the next request is checked against the full registry.
+  await withServer(service, async (base) => {
+    const after = await post(base, row(owner(), { latitude: 6 }), '198.51.100.32');
+    assert.equal(after.status, 409);
+    assert.equal(after.body.error.code, 'REGISTRAR_CEILING');
+    assert.equal(after.body.error.phoneStations, 2);
+  });
+  assert.equal(listReads() - readsBefore, 2);
+});
+
+test('a shared request-side read older than the cache window is not joined', async () => {
+  const s = setup();
+  const { node } = fakeNode();
+  let gate = null;
+  let listStarts = 0;
+  const gated = {
+    async get(route) {
+      if (route.startsWith('/transactions/station/registrations?')) listStarts += 1;
+      if (gate && route.startsWith('/transactions/station/registrations?')) {
+        const g = gate;
+        gate = null;
+        await g;
+      }
+      return node.get(route);
+    },
+    post: (route, body) => node.post(route, body),
+  };
+  const service = createService({ config: s.config, store: s.store, runCli: s.cli.run, node: gated, now: () => s.clock.now });
+  const listReads = () => listStarts;
+  let release;
+  gate = new Promise((resolve) => { release = resolve; });
+  // Whatever happens, the held read is let go so the server can close.
+  const guard = setTimeout(() => release(), 5000);
+  try {
+  await withServer(service, async (base) => {
+    // A first request's station-list read hangs.
+    const slow = post(base, row(owner(), { latitude: 1 }), '198.51.100.50');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(listReads(), 1);
+    // Still inside the window: a second request joins it (no new read).
+    const joined = post(base, row(owner(), { latitude: 2 }), '198.51.100.51');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(listReads(), 1);
+    // Past the window: a third request reads for itself and is answered.
+    s.clock.now += 31 * 1000;
+    const third = await post(base, row(owner(), { latitude: 3 }), '198.51.100.52');
+    assert.equal(third.status, 202);
+    assert.equal(listReads(), 2);
+    release();
+    assert.equal((await slow).status, 202);
+    assert.equal((await joined).status, 202);
+  });
+  } finally {
+    clearTimeout(guard);
+    release();
+  }
 });
 
 test('a burst of requests on a cold cache makes one head read and one station-list read', async () => {

@@ -289,26 +289,35 @@ function createService({
   // One-tick memory of the node reads every request would otherwise repeat.
   const cacheMs = Math.min(config.tickSeconds * 1000, READ_CACHE_MAX_MS);
   // Request-side reads that are already under way are shared: a burst on a
-  // cold cache makes one read, not one per request. A fresh read (the release
-  // loop) never joins one and always reads for itself. A read only replaces
-  // the cached value if it started no earlier than the one cached, so an older
-  // read finishing late never overwrites a newer one.
+  // cold cache makes one read, not one per request, but only while the shared
+  // read is younger than the cache window; past it a new read starts. A fresh
+  // read (the release loop) never joins one and always reads for itself.
+  // Every read takes the next sequence number when it starts, and it only
+  // replaces the cached value if it started after the one cached, so an older
+  // read finishing late never overwrites a newer one (even in the same ms).
   const cache = { head: null, counts: null };
   const inflight = { head: null, counts: null };
   const notNew = new Map();
+  let readSeq = 0;
   const young = (entry) => entry && now() - entry.at >= 0 && now() - entry.at < cacheMs;
 
-  function remember(key, startedAt, value) {
-    if (!cache[key] || startedAt >= cache[key].at) cache[key] = { at: startedAt, value };
+  function startRead() {
+    readSeq += 1;
+    return { seq: readSeq, at: now() };
+  }
+
+  function remember(key, started, value) {
+    if (!cache[key] || started.seq > cache[key].seq) cache[key] = { ...started, value };
   }
 
   function shared(key, read) {
-    if (inflight[key]) return inflight[key];
-    const pending = read().finally(() => {
-      if (inflight[key] === pending) inflight[key] = null;
+    if (young(inflight[key])) return inflight[key].pending;
+    const entry = { at: now(), pending: null };
+    entry.pending = read().finally(() => {
+      if (inflight[key] === entry) inflight[key] = null;
     });
-    inflight[key] = pending;
-    return pending;
+    inflight[key] = entry;
+    return entry.pending;
   }
 
   async function readHead(fresh) {
@@ -318,7 +327,7 @@ function createService({
   }
 
   async function readHeadNow() {
-    const startedAt = now();
+    const started = startRead();
     let info;
     let pending;
     try {
@@ -334,7 +343,7 @@ function createService({
       throw unavailable('The service cannot read the chain right now; try later');
     }
     const value = { info: info.data, height, features };
-    remember('head', startedAt, value);
+    remember('head', started, value);
     return value;
   }
 
@@ -402,9 +411,9 @@ function createService({
   }
 
   async function readStationCounts() {
-    const startedAt = now();
+    const started = startRead();
     const counts = await readStationList();
-    remember('counts', startedAt, counts);
+    remember('counts', started, counts);
     return counts;
   }
 
