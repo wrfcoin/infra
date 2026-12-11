@@ -73,8 +73,12 @@ function createFileStore(file, { retentionSeconds }) {
     return step;
   }
 
-  function snapshot() {
-    return records.map((r) => ({ ...r }));
+  // A copy of the records. With `nowSeconds`, only those a transaction at that
+  // time would keep (the same retention filter), so a read-only check never
+  // counts a record the deciding transaction would already have dropped.
+  function snapshot(nowSeconds) {
+    const list = nowSeconds === undefined ? records : purge(records, nowSeconds);
+    return list.map((r) => ({ ...r }));
   }
 
   return { load, transact, snapshot };

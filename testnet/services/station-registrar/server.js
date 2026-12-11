@@ -27,6 +27,8 @@ const policy = require('./policy');
 const { createFileStore } = require('./store');
 
 const MAX_BODY_BYTES = 8 * 1024;
+// An Alertmanager POST is given up after this long, whatever the connection does.
+const ALERT_DEADLINE_MS = 5000;
 const HEX64 = /^[0-9a-f]{64}$/;
 const STATION_ID = /^mob-[0-9a-f]{32}$/;
 const FEATURE = 'station_registrar_key';
@@ -120,11 +122,24 @@ function normalizeIp(address) {
 // whole /48, so counting per address or per /64 stops nothing.
 function ipLimitKey(address) {
   if (net.isIP(address) === 4) return address;
-  if (address.includes('.')) return address; // IPv6 with an embedded IPv4 tail: keep it whole
-  return `${expandIpv6(address).slice(0, 3).join(':')}::/48`;
+  const groups = expandIpv6(address);
+  // An IPv4-mapped address in any spelling counts as that IPv4 address.
+  if (groups.slice(0, 5).every((g) => g === '0000') && groups[5] === 'ffff') {
+    return [groups[6], groups[7]].flatMap((g) => [parseInt(g.slice(0, 2), 16), parseInt(g.slice(2), 16)]).join('.');
+  }
+  return `${groups.slice(0, 3).join(':')}::/48`;
 }
 
-function expandIpv6(address) {
+// Eight 4-digit lowercase groups. An embedded dotted IPv4 tail
+// ('2001:db8::192.0.2.1') becomes its two hex groups first, so every textual
+// form of one address expands the same way.
+function expandIpv6(input) {
+  let address = input.toLowerCase();
+  const dotted = address.match(/^(.*:)(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+  if (dotted) {
+    const [a, b, c, d] = dotted.slice(2).map(Number);
+    address = `${dotted[1]}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
+  }
   const [head, tail = ''] = address.split('::');
   const a = head ? head.split(':') : [];
   const b = tail ? tail.split(':') : [];
@@ -239,7 +254,9 @@ function unwrap(body) {
 
 // --- the service -----------------------------------------------------------
 
-function createService({ config, store, runCli, node, now = () => Date.now(), alert = async () => {} }) {
+function createService({
+  config, store, runCli, node, now = () => Date.now(), alert = async () => {}, alertDeadlineMs = 2 * ALERT_DEADLINE_MS,
+}) {
   const seconds = () => Math.floor(now() / 1000);
   let ticking = false;
   // Per kind: where the last full scan of blocked records stopped, so the next
@@ -472,7 +489,8 @@ function createService({ config, store, runCli, node, now = () => Date.now(), al
       ipHash: ipHash(config.ipSalt, address),
       cell: policy.cellOf(row.latitude, row.longitude),
     };
-    assertWithinLimits(config.limits, store.snapshot(), entry, seconds());
+    const checkedAt = seconds();
+    assertWithinLimits(config.limits, store.snapshot(checkedAt), entry, checkedAt);
 
     await chainHead();
     const station = await stationState(row.station_id);
@@ -530,7 +548,8 @@ function createService({ config, store, runCli, node, now = () => Date.now(), al
       owner: row.owner_address,
       deviceHash: body.device_hash,
     };
-    assertWithinLimits(config.webLimits, store.snapshot(), entry, seconds());
+    const checkedAt = seconds();
+    assertWithinLimits(config.webLimits, store.snapshot(checkedAt), entry, checkedAt);
 
     await chainHead({ web: true });
     const station = await stationState(row.station_id);
@@ -625,10 +644,20 @@ function createService({ config, store, runCli, node, now = () => Date.now(), al
       });
     }
     if (alerts.length === 0) return;
+    // An alert never holds up the release loop: whatever the sender does, the
+    // tick goes on after ALERT_DEADLINE_MS.
+    let timer;
     try {
-      await alert(alerts);
+      await Promise.race([
+        Promise.resolve().then(() => alert(alerts)),
+        new Promise((_resolve, reject) => {
+          timer = setTimeout(() => reject(new Error('alert deadline')), alertDeadlineMs);
+        }),
+      ]);
     } catch (error) {
       console.error('[station-registrar] alert not sent:', error && error.name);
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -837,21 +866,40 @@ function createService({ config, store, runCli, node, now = () => Date.now(), al
 
 // POST alerts to Alertmanager's v2 API, as the webhook receiver's own
 // alerts arrive. node:http directly, same reason as createNodeClient.
-function createAlertSender(alertmanagerUrl) {
+function createAlertSender(alertmanagerUrl, { deadlineMs = ALERT_DEADLINE_MS } = {}) {
   if (!alertmanagerUrl) return async () => {};
   return (alerts) => new Promise((resolve, reject) => {
     const target = new URL(`${alertmanagerUrl.replace(/\/+$/, '')}/api/v2/alerts`);
     const transport = target.protocol === 'https:' ? https : target.protocol === 'http:' ? http : null;
     if (!transport) return reject(new Error('unsupported alertmanager protocol'));
     const payload = Buffer.from(JSON.stringify(alerts), 'utf8');
-    const req = transport.request(target, {
+    // Settles exactly once: on the response's end, on any request or response
+    // failure, on a close before the end, or at the absolute deadline.
+    let settled = false;
+    let req = null;
+    const settle = (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadline);
+      if (error) {
+        if (req) req.destroy();
+        reject(error);
+      } else {
+        resolve();
+      }
+    };
+    const deadline = setTimeout(() => settle(new Error('alertmanager timed out')), deadlineMs);
+    req = transport.request(target, {
       method: 'POST', headers: { 'content-type': 'application/json', 'content-length': String(payload.length) },
     }, (res) => {
+      res.on('error', (error) => settle(error));
+      res.on('aborted', () => settle(new Error('alertmanager response aborted')));
+      res.on('end', () => settle(res.statusCode === 200 ? null : new Error(`alertmanager answered ${res.statusCode}`)));
+      res.on('close', () => settle(new Error('alertmanager response closed early')));
       res.resume();
-      res.on('end', () => (res.statusCode === 200 ? resolve() : reject(new Error(`alertmanager answered ${res.statusCode}`))));
     });
-    req.setTimeout(5000, () => req.destroy(new Error('alertmanager timed out')));
-    req.on('error', reject);
+    req.setTimeout(deadlineMs, () => settle(new Error('alertmanager timed out')));
+    req.on('error', (error) => settle(error));
     req.end(payload);
   });
 }

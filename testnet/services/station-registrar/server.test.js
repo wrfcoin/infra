@@ -1154,3 +1154,101 @@ test('the alert sender posts to the Alertmanager v2 API and is off without a URL
   assert.equal(got.length, 1);
   assert.equal(loadConfig({}).alertmanagerUrl, '');
 });
+
+// Resolves to 'hung' if `promise` has not settled within `ms`.
+function settledWithin(promise, ms) {
+  let timer;
+  return Promise.race([
+    promise.then(() => 'resolved', () => 'rejected'),
+    new Promise((resolve) => { timer = setTimeout(() => resolve('hung'), ms); }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+test('the alert sender settles when the response is cut off or stalls after its headers', async () => {
+  const sockets = new Set();
+  const server = http.createServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      res.writeHead(200, { 'content-type': 'application/json', 'content-length': '100' });
+      res.write('{"partial":');
+      if (req.url.startsWith('/cut/')) setTimeout(() => res.socket.destroy(), 20);
+      // '/stall/': the body never finishes and the socket stays open.
+    });
+  });
+  server.on('connection', (socket) => { sockets.add(socket); socket.on('close', () => sockets.delete(socket)); });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  try {
+    const cut = createAlertSender(`http://127.0.0.1:${port}/cut`, { deadlineMs: 300 })([{ labels: { alertname: 'X' } }]);
+    assert.equal(await settledWithin(cut, 2000), 'rejected');
+    const stall = createAlertSender(`http://127.0.0.1:${port}/stall`, { deadlineMs: 300 })([{ labels: { alertname: 'X' } }]);
+    assert.equal(await settledWithin(stall, 2000), 'rejected');
+  } finally {
+    for (const socket of sockets) socket.destroy();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('an alert that never settles does not stop later ticks from releasing registrations', async () => {
+  const s = setup({ STATION_REGISTRAR_DAILY_TOTAL: '1', STATION_REGISTRAR_HOLD_SECONDS: '3600' });
+  let calls = 0;
+  const service = createService({
+    config: s.config, store: s.store, runCli: s.cli.run, node: fakeNode().node, now: () => s.clock.now,
+    alert: () => { calls += 1; return new Promise(() => {}); },
+    alertDeadlineMs: 50,
+  });
+  const r1 = row();
+  await withServer(service, async (base) => {
+    assert.equal((await post(base, r1, '198.51.100.1')).status, 202);
+  });
+  // DAILY_TOTAL is reached, so every tick in the next 24 h sends an alert.
+  s.clock.now = (T0 + 3700) * 1000;
+  const first = service.tick();
+  assert.equal(await settledWithin(first, 2000), 'resolved');
+  assert.equal((await first).stationId, r1.station_id);
+  assert.equal(calls, 1);
+  // The loop is not stuck: the next tick runs (and alerts) again.
+  const second = service.tick();
+  assert.equal(await settledWithin(second, 2000), 'resolved');
+  assert.equal((await second).reason, 'in-flight');
+  assert.equal(calls, 2);
+});
+
+test('the read-only limit check drops records past retention, as the deciding transaction does', async () => {
+  const s = setup();
+  const r1 = row();
+  await withServer(s.service, async (base) => {
+    assert.equal((await post(base, r1, '198.51.100.1')).status, 202);
+  });
+  // Refused, and then nothing touches the store until retention has passed.
+  await s.store.transact(T0, (records) => { records[0].status = 'refused'; delete records[0].row; });
+  s.clock.now = (T0 + s.config.retentionSeconds + 10) * 1000;
+  await withServer(s.service, async (base) => {
+    const retry = await post(base, r1, '198.51.100.1');
+    assert.equal(retry.status, 202);
+    assert.equal(retry.body.data.status, 'held');
+  });
+  assert.deepEqual(s.store.snapshot().map((r) => [r.stationId, r.status]), [[r1.station_id, 'held']]);
+});
+
+test('IPv6 with an embedded dotted IPv4 tail counts in its /48, in every spelling', () => {
+  assert.equal(ipLimitKey('2001:db8:1::192.0.2.1'), '2001:0db8:0001::/48');
+  assert.equal(ipLimitKey('2001:db8:1::192.0.2.2'), '2001:0db8:0001::/48');
+  assert.equal(ipLimitKey('2001:db8:1:ffff::c000:201'), '2001:0db8:0001::/48');
+  assert.equal(ipLimitKey('2001:0DB8:0001:0:0:0:192.0.2.1'), '2001:0db8:0001::/48');
+  assert.equal(ipLimitKey('2001:db8:2::192.0.2.1'), '2001:0db8:0002::/48');
+  // An IPv4-mapped address counts as its IPv4 address, dotted or hex.
+  assert.equal(ipLimitKey('::ffff:192.0.2.1'), '192.0.2.1');
+  assert.equal(ipLimitKey('::ffff:c000:201'), '192.0.2.1');
+});
+
+test('IPv6 requests with dotted IPv4 tails share the /48 limit', async () => {
+  const s = setup();
+  await withServer(s.service, async (base) => {
+    for (let i = 0; i < 3; i += 1) {
+      assert.equal((await post(base, row(owner(), { latitude: 50 + i }), `2001:db8:1::192.0.2.${i + 1}`)).status, 202);
+    }
+    const r = await post(base, row(owner(), { latitude: 60 }), '2001:db8:1:ffff::1');
+    assert.equal(r.body.error.code, 'DAILY_PER_IP');
+  });
+});

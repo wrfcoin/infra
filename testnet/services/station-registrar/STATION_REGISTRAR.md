@@ -81,7 +81,7 @@ Approved by the owner 2026-11-07. Off chain: they change without a release.
 - **20 a day in total**, over any trailing 24 h. While it is reached, each tick sends
   a critical `StationRegistrarDailyTotalReached` alert (counts only) to Alertmanager,
   which pages through the ntfy receiver.
-- **3 a day per public address.** IPv6 counts per /48. Only an HMAC of the
+- **3 a day per public address.** IPv6 counts per /48 (an IPv4-mapped address counts as its IPv4 address). Only an HMAC of the
   address (`STATION_REGISTRAR_IP_SALT`) is kept, for 30 days.
 - **3 a day per 0.1 degree cell.**
 - **24 h hold** between acceptance and signing, so a bad day can be stopped
