@@ -1252,3 +1252,93 @@ test('IPv6 requests with dotted IPv4 tails share the /48 limit', async () => {
     assert.equal(r.body.error.code, 'DAILY_PER_IP');
   });
 });
+
+test('a request-side station-list read finishing late does not change what a release tick checks', async () => {
+  const s = webSetup({ STATION_REGISTRAR_SOFT_CEILING: '2' });
+  const { chain, node } = fakeNode();
+  chain.features.push('station_registrar_web_v1');
+  let held = null;
+  let onStation = null;
+  const gated = {
+    async get(route) {
+      if (held && route.startsWith('/transactions/station/registrations?')) {
+        const gate = held;
+        held = null;
+        const snapshot = chain.stations.slice();
+        await gate.promise;
+        const saved = chain.stations;
+        chain.stations = snapshot;
+        try { return await node.get(route); } finally { chain.stations = saved; }
+      }
+      if (onStation) await onStation(route);
+      return node.get(route);
+    },
+    post: (route, body) => node.post(route, body),
+  };
+  const service = createService({ config: s.config, store: s.store, runCli: s.cli.run, node: gated, now: () => s.clock.now });
+  const heavy = owner();
+  chain.stations = [listedRow(`mob-${hex(32, 1)}`, 'phone')];
+  const web = webRow(heavy);
+  const phone = row();
+  await withServer(service, async (base) => {
+    assert.equal((await postWeb(base, webBody(web))).status, 202);
+    s.clock.now += 1000;
+    assert.equal((await post(base, phone, '198.51.100.30')).status, 202);
+  });
+  // Past the hold: both are due, the website one first. Caches are cold.
+  s.clock.now = (T0 + 90000) * 1000;
+  const listReads = () => chain.gets.filter((r) => r.startsWith('/transactions/station/registrations?')).length;
+  const readsBefore = listReads();
+  let release;
+  held = { promise: new Promise((resolve) => { release = resolve; }) };
+  // A request-side read starts now and sees the list as it is now (1 phone, no website).
+  const late = withServer(service, (base) => post(base, row(owner(), { latitude: 5 }), '198.51.100.31'));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  // Then the chain fills: the phone ceiling is reached and this owner is at the per-owner limit.
+  chain.stations = [
+    listedRow(`mob-${hex(32, 1)}`, 'phone'), listedRow(`mob-${hex(32, 2)}`, 'phone'),
+    ...Array.from({ length: 4 }, (_, i) => listedRow(`pws-${hex(16, i)}`, 'web', { owner_address: heavy.replace(/^0x/, 'wrf') })),
+  ];
+  // The late request-side read finishes while the tick reads the phone station.
+  onStation = async (route) => {
+    if (route === `/transactions/station/registrations/${phone.station_id}`) {
+      onStation = null;
+      release();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  };
+  const result = await service.tick();
+  // The website record is at its owner's limit and the phone ceiling is reached: nothing is signed.
+  assert.deepEqual(result, { action: 'wait', reason: 'ceiling' });
+  assert.equal(s.cli.calls.filter((a) => !a.includes('--check')).length, 0);
+  // The tick read the list itself; it did not join the request's read.
+  assert.equal(listReads() - readsBefore, 2);
+  await late;
+});
+
+test('a burst of requests on a cold cache makes one head read and one station-list read', async () => {
+  const s = setup();
+  const { chain, node } = fakeNode();
+  const slow = {
+    async get(route) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return node.get(route);
+    },
+    post: (route, body) => node.post(route, body),
+  };
+  const service = createService({ config: s.config, store: s.store, runCli: s.cli.run, node: slow, now: () => s.clock.now });
+  await withServer(service, async (base) => {
+    const answers = await Promise.all(Array.from({ length: 5 }, (_, i) =>
+      post(base, row(owner(), { latitude: 20 + i }), `198.51.100.${40 + i}`)));
+    assert.deepEqual(answers.map((a) => a.status), [202, 202, 202, 202, 202]);
+  });
+  const count = (prefix) => chain.gets.filter((r) => r.startsWith(prefix)).length;
+  assert.equal(count('/network/info'), 1);
+  assert.equal(count('/transactions/oracle/pending'), 1);
+  assert.equal(count('/transactions/station/registrations?'), 1);
+  // A release tick still reads for itself.
+  s.clock.now = (T0 + 90000) * 1000;
+  await service.tick();
+  assert.equal(count('/network/info'), 2);
+  assert.equal(count('/transactions/station/registrations?'), 2);
+});

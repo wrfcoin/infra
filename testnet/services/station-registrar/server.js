@@ -288,12 +288,37 @@ function createService({
 
   // One-tick memory of the node reads every request would otherwise repeat.
   const cacheMs = Math.min(config.tickSeconds * 1000, READ_CACHE_MAX_MS);
+  // Request-side reads that are already under way are shared: a burst on a
+  // cold cache makes one read, not one per request. A fresh read (the release
+  // loop) never joins one and always reads for itself. A read only replaces
+  // the cached value if it started no earlier than the one cached, so an older
+  // read finishing late never overwrites a newer one.
   const cache = { head: null, counts: null };
+  const inflight = { head: null, counts: null };
   const notNew = new Map();
   const young = (entry) => entry && now() - entry.at >= 0 && now() - entry.at < cacheMs;
 
+  function remember(key, startedAt, value) {
+    if (!cache[key] || startedAt >= cache[key].at) cache[key] = { at: startedAt, value };
+  }
+
+  function shared(key, read) {
+    if (inflight[key]) return inflight[key];
+    const pending = read().finally(() => {
+      if (inflight[key] === pending) inflight[key] = null;
+    });
+    inflight[key] = pending;
+    return pending;
+  }
+
   async function readHead(fresh) {
-    if (!fresh && young(cache.head)) return cache.head.value;
+    if (fresh) return readHeadNow();
+    if (young(cache.head)) return cache.head.value;
+    return shared('head', readHeadNow);
+  }
+
+  async function readHeadNow() {
+    const startedAt = now();
     let info;
     let pending;
     try {
@@ -309,7 +334,7 @@ function createService({
       throw unavailable('The service cannot read the chain right now; try later');
     }
     const value = { info: info.data, height, features };
-    cache.head = { at: now(), value };
+    remember('head', startedAt, value);
     return value;
   }
 
@@ -367,13 +392,23 @@ function createService({
   // leave out owner-suspended stations, so these are never below the chain's:
   // stopping here is never later than the chain would. `owner` (website only)
   // also counts that owner's active website stations.
-  async function stationCounts(owner = null, { fresh = false } = {}) {
-    if (fresh || !young(cache.counts)) cache.counts = { at: now(), value: await readStationCounts() };
-    const { phone, web, webByOwner } = cache.counts.value;
+  // `counts` (the release loop): an already-read list, used as it is. Otherwise
+  // the cached list, or one shared read.
+  async function stationCounts(owner = null, { counts = null } = {}) {
+    let value = counts;
+    if (!value) value = young(cache.counts) ? cache.counts.value : await shared('counts', readStationCounts);
+    const { phone, web, webByOwner } = value;
     return { phone, web, webOwner: owner ? webByOwner.get(String(owner).toLowerCase()) || 0 : 0 };
   }
 
   async function readStationCounts() {
+    const startedAt = now();
+    const counts = await readStationList();
+    remember('counts', startedAt, counts);
+    return counts;
+  }
+
+  async function readStationList() {
     const counts = { phone: 0, web: 0, webByOwner: new Map() };
     let after = '';
     for (let page = 0; page < 100; page += 1) {
@@ -404,10 +439,10 @@ function createService({
     throw unavailable('The station list is longer than this service reads');
   }
 
-  async function assertBelowCeiling(record = null, { fresh = false } = {}) {
+  async function assertBelowCeiling(record = null, { counts: given = null } = {}) {
     if (record && policy.kindOf(record) === 'web') {
       const owner = record.owner || record.row?.owner_address;
-      const counts = await stationCounts(owner, { fresh });
+      const counts = await stationCounts(owner, { counts: given });
       if (counts.web >= config.webSoftCeiling) {
         throw new RegistrarError(409, 'REGISTRAR_CEILING', 'The testnet website station ceiling is reached; no new website stations for now', {
           webStations: counts.web, ceiling: config.webSoftCeiling,
@@ -418,7 +453,7 @@ function createService({
       }
       return;
     }
-    const count = (await stationCounts(null, { fresh })).phone;
+    const count = (await stationCounts(null, { counts: given })).phone;
     if (count >= config.softCeiling) {
       throw new RegistrarError(409, 'REGISTRAR_CEILING', 'The testnet phone station ceiling is reached; no new phone stations for now', {
         phoneStations: count, ceiling: config.softCeiling,
@@ -740,8 +775,9 @@ function createService({
       const blockedKinds = new Set();
       const blockedOwners = new Set();
       // The station list is read once per tick, fresh, however many
-      // candidates are looked at.
-      let countsFresh = false;
+      // candidates are looked at, and kept here: no request-side read can
+      // change what this tick checks against.
+      let tickCounts = null;
       const ownerOf = (r) => String(r.owner || r.row?.owner_address || '').toLowerCase();
       let next = null;
       for (const candidate of candidates) {
@@ -760,9 +796,8 @@ function createService({
           return { action: 'refused', stationId: candidate.stationId };
         }
         try {
-          const fresh = !countsFresh;
-          countsFresh = true;
-          await assertBelowCeiling(candidate, { fresh });
+          if (!tickCounts) tickCounts = await readStationCounts();
+          await assertBelowCeiling(candidate, { counts: tickCounts });
         } catch (error) {
           if (error instanceof RegistrarError && error.status === 409) {
             if (error.code === 'REGISTRAR_OWNER_LIMIT') blockedOwners.add(ownerOf(candidate));
