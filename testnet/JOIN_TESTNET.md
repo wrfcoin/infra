@@ -373,8 +373,11 @@ retry in a minute.
 
 **3. Match one reward against the block that paid it.** Take an `event_id` and
 its `payout_height` from step 2. The height must be a number; `null` means the
-payout height is unavailable on this node (see above). The block's `reward_entries` list every payout
-it applied; addresses in it are raw bytes, so the filter converts them to hex:
+payout height is unavailable on this node (see above). The block's `reward_entries` list the
+contribution reward decisions it applied (weather and forecast; this can include
+deferred ones still waiting for oracle quorum). Producer and attester pay are
+recorded separately, in `producer_settlement` and `attester_settlements`.
+Addresses in `reward_entries` are raw bytes, so the filter converts them to hex:
 
 ```bash
 H=<payout_height>
