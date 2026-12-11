@@ -57,6 +57,7 @@ DENIED_PUBLIC_READS = (
     "/api/stations/abc/earnings",
     "/api/stations/st_0123456789ab/compare",
     "/api/stations/st_0123456789ab/reward-trail",
+    "/api/stations/st_0123456789ab/uptime",
     # Internal only: these return provider keys to the collector on the compose
     # network. The public edge must never admit them, whatever the caller sends.
     "/api/weather/stations/collector-roster",
@@ -183,6 +184,26 @@ READONLY_REWARD_TRAIL_SIBLINGS_DENIED = (
     "/api/stations/st_0123456789ab/reward-trail/",
     "/api/stations/st_0123456789ab/reward-trail/x",
     "/api/stations/st_0123456789ab/reward-trailx",
+)
+# Station uptime (Epic 21) — GET /api/stations/<alias>/uptime, same gate, its own container (own
+# rate-limit budget). ALIAS ONLY and NO query: hour counts only.
+READONLY_UPTIME_READS = (
+    "/api/stations/st_0123456789ab/uptime",
+    "/api/stations/st_ffffffffffff/uptime",
+)
+READONLY_UPTIME_QUERY_DENIED = (
+    "/api/stations/st_0123456789ab/uptime?days=90",
+    "/api/stations/st_0123456789ab/uptime?x=1",
+)
+READONLY_UPTIME_NON_GET_METHODS = ("POST", "PUT", "DELETE", "PATCH", "OPTIONS", "HEAD")
+READONLY_UPTIME_SIBLINGS_DENIED = (
+    "/api/stations/abc/uptime",
+    "/api/stations/KMAWELLE-12_x/uptime",
+    "/api/stations/st_0123456789AB/uptime",
+    "/api/stations/st_0123456789a/uptime",
+    "/api/stations/st_0123456789ab/uptime/",
+    "/api/stations/st_0123456789ab/uptime/x",
+    "/api/stations/st_0123456789ab/uptimex",
 )
 # backend#1456 / frontend#535 (owner ruling 2026-10-06) — the weather leaderboard, same gate, its own
 # containers (public_read is 30 requests/min per client). The ONE admitted grammar, in this order:
@@ -1992,6 +2013,18 @@ def main() -> None:
             non_get_from=0, non_get_methods=READONLY_REWARD_TRAIL_NON_GET_METHODS, non_get_paths=1,
         )
     prove_readonly_gate("direct-edge-reward-trail", config, "8080", None, reads=READONLY_REWARD_TRAIL_READS)
+    # Station uptime: same gate, in its own container (own rate-limit budget).
+    for value in READONLY_GATE_OFF_VALUES:
+        prove_readonly_gate("funnel-edge-uptime", funnel_text, "8444", value, reads=READONLY_UPTIME_READS)
+    for label, text, port in (
+        ("funnel-edge-uptime", funnel_text, "8444"), ("direct-edge-uptime", config, "8080"),
+    ):
+        prove_readonly_gate(
+            label, text, port, "on", reads=READONLY_UPTIME_READS,
+            siblings=READONLY_UPTIME_SIBLINGS_DENIED, query_denied=READONLY_UPTIME_QUERY_DENIED,
+            non_get_from=0, non_get_methods=READONLY_UPTIME_NON_GET_METHODS, non_get_paths=1,
+        )
+    prove_readonly_gate("direct-edge-uptime", config, "8080", None, reads=READONLY_UPTIME_READS)
     # backend#1456: the leaderboard. Container 1 proves toggle-off, admitted shapes, non-GET and siblings;
     # container 2 (own rate-limit budget) proves the query lock refuses every denied shape.
     for value in READONLY_GATE_OFF_VALUES:
