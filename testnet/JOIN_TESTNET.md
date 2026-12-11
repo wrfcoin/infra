@@ -312,15 +312,16 @@ it through Prometheus's credential file, never in a shared screenshot or URL.
 
 ## Verify a reward on your own node
 
-Your node re-runs the reward rules for every block it syncs, so it can show you
-any address's paid rewards and, for blocks it holds, the block that paid them.
-Block reads are open; address reads need your node's **Reader** token.
+Your node re-runs the reward rules for every block it syncs. These steps cover
+**paid weather and forecast contribution rewards** (finalized, non-zero, from
+real stations): an address's list of them and the block that paid each one.
+Producer, attester, node-pay and faucet payouts are not in this list, so a
+missing entry here does not mean such a payout was not made. Block reads are
+open; address reads need your node's **Reader** token.
 
-Matching a reward to its block (step 3) needs that block on your node. A node
-synced from genesis has every block. A node started from a snapshot only has
-blocks after the snapshot: older credits show `payout_height: null`, and
-those blocks may not be available from `/chain/block`. Check those on a node
-with full history.
+Matching a reward to its block (step 3) needs the payout height. If a credit
+shows `payout_height: null`, this node cannot tell which block paid it (for
+example, it does not hold that block); check it on a node synced from genesis.
 
 **1. Your Reader token.** The join script already made one: `setup-env.sh`
 wrote `WRFCOIN_READER_TOKEN=<random>` into `~/wrfcoin/infra/testnet/.env`, and
@@ -371,8 +372,8 @@ from its own chain; a `503 REWARD_INDEX_WARMING` right after a restart means
 retry in a minute.
 
 **3. Match one reward against the block that paid it.** Take an `event_id` and
-its `payout_height` from step 2. The height must be a number; `null` means this
-node does not hold that block (see above). The block's `reward_entries` list every payout
+its `payout_height` from step 2. The height must be a number; `null` means the
+payout height is unavailable on this node (see above). The block's `reward_entries` list every payout
 it applied; addresses in it are raw bytes, so the filter converts them to hex:
 
 ```bash
@@ -393,12 +394,13 @@ another node.
 
 A `forecast_reward` is **not** paid for accuracy on chain yet. Its *skill* input (which,
 with the block budget, oracle confidence and multipliers, sets the amount) comes
-from an oracle score receipt attached to the forecast, or, without a valid one,
-from a fixed formula on the forecast manifest: its declared output variables and
+from an oracle score receipt attached to the forecast, or, without one, from a
+fixed formula on the forecast manifest: its declared output variables and
 horizon, and whether an attached compute receipt's work hash matches the
 manifest's output hash (if it does not, a baseline skill of 0.1 is used). For a
 score receipt the chain checks the signature, that the signer is an authorized
-oracle, and that the receipt names this manifest (digest) and commit. The
+oracle, and that the receipt names this manifest (digest) and commit; a reveal
+with a receipt that fails these checks is refused at submission. The
 signer may have scored the forecast against observations off chain, but the
 chain never compares the forecast with the weather itself.
 On-chain accuracy-scored forecast pay is planned for a later node release.
