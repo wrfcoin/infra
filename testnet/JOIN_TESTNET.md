@@ -393,10 +393,14 @@ another node.
 
 A `forecast_reward` is **not** paid for accuracy on chain yet. Its *skill* input (which,
 with the block budget, oracle confidence and multipliers, sets the amount) comes
-from an oracle-signed score receipt attached to the forecast, or, without one,
-from a fixed formula on the forecast file's contents. A score receipt's signer
-may have scored the forecast against observations off chain, but the chain only
-checks the signature; it never compares the forecast with the weather itself.
+from an oracle score receipt attached to the forecast, or, without a valid one,
+from a fixed formula on the forecast manifest: its declared output variables and
+horizon, and whether an attached compute receipt's work hash matches the
+manifest's output hash (if it does not, a baseline skill of 0.1 is used). For a
+score receipt the chain checks the signature, that the signer is an authorized
+oracle, and that the receipt names this manifest (digest) and commit. The
+signer may have scored the forecast against observations off chain, but the
+chain never compares the forecast with the weather itself.
 On-chain accuracy-scored forecast pay is planned for a later node release.
 
 ---
