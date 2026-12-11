@@ -1259,6 +1259,15 @@ test('IPv6 requests with dotted IPv4 tails share the /48 limit', async () => {
   });
 });
 
+// Waits until `cond()` is true (checked every few ms); fails instead of hanging.
+async function until(cond, label, ms = 5000) {
+  const end = Date.now() + ms;
+  while (!cond()) {
+    if (Date.now() > end) throw new Error(`timed out waiting for ${label}`);
+    await new Promise((resolve) => setTimeout(resolve, 2));
+  }
+}
+
 test('a request-side station-list read finishing late does not change what a release tick checks', async () => {
   const s = webSetup({ STATION_REGISTRAR_SOFT_CEILING: '2' });
   const { chain, node } = fakeNode();
@@ -1270,11 +1279,12 @@ test('a request-side station-list read finishing late does not change what a rel
       if (held && route.startsWith('/transactions/station/registrations?')) {
         const gate = held;
         held = null;
+        gate.acquired = true;
         const snapshot = chain.stations.slice();
         await gate.promise;
         const saved = chain.stations;
         chain.stations = snapshot;
-        try { return await node.get(route); } finally { chain.stations = saved; }
+        try { return await node.get(route); } finally { chain.stations = saved; gate.done = true; }
       }
       if (onStation) await onStation(route);
       return node.get(route);
@@ -1296,10 +1306,13 @@ test('a request-side station-list read finishing late does not change what a rel
   const listReads = () => chain.gets.filter((r) => r.startsWith('/transactions/station/registrations?')).length;
   const readsBefore = listReads();
   let release;
-  held = { promise: new Promise((resolve) => { release = resolve; }) };
+  const gate = { promise: new Promise((resolve) => { release = resolve; }), acquired: false, done: false };
+  held = gate;
+  // Whatever fails, the held read is let go so the server can close.
+  try {
   // A request-side read starts now and sees the list as it is now (1 phone, no website).
   const late = withServer(service, (base) => post(base, row(owner(), { latitude: 5 }), '198.51.100.31'));
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  await until(() => gate.acquired, 'the request to hold the station-list read');
   // Then the chain fills: the phone ceiling is reached and this owner is at the per-owner limit.
   chain.stations = [
     listedRow(`mob-${hex(32, 1)}`, 'phone'), listedRow(`mob-${hex(32, 2)}`, 'phone'),
@@ -1310,7 +1323,8 @@ test('a request-side station-list read finishing late does not change what a rel
     if (route === `/transactions/station/registrations/${phone.station_id}`) {
       onStation = null;
       release();
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await until(() => gate.done, 'the held read to finish');
+      await new Promise((resolve) => setImmediate(resolve));
     }
   };
   const result = await service.tick();
@@ -1330,6 +1344,9 @@ test('a request-side station-list read finishing late does not change what a rel
     assert.equal(after.body.error.phoneStations, 2);
   });
   assert.equal(listReads() - readsBefore, 2);
+  } finally {
+    release();
+  }
 });
 
 test('a shared request-side read older than the cache window is not joined', async () => {
@@ -1337,8 +1354,10 @@ test('a shared request-side read older than the cache window is not joined', asy
   const { node } = fakeNode();
   let gate = null;
   let listStarts = 0;
+  const routes = [];
   const gated = {
     async get(route) {
+      routes.push(route);
       if (route.startsWith('/transactions/station/registrations?')) listStarts += 1;
       if (gate && route.startsWith('/transactions/station/registrations?')) {
         const g = gate;
@@ -1354,28 +1373,38 @@ test('a shared request-side read older than the cache window is not joined', asy
   let release;
   gate = new Promise((resolve) => { release = resolve; });
   // Whatever happens, the held read is let go so the server can close.
-  const guard = setTimeout(() => release(), 5000);
   try {
   await withServer(service, async (base) => {
+    // On any failure the held read is let go here, before the server closes.
+    try {
     // A first request's station-list read hangs.
     const slow = post(base, row(owner(), { latitude: 1 }), '198.51.100.50');
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    assert.equal(listReads(), 1);
+    await until(() => listReads() === 1, 'the first request to start its station-list read');
     // Still inside the window: a second request joins it (no new read).
-    const joined = post(base, row(owner(), { latitude: 2 }), '198.51.100.51');
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    const second = row(owner(), { latitude: 2 });
+    const joined = post(base, second, '198.51.100.51');
+    // Its last node read before the list is its own owner ledger; once that is
+    // answered, it reaches the shared list read within a few turns.
+    await until(() => routes.includes(`/transactions/station/registrations/${second.station_id}/owner-ledger`), 'the second request to reach the list');
+    for (let k = 0; k < 20; k += 1) await new Promise((resolve) => setImmediate(resolve));
     assert.equal(listReads(), 1);
     // Past the window: a third request reads for itself and is answered.
     s.clock.now += 31 * 1000;
-    const third = await post(base, row(owner(), { latitude: 3 }), '198.51.100.52');
+    let timer;
+    const third = await Promise.race([
+      post(base, row(owner(), { latitude: 3 }), '198.51.100.52'),
+      new Promise((_resolve, reject) => { timer = setTimeout(() => reject(new Error('the third request joined the held read')), 3000); }),
+    ]).finally(() => clearTimeout(timer));
     assert.equal(third.status, 202);
     assert.equal(listReads(), 2);
     release();
     assert.equal((await slow).status, 202);
     assert.equal((await joined).status, 202);
+    } finally {
+      release();
+    }
   });
   } finally {
-    clearTimeout(guard);
     release();
   }
 });
@@ -1405,4 +1434,23 @@ test('a burst of requests on a cold cache makes one head read and one station-li
   await service.tick();
   assert.equal(count('/network/info'), 2);
   assert.equal(count('/transactions/station/registrations?'), 2);
+});
+
+test('confirmation reads the chain each time: a half-seen registration is confirmed once it is listed', async () => {
+  const s = setup();
+  const r1 = row();
+  await withServer(s.service, async (base) => {
+    assert.equal((await post(base, r1)).status, 202);
+  });
+  s.clock.now = (T0 + 90000) * 1000;
+  assert.equal((await s.service.tick()).action, 'submitted');
+  s.chain.height += 1;
+  // The owner ledger has moved but the registry does not list it yet (the
+  // registration landed between the two reads).
+  s.chain.nonces.set(r1.station_id, 1);
+  assert.equal((await s.service.tick()).reason, 'in-flight');
+  // Now it is listed: the next tick confirms it.
+  s.chain.registered.add(r1.station_id);
+  assert.equal((await s.service.tick()).action, 'confirmed');
+  assert.equal(s.store.snapshot()[0].status, 'registered');
 });

@@ -724,7 +724,9 @@ function createService({
       const records = store.snapshot();
       const inFlight = records.find((r) => r.status === 'submitted');
       if (inFlight) {
-        const state = await stationState(inFlight.stationId).catch(() => null);
+        // Read the chain itself, never the not-new memory: a read that saw the
+        // owner ledger move before the registry did must not stick.
+        const state = await readStationState(inFlight.stationId).catch(() => null);
         if (state?.registered) {
           await update(inFlight.stationId, at, { status: 'registered' });
           return { action: 'confirmed', stationId: inFlight.stationId };
