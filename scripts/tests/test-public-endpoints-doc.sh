@@ -49,8 +49,9 @@ gated_rows=$(grep -cF 'OFF unless the edge env has `PUBLIC_READONLY_API=on`' "${
 # Phone station registration adds the request POST and its status read (core4 station_registrar_key).
 # Post-quantum Stage 2D adds the tagged-key status read and upgrade POST (core4 pq_hybrid_sig_v1).
 # Epic 14 bucket forecasts add status, questions, leaderboard, own list and the forecast write (backend#133).
-if [[ "$gated_rows" != 80 ]]; then
-  echo "FAIL: expected 80 gated rows in PUBLIC_ENDPOINTS.md, found ${gated_rows}" >&2
+# Epic 21 adds the public station uptime read (backend#138, alias only, no query).
+if [[ "$gated_rows" != 81 ]]; then
+  echo "FAIL: expected 81 gated rows in PUBLIC_ENDPOINTS.md, found ${gated_rows}" >&2
   exit 1
 fi
 sed '/vars {env.PUBLIC_READONLY_API} on/d' "${ROOT}/testnet/edge/public_onboarding.caddy" >"$tmp/ungated.caddy"

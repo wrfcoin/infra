@@ -207,6 +207,12 @@ EXPECTED = {
         "path_regexp ^/api/stations/st_[0-9a-f]{12}/reward-trail$",
         BACKEND,
     ),
+    # Station uptime (Epic 21): hour counts only, alias only, no query.
+    "public_readonly_station_uptime": (
+        "GET",
+        "path_regexp ^/api/stations/st_[0-9a-f]{12}/uptime$",
+        BACKEND,
+    ),
     # Epic 8, station owner only: wallet Bearer, alias only, exact path, no query.
     "station_owner_compare_history": (
         "GET",
@@ -409,6 +415,7 @@ GATED = frozenset({
     "public_readonly_station_earnings",
     "public_readonly_station_compare",
     "public_readonly_station_reward_trail",
+    "public_readonly_station_uptime",
     "station_owner_compare_history",
     "station_owner_site_check",
     "public_readonly_block_detail",
@@ -560,6 +567,8 @@ READONLY_QUERY_LOCK = {
     "public_readonly_station_compare": 'expression `{query} == ""`',
     # reward-trail takes NO query (the frontend sends none; it reads core4 evidence per reading).
     "public_readonly_station_reward_trail": 'expression `{query} == ""`',
+    # uptime takes NO query (the frontend sends none).
+    "public_readonly_station_uptime": 'expression `{query} == ""`',
     # the owner reads take NO query (the frontend sends none).
     "station_owner_compare_history": 'expression `{query} == ""`',
     "station_owner_site_check": 'expression `{query} == ""`',
@@ -1307,6 +1316,28 @@ def self_test() -> None:
         "reward trail regex unanchored (prefix admit)": (
             "testnet/edge/public_onboarding.caddy",
             lambda s: s.replace("/reward-trail$\n", "/reward-trail\n"),
+        ),
+        "station uptime query lock removed (any query admitted)": (
+            "testnet/edge/public_onboarding.caddy",
+            lambda s: s.replace(
+                "uptime$\n\t\tvars {env.PUBLIC_READONLY_API} on\n\t\texpression `{query} == \"\"`\n",
+                "uptime$\n\t\tvars {env.PUBLIC_READONLY_API} on\n",
+            ),
+        ),
+        "station uptime gate removed (read admitted unconditionally)": (
+            "testnet/edge/public_onboarding.caddy",
+            lambda s: s.replace(
+                "uptime$\n\t\tvars {env.PUBLIC_READONLY_API} on\n",
+                "uptime$\n",
+            ),
+        ),
+        "station uptime widened to raw station ids": (
+            "testnet/edge/public_onboarding.caddy",
+            lambda s: s.replace("st_[0-9a-f]{12}/uptime$", "[A-Za-z0-9_-]{1,64}/uptime$"),
+        ),
+        "station uptime regex unanchored (prefix admit)": (
+            "testnet/edge/public_onboarding.caddy",
+            lambda s: s.replace("/uptime$\n", "/uptime\n"),
         ),
         "epic8 owner compare history bearer requirement removed (visitor requests proxied)": (
             "testnet/edge/public_onboarding.caddy",

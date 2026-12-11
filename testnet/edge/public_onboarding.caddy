@@ -569,6 +569,22 @@
 		reverse_proxy wrfcoin-testnet-backend:4001
 	}
 
+	# Station uptime (Epic 21, backend station-detail-routes.ts GET /api/stations/<alias>/uptime):
+	# out of the hours the backend's hourly sampler looked at the station, how many had a chain
+	# reading, over 7 and 30 days. Counts only: no timestamp, no location, no reading, no id.
+	# Its own matcher: ALIAS ONLY and NO query string (one indexed count query per request; the
+	# backend answers 404 unless STATION_UPTIME_ENABLED=true). Same gate as its siblings (OFF
+	# unless the edge env has PUBLIC_READONLY_API=on exactly), GET only, counted in public_read.
+	@public_readonly_station_uptime {
+		method GET
+		path_regexp ^/api/stations/st_[0-9a-f]{12}/uptime$
+		vars {env.PUBLIC_READONLY_API} on
+		expression `{query} == ""`
+	}
+	handle @public_readonly_station_uptime {
+		reverse_proxy wrfcoin-testnet-backend:4001
+	}
+
 	# Owner ruling 2026-10-06 (backend#1456, frontend#535): the public weather
 	# leaderboard (earnings tab) is read-only public. Same gate as the station
 	# reads (OFF unless the edge env has PUBLIC_READONLY_API=on exactly), GET
