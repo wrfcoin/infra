@@ -313,8 +313,14 @@ it through Prometheus's credential file, never in a shared screenshot or URL.
 ## Verify a reward on your own node
 
 Your node re-runs the reward rules for every block it syncs, so it can show you
-any address's paid rewards and the block that paid them. Block reads are open;
-address reads need your node's **Reader** token.
+any address's paid rewards and, for blocks it holds, the block that paid them.
+Block reads are open; address reads need your node's **Reader** token.
+
+Matching a reward to its block (step 3) needs that block on your node. A node
+synced from genesis has every block. A node started from a snapshot only has
+blocks after the snapshot: older credits show `payout_height: null`, and
+those blocks may not be available from `/chain/block`. Check those on a node
+with full history.
 
 **1. Your Reader token.** The join script already made one: `setup-env.sh`
 wrote `WRFCOIN_READER_TOKEN=<random>` into `~/wrfcoin/infra/testnet/.env`, and
@@ -365,7 +371,8 @@ from its own chain; a `503 REWARD_INDEX_WARMING` right after a restart means
 retry in a minute.
 
 **3. Match one reward against the block that paid it.** Take an `event_id` and
-its `payout_height` from step 2. The block's `reward_entries` list every payout
+its `payout_height` from step 2. The height must be a number; `null` means this
+node does not hold that block (see above). The block's `reward_entries` list every payout
 it applied; addresses in it are raw bytes, so the filter converts them to hex:
 
 ```bash
@@ -384,12 +391,13 @@ your node is on the same chain as everyone else, compare that block's hash
 (`curl -s $NODE/chain/block/$H | jq -r .data.hash`) with the explorer or with
 another node.
 
-A `forecast_reward` is **not** paid for accuracy yet. Its *skill* input (which,
+A `forecast_reward` is **not** paid for accuracy on chain yet. Its *skill* input (which,
 with the block budget, oracle confidence and multipliers, sets the amount) comes
 from an oracle-signed score receipt attached to the forecast, or, without one,
-from a fixed formula on the forecast file's contents. Nothing compares the forecast with
-the weather that happened. Accuracy-scored forecast pay is planned for a later
-node release.
+from a fixed formula on the forecast file's contents. A score receipt's signer
+may have scored the forecast against observations off chain, but the chain only
+checks the signature; it never compares the forecast with the weather itself.
+On-chain accuracy-scored forecast pay is planned for a later node release.
 
 ---
 
