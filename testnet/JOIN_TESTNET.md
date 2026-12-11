@@ -360,11 +360,11 @@ ADDR=0x<address-to-check>   # lower-case hex, as step 3 prints it
 **2. The address's totals and its newest paid rewards.**
 
 ```bash
-curl -s -H @$HOME/.wrfcoin-reader.hdr $NODE/addresses/$ADDR \
-  | jq '.data | {balance, earned_balance_total}'
-curl -s -H @$HOME/.wrfcoin-reader.hdr \
+curl -sS --noproxy '*' -H @$HOME/.wrfcoin-reader.hdr $NODE/addresses/$ADDR \
+  | jq 'if .ok then .data | {balance, earned_balance_total} else .error end'
+curl -sS --noproxy '*' -H @$HOME/.wrfcoin-reader.hdr \
   "$NODE/addresses/$ADDR/credits?order=newest&credit_limit=5" \
-  | jq '.data.credit_events[] | {event_id, kind, amount_base_units, payout_height}'
+  | jq 'if .ok then .data.credit_events[] | {event_id, kind, amount_base_units, payout_height} else .error end'
 ```
 
 Without the header these answer `401`. `credits` is an index this node builds
