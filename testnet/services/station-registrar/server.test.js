@@ -1454,3 +1454,47 @@ test('confirmation reads the chain each time: a half-seen registration is confir
   assert.equal((await s.service.tick()).action, 'confirmed');
   assert.equal(s.store.snapshot()[0].status, 'registered');
 });
+
+test('two requests that both pass the early limit check with one daily slot left: exactly one is accepted', async () => {
+  const s = setup({ STATION_REGISTRAR_DAILY_TOTAL: '2' });
+  const { node } = fakeNode();
+  // Both requests' own registry reads are held until both have passed the
+  // early (read-only) limit check and reached the node; then both go on.
+  const waiting = new Map();
+  let open = null;
+  const gated = {
+    async get(route) {
+      const one = /^\/transactions\/station\/registrations\/(mob-[0-9a-f]{32})$/.exec(route);
+      if (one && open) {
+        await new Promise((resolve) => { waiting.set(one[1], resolve); if (waiting.size === 2) open(); });
+      }
+      return node.get(route);
+    },
+    post: (route, body) => node.post(route, body),
+  };
+  const service = createService({ config: s.config, store: s.store, runCli: s.cli.run, node: gated, now: () => s.clock.now });
+  await withServer(service, async (base) => {
+    // One of the two daily slots is used.
+    assert.equal((await post(base, row(owner(), { latitude: 1 }), '198.51.100.60')).status, 202);
+    const bothWaiting = new Promise((resolve) => { open = resolve; });
+    const a = row(owner(), { latitude: 2 });
+    const b = row(owner(), { latitude: 3 });
+    const first = post(base, a, '198.51.100.61');
+    const second = post(base, b, '198.51.100.62');
+    let timer;
+    await Promise.race([
+      bothWaiting,
+      new Promise((_resolve, reject) => { timer = setTimeout(() => reject(new Error('both requests did not pass the early check')), 5000); }),
+    ]).finally(() => clearTimeout(timer));
+    open = null;
+    for (const release of waiting.values()) release();
+    const answers = await Promise.all([first, second]);
+    assert.deepEqual(answers.map((r) => r.status).sort(), [202, 429]);
+    assert.equal(answers.find((r) => r.status === 429).body.error.code, 'DAILY_TOTAL');
+  });
+  // Exactly one more record was written: two in all, both held.
+  assert.equal(s.store.snapshot().length, 2);
+  const persisted = JSON.parse(fs.readFileSync(s.config.stateFile, 'utf8')).records;
+  assert.equal(persisted.length, 2);
+  assert.ok(persisted.every((r) => r.status === 'held'));
+});
