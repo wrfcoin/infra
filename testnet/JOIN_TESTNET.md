@@ -310,6 +310,74 @@ For Prometheus, the node exposes `GET /metrics` on port 8556. This endpoint
 requires a valid Reader-role bearer token; keep the token private and configure
 it through Prometheus's credential file, never in a shared screenshot or URL.
 
+## Verify a reward on your own node
+
+Your node re-runs the reward rules for every block it syncs, so it can show you
+any address's paid rewards and the block that paid them. Block reads are open;
+address reads need your node's **Reader** token.
+
+**1. Your Reader token.** The join script already made one: `setup-env.sh`
+wrote `WRFCOIN_READER_TOKEN=<random>` into `~/wrfcoin/infra/testnet/.env`, and
+compose passes it to the `wrfcoin-node` container. To choose your own, edit
+that line (`WRFCOIN_READER_TOKEN=<your-reader-token>`) and recreate the node:
+
+```bash
+cd ~/wrfcoin/infra/testnet
+docker compose -f docker-compose.testnet.yml -f docker-compose.override.yml \
+  up -d --no-build wrfcoin-node
+```
+
+Put the token in a header file once, so it never appears in a command line,
+URL or screenshot:
+
+```bash
+( umask 077; printf 'Authorization: Bearer %s\n' \
+  "$(sed -n 's/^WRFCOIN_READER_TOKEN=//p' ~/wrfcoin/infra/testnet/.env | tail -1)" \
+  > ~/.wrfcoin-reader.hdr )
+NODE=http://localhost:8556
+ADDR=0x<address-to-check>   # lower-case hex, as step 3 prints it
+```
+
+**2. The address's totals and its newest paid rewards.**
+
+```bash
+curl -s -H @$HOME/.wrfcoin-reader.hdr $NODE/addresses/$ADDR \
+  | jq '.data | {balance, earned_balance_total}'
+curl -s -H @$HOME/.wrfcoin-reader.hdr \
+  "$NODE/addresses/$ADDR/credits?order=newest&credit_limit=5" \
+  | jq '.data.credit_events[] | {event_id, kind, amount_base_units, payout_height}'
+```
+
+Without the header these answer `401`. `credits` is an index this node builds
+from its own chain; a `503 REWARD_INDEX_WARMING` right after a restart means
+retry in a minute.
+
+**3. Match one reward against the block that paid it.** Take an `event_id` and
+its `payout_height` from step 2. The block's `reward_entries` list every payout
+it applied; addresses in it are raw bytes, so the filter converts them to hex:
+
+```bash
+H=<payout_height>
+ID=<event_id>   # e.g. contribution:<commit id> or forecast:<commit id>
+curl -s $NODE/chain/block/$H | jq --arg id "$ID" '
+  def hex: "0123456789abcdef" as $d
+    | map($d[(./16|floor):(./16|floor)+1] + $d[(.%16):(.%16)+1]) | "0x" + join("");
+  .data.metadata.reward_entries | fromjson | .[]
+  | select(.reason == $id) | {address: (.address|hex), amount, reason, provenance_class}'
+```
+
+The reward checks out when `address` equals your `$ADDR`, `amount` equals
+`amount_base_units` from step 2, and `reason` equals the `event_id`. To be sure
+your node is on the same chain as everyone else, compare that block's hash
+(`curl -s $NODE/chain/block/$H | jq -r .data.hash`) with the explorer or with
+another node.
+
+A `forecast_reward` is **not** paid for accuracy yet. Today its size comes from
+an oracle-signed score receipt attached to the forecast, or, without one, from a
+fixed formula on the forecast file's shape. Nothing compares the forecast with
+the weather that happened. Accuracy-scored forecast pay is planned for a later
+node release.
+
 ---
 
 ## Getting test WRF (faucet)
