@@ -363,7 +363,8 @@ function createService({
     if (UNSUPPORTED_FEATURES.some((name) => features.includes(name))) {
       throw new RegistrarError(503, 'REGISTRAR_FORMAT_UNSUPPORTED', 'The chain needs a registration form this service does not build yet');
     }
-    return { height };
+    // Whether website registration is active, from this same read.
+    return { height, webActive: features.includes(WEB_FEATURE) };
   }
 
   // Is the station new on chain? Not in the registry and owner-ledger nonce 0.
@@ -748,11 +749,10 @@ function createService({
       if (head.height <= last) return { action: 'wait', reason: 'same-block' };
 
       // A website record is released only while its switch is on and the
-      // chain has `station_registrar_web_v1`; until then it waits, held.
-      let webReady = false;
-      if (config.webEnabled && webConfigured()) {
-        webReady = await chainHead({ web: true }).then(() => true, () => false);
-      }
+      // chain has `station_registrar_web_v1`; until then it waits, held. Read
+      // from this tick's own fresh head, never from another (cached) read, so
+      // one tick decides on one view of the chain.
+      const webReady = config.webEnabled && webConfigured() && head.webActive === true;
       // Oldest first; equal times keep the order they were stored in.
       const position = new Map(records.map((r, i) => [r.stationId, i]));
       const byAge = (a, b) => (a.acceptedAt - b.acceptedAt) || (position.get(a.stationId) - position.get(b.stationId));

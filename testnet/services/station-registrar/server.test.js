@@ -1498,3 +1498,44 @@ test('two requests that both pass the early limit check with one daily slot left
   assert.equal(persisted.length, 2);
   assert.ok(persisted.every((r) => r.status === 'held'));
 });
+
+test('website release eligibility is read from the tick\'s own fresh head, not a later read', async () => {
+  const s = webSetup();
+  const { chain, node } = fakeNode();
+  // The chain has phone registration but not website registration yet.
+  let pendingReads = 0;
+  let onHeadRead = null;
+  const watched = {
+    async get(route) {
+      const answer = await node.get(route);
+      if (route.startsWith('/transactions/oracle/pending')) {
+        pendingReads += 1;
+        if (onHeadRead) { const f = onHeadRead; onHeadRead = null; f(); }
+      }
+      return answer;
+    },
+    post: (route, body) => node.post(route, body),
+  };
+  const service = createService({ config: s.config, store: s.store, runCli: s.cli.run, node: watched, now: () => s.clock.now });
+  chain.features.push('station_registrar_web_v1');
+  await withServer(service, async (base) => {
+    assert.equal((await postWeb(base, webBody(webRow()))).status, 202);
+  });
+  // At release time the tick's own head read shows website registration off;
+  // right after that read the chain turns it on and the read cache ages out.
+  s.clock.now = (T0 + 90000) * 1000;
+  chain.features = chain.features.filter((f) => f !== 'station_registrar_web_v1');
+  onHeadRead = () => {
+    // A new list: the answer already given keeps what it said.
+    chain.features = [...chain.features, 'station_registrar_web_v1'];
+    s.clock.now += 31 * 1000;
+  };
+  const before = pendingReads;
+  const result = await service.tick();
+  // The tick saw website registration off: the website record stays held.
+  assert.notEqual(result.action, 'submitted');
+  assert.equal(s.cli.calls.filter((a) => !a.includes('--check')).length, 0);
+  assert.equal(s.store.snapshot()[0].status, 'held');
+  // One head read in the tick: eligibility did not read the head again.
+  assert.equal(pendingReads - before, 1);
+});
