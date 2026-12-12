@@ -41,6 +41,7 @@ assert.equal(s.environment.STATION_REGISTRAR_ENABLED, 'false');
 assert.equal(s.environment.WRFCOIN_NETWORK_ID, 'testnet');
 assert.equal(s.environment.STATION_REGISTRAR_SOFT_CEILING, '128');
 assert.equal(s.environment.STATION_REGISTRAR_HOLD_SECONDS, '86400');
+assert.equal(s.environment.STATION_REGISTRAR_ALERTMANAGER_URL, 'http://alertmanager:9093');
 // Website stations: off by default, no secret, their own limits.
 assert.equal(s.environment.STATION_REGISTRAR_WEB_ENABLED, 'false');
 assert.equal(s.environment.STATION_REGISTRAR_WEB_SHARED_SECRET, '');

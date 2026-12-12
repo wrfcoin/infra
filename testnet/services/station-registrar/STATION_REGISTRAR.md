@@ -48,6 +48,8 @@ stop a bad day before it is on chain.
 | 2 | Chain id, network `testnet`, genesis hash, key file path, state file, node token, address salt ≥ 16 chars, at least one trusted proxy | 503 `REGISTRAR_UNAVAILABLE` |
 | 3 | The visitor's address is known (from the edge's `X-Forwarded-For` only when the connection comes from a listed proxy) | 400 `CLIENT_ADDRESS_UNKNOWN` |
 | 4 | Shape: exactly the nine fields; the chain's registrar limits (phone, unverified, real, slot-0 `mob-` id, on the grid, no elevation) | 422 `REGISTRATION_REFUSED` |
+| 4a | Owner proof, checked locally (node:crypto, no I/O): `owner_pubkey` derives to `owner_address` and the ed25519 signature verifies over the chain's ownership message | 422 `REGISTRATION_REFUSED` |
+| 4b | The limits (step 9), read-only on the current records | 409 / 429 |
 | 5 | The node is on this chain; `station_registrar_key` is active; `station_coordinates_fixed_point` is not (this service doesn't build integer coordinates yet) | 503 `REGISTRAR_WRONG_CHAIN` / `REGISTRAR_NOT_ACTIVE` / `REGISTRAR_FORMAT_UNSUPPORTED` |
 | 6 | The station is not in the registry and its owner-ledger nonce is 0 | 409 `STATION_ALREADY_REGISTERED` / `STATION_NOT_NEW` |
 | 7 | Active phone stations in the registry < soft ceiling (default 128, never above it) | 409 `REGISTRAR_CEILING` |
@@ -61,6 +63,12 @@ refuse anything past 128.
 | 8 | `wrfcoin station registrar-sign --check` (no key): the owner proof verifies and is bound to the address, and the row is inside the registrar limits, exactly as the chain checks it | 422 `REGISTRATION_REFUSED` |
 | 9 | Limits, in one serialized step (below) | 409 / 429 |
 
+Steps 1 to 4b need no node read and no CLI process, so a request they refuse costs
+almost nothing. Steps 5 and 7 reuse a chain head and station list read in the last
+30 s (one tick); a station found registered or with owner history is remembered (both
+are permanent on chain). The release loop always reads the head fresh, and reads the
+station list once per tick.
+
 Before signing, the release loop repeats 5 to 7. A station registered some
 other way during the hold is marked `refused` and never signed.
 
@@ -70,8 +78,16 @@ Approved by the owner 2026-11-07. Off chain: they change without a release.
 
 - **One request per station, ever.** The station id is derived from the
   wallet, so this is one per wallet.
-- **20 a day in total**, over any trailing 24 h.
-- **3 a day per public address.** IPv6 counts per /64. Only an HMAC of the
+- **20 a day in total**, over any trailing 24 h. While it is reached, each tick sends
+  a critical `StationRegistrarDailyTotalReached` alert (counts only) to Alertmanager
+  (`STATION_REGISTRAR_ALERTMANAGER_URL`). The URL alone does not page anyone:
+  a person gets it only when Alertmanager's critical webhook points at the alert
+  receiver (`ALERTMANAGER_WEBHOOK_URL=http://wrfcoin-alert-receiver:19093/alerts`)
+  and the receiver's forwarding is set (`ALERT_FORWARD_URL`, for example the ntfy
+  topic, and `ALERT_FORWARD_FORMAT=ntfy`). Forwarding is off by default
+  (`docker-compose.alert-receiver.yml`), in which case the alert is only kept
+  locally by the receiver.
+- **3 a day per public address.** IPv6 counts per /48 (an IPv4-mapped address counts as its IPv4 address). Only an HMAC of the
   address (`STATION_REGISTRAR_IP_SALT`) is kept, for 30 days.
 - **3 a day per 0.1 degree cell.**
 - **24 h hold** between acceptance and signing, so a bad day can be stopped
@@ -157,6 +173,7 @@ nothing (fail closed).
 | `STATION_REGISTRAR_CONFIRM_BLOCKS` | `6` |
 | `STATION_REGISTRAR_TICK_SECONDS` | `30` |
 | `STATION_REGISTRAR_RETENTION_SECONDS` | `2592000` (30 days) |
+| `STATION_REGISTRAR_ALERTMANAGER_URL` | compose: `http://alertmanager:9093`; empty sends no alert |
 | `PORT` | `8095` |
 
 ## Website stations (`station_registrar_web_v1`)

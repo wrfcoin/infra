@@ -13,17 +13,38 @@ const os = require('node:os');
 const path = require('node:path');
 const policy = require('./policy');
 const { createFileStore } = require('./store');
-const { cliEnv, clientAddress, createNodeClient, createService, ipLimitKey, loadConfig } = require('./server');
+const { cliEnv, clientAddress, createAlertSender, createNodeClient, createService, ipLimitKey, loadConfig } = require('./server');
 
 const T0 = 1_800_000_000;
 const KEY_FILE = '/run/secrets/test-only-placeholder.key';
 
+// Every test owner is a real ed25519 key, so rows carry an owner proof that
+// verifies over the chain-888 testnet ownership message (as the app signs it).
+const OWNER_KEYS = new Map();
+
 function owner() {
-  return `0x${crypto.randomBytes(20).toString('hex')}`;
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+  const pubkey = publicKey.export({ format: 'der', type: 'spki' }).subarray(12).toString('hex');
+  const address = policy.addressOfPubkey(pubkey);
+  OWNER_KEYS.set(address, { pubkey, privateKey });
+  return address;
+}
+
+// Adds the owner's key and signature unless the test set its own.
+function withProof(r, overrides) {
+  const key = OWNER_KEYS.get(r.owner_address);
+  if (!key) return r;
+  const out = { ...r };
+  if (!('owner_pubkey' in overrides)) out.owner_pubkey = key.pubkey;
+  if (!('owner_signature' in overrides)) {
+    const message = policy.stationOwnershipMessage('888', 'testnet', String(out.station_id), out.owner_address);
+    out.owner_signature = crypto.sign(null, message, key.privateKey).toString('hex');
+  }
+  return out;
 }
 
 function row(address = owner(), overrides = {}) {
-  return {
+  return withProof({
     station_id: policy.mobileStationId(address, 0),
     owner_address: address,
     owner_pubkey: 'a'.repeat(64),
@@ -34,7 +55,7 @@ function row(address = owner(), overrides = {}) {
     provenance_class: 'real',
     data_quality_tier: 'unverified',
     ...overrides,
-  };
+  }, overrides);
 }
 
 // The node's list row for a test station: a row that already says
@@ -60,11 +81,13 @@ function fakeNode() {
     postStatus: 201,
     postThrows: false,
     posts: [],
+    gets: [],
     down: false,
   };
   const ok = (data, status = 200) => ({ status, body: { ok: true, data } });
   const node = {
     async get(route) {
+      chain.gets.push(route);
       if (chain.down) throw new Error('down');
       if (route === '/network/info') return ok({ chain_id: chain.chainId, network_id: 'testnet', chain_height: chain.height });
       if (route.startsWith('/transactions/oracle/pending')) return ok({ active_features: chain.features });
@@ -336,22 +359,28 @@ test('3 a day per 0.1 degree cell, 20 a day in total', async () => {
 test('chain refusals are refused up front, and nothing is stored', async () => {
   const s = setup();
   const r1 = row();
+  // The head is reused for one tick; each chain change below is read after it.
+  const later = () => { s.clock.now += 31 * 1000; };
   await withServer(s.service, async (base) => {
-    s.chain.registered.add(r1.station_id);
-    assert.equal((await post(base, r1)).body.error.code, 'STATION_ALREADY_REGISTERED');
-    s.chain.registered.clear();
-    s.chain.nonces.set(r1.station_id, 1);
-    assert.equal((await post(base, r1)).body.error.code, 'STATION_NOT_NEW');
-    s.chain.nonces.set(r1.station_id, 0);
+    const onChain = row();
+    s.chain.registered.add(onChain.station_id);
+    assert.equal((await post(base, onChain)).body.error.code, 'STATION_ALREADY_REGISTERED');
+    const withHistory = row();
+    s.chain.nonces.set(withHistory.station_id, 1);
+    assert.equal((await post(base, withHistory)).body.error.code, 'STATION_NOT_NEW');
 
     s.chain.features = ['station_registration_nonce'];
+    later();
     assert.equal((await post(base, r1)).body.error.code, 'REGISTRAR_NOT_ACTIVE');
     s.chain.features = ['station_registrar_key', 'station_coordinates_fixed_point'];
+    later();
     assert.equal((await post(base, r1)).body.error.code, 'REGISTRAR_FORMAT_UNSUPPORTED');
     s.chain.features = ['station_registrar_key'];
     s.chain.chainId = '777';
+    later();
     assert.equal((await post(base, r1)).body.error.code, 'REGISTRAR_WRONG_CHAIN');
     s.chain.chainId = '888';
+    later();
     s.chain.down = true;
     assert.equal((await post(base, r1)).body.error.code, 'REGISTRAR_CHAIN_UNAVAILABLE');
     s.chain.down = false;
@@ -380,6 +409,7 @@ test('the phone ceiling counts active phone stations only', async () => {
   await withServer(s.service, async (base) => {
     assert.equal((await post(base, row())).status, 202);
     s.chain.stations.push(phone());
+    s.clock.now += 31 * 1000; // past the one-tick read cache
     const r = await post(base, row(owner(), { latitude: 1 }));
     assert.equal(r.status, 409);
     assert.equal(r.body.error.code, 'REGISTRAR_CEILING');
@@ -475,7 +505,8 @@ test('the client address comes from the edge only when the edge is trusted', () 
   assert.equal(clientAddress(req('127.0.0.1', '203.0.113.1, 10.0.0.1'), ['127.0.0.1']), null);
   assert.equal(clientAddress(req('127.0.0.1', 'garbage'), ['127.0.0.1']), null);
   assert.equal(clientAddress(req('127.0.0.1'), ['127.0.0.1']), null);
-  assert.equal(ipLimitKey('2001:db8::1'), '2001:0db8:0000:0000::/64');
+  assert.equal(ipLimitKey('2001:db8::1'), '2001:0db8:0000::/48');
+  assert.equal(ipLimitKey('2001:db8:0:ffff:1::1'), '2001:0db8:0000::/48');
   assert.equal(ipLimitKey('203.0.113.1'), '203.0.113.1');
 });
 
@@ -540,7 +571,7 @@ const WEB_SECRET = 'w'.repeat(40);
 const WEB_ON = { STATION_REGISTRAR_WEB_ENABLED: 'true', STATION_REGISTRAR_WEB_SHARED_SECRET: WEB_SECRET };
 
 function webRow(address = owner(), overrides = {}) {
-  return {
+  return withProof({
     station_id: `pws-${crypto.randomBytes(8).toString('hex')}`,
     owner_address: address,
     owner_pubkey: 'a'.repeat(64),
@@ -551,7 +582,7 @@ function webRow(address = owner(), overrides = {}) {
     provenance_class: 'real',
     data_quality_tier: 'unverified',
     ...overrides,
-  };
+  }, overrides);
 }
 
 function webBody(r, device = crypto.randomBytes(32).toString('hex')) {
@@ -694,6 +725,7 @@ test('website ceiling and per-owner chain limit are read from the registry', asy
   await withServer(s.service, async (base) => {
     assert.equal((await postWeb(base, webBody(webRow(me)))).status, 202);
     s.chain.stations.push({ hardware_model: 'personal-weather-station', is_active: true, owner_address: owner() });
+    s.clock.now += 31 * 1000; // past the one-tick read cache
     const full = await postWeb(base, webBody(webRow(owner())), { ip: '198.51.100.9' });
     assert.equal(full.body.error.code, 'REGISTRAR_CEILING');
   });
@@ -734,6 +766,7 @@ test('the phone ceiling counts the node ceiling_slot, not suspended or other-mod
   await withServer(s.service, async (base) => {
     assert.equal((await post(base, row())).status, 202);
     s.chain.stations.push(listedRow(`mob-${hex(32, 500)}`, 'phone'));
+    s.clock.now += 31 * 1000; // past the one-tick read cache
     const r = await post(base, row(owner(), { latitude: 1 }));
     assert.equal(r.status, 409);
     assert.equal(r.body.error.code, 'REGISTRAR_CEILING');
@@ -751,6 +784,7 @@ test('the website ceiling and per-owner limit count the node ceiling_slot', asyn
   await withServer(s.service, async (base) => {
     assert.equal((await postWeb(base, webBody(webRow(owner())))).status, 202);
     s.chain.stations.push(listedRow(`pws-${hex(16, 2)}`, 'web'));
+    s.clock.now += 31 * 1000; // past the one-tick read cache
     const full = await postWeb(base, webBody(webRow(owner())), { ip: '198.51.100.9' });
     assert.equal(full.status, 409);
     assert.equal(full.body.error.code, 'REGISTRAR_CEILING');
@@ -931,4 +965,536 @@ test('concurrent release steps sign at most one record', async () => {
   assert.equal(steps.filter((x) => x.action === 'submitted').length, 1);
   assert.equal(s.cli.calls.filter((c) => c.includes('--key-file')).length, 1);
   assert.equal(s.store.snapshot().filter((r) => r.status === 'submitted').length, 1);
+});
+
+// --- cost of a request before it is accepted -------------------------------
+
+test('a row with a bad owner proof costs no node read and no CLI process', async () => {
+  const s = setup();
+  const me = owner();
+  const other = owner();
+  await withServer(s.service, async (base) => {
+    for (const [bad, reason] of [
+      [{ owner_signature: '0'.repeat(128) }, 'owner_signature does not verify'],
+      [{ owner_signature: row(me).owner_signature.replace(/^./, (c) => (c === '0' ? '1' : '0')) }, 'owner_signature does not verify'],
+      // A valid proof for another chain.
+      [{ owner_signature: crypto.sign(null, policy.stationOwnershipMessage('777', 'testnet', policy.mobileStationId(me, 0), me),
+        OWNER_KEYS.get(me).privateKey).toString('hex') }, 'owner_signature does not verify'],
+      // Someone else's key for this address.
+      [{ owner_pubkey: OWNER_KEYS.get(other).pubkey }, 'owner proof must be bound to owner_address'],
+    ]) {
+      const r = await post(base, row(me, bad));
+      assert.equal(r.status, 422, JSON.stringify(bad));
+      assert.equal(r.body.error.code, 'REGISTRATION_REFUSED');
+      assert.equal(r.body.error.message, reason);
+    }
+  });
+  assert.deepEqual(s.chain.gets, []);
+  assert.equal(s.cli.calls.length, 0);
+  assert.equal(s.store.snapshot().length, 0);
+});
+
+test('the core4 golden owner proof verifies locally, and only on its own chain', () => {
+  // core4 station_ownership_message_with_domain + PrivateKey::sign, seed [7u8; 32]
+  // (the same vector the phone app pins in station_signing_test.dart).
+  const golden = {
+    station_id: 'mob-0123456789abcdef0123456789abcdef',
+    owner_address: '0x791026e25cc1ba461167ffb5c6dc095c284bd92c',
+    owner_pubkey: 'ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c',
+    owner_signature: '4983b317ac64e109c15426fa4378452bd0053838a27e12608a4c1242280fd9c0'
+      + 'b5fe97437f65bce97b8e24876ea81da33e8b9eae5f8ab173bbd8ebd597e4210a',
+  };
+  assert.equal(policy.stationOwnershipMessage('777', 'testnet', golden.station_id, golden.owner_address).toString('hex'),
+    '777266636f696e5f73746174696f6e5f6f776e6572736869705f76310300000037373707000000746573746e6574'
+    + '240000006d6f622d30313233343536373839616263646566303132333435363738396162636465662a000000'
+    + '307837393130323665323563633162613436313136376666623563366463303935633238346264393263');
+  assert.equal(policy.addressOfPubkey(golden.owner_pubkey), golden.owner_address);
+  assert.equal(policy.ownerProofRefusal(golden, '777', 'testnet'), null);
+  assert.equal(policy.ownerProofRefusal(golden, '888', 'testnet'), 'owner_signature does not verify');
+  assert.equal(policy.ownerProofRefusal({ ...golden, station_id: 'mob-0123456789abcdef0123456789abcdee' }, '777', 'testnet'),
+    'owner_signature does not verify');
+});
+
+test('a request the daily limits refuse costs no node read and no CLI process', async () => {
+  const s = setup({ STATION_REGISTRAR_DAILY_TOTAL: '2' });
+  await withServer(s.service, async (base) => {
+    const first = row();
+    assert.equal((await post(base, first, '198.51.100.1')).status, 202);
+    assert.equal((await post(base, row(owner(), { latitude: 1 }), '198.51.100.2')).status, 202);
+    const reads = s.chain.gets.length;
+    const cliCalls = s.cli.calls.length;
+    const total = await post(base, row(owner(), { latitude: 2 }), '198.51.100.3');
+    assert.equal(total.body.error.code, 'DAILY_TOTAL');
+    assert.ok(Number(total.headers.get('retry-after')) > 0);
+    assert.equal((await post(base, first, '198.51.100.4')).body.error.code, 'ALREADY_REQUESTED');
+    assert.equal(s.chain.gets.length, reads);
+    assert.equal(s.cli.calls.length, cliCalls);
+  });
+});
+
+test('requests within one tick share one chain-head read and one station-list read', async () => {
+  const s = setup();
+  await withServer(s.service, async (base) => {
+    for (let i = 0; i < 3; i += 1) {
+      assert.equal((await post(base, row(owner(), { latitude: i }), `198.51.100.${i}`)).status, 202);
+    }
+  });
+  const count = (prefix) => s.chain.gets.filter((r) => r.startsWith(prefix)).length;
+  assert.equal(count('/network/info'), 1);
+  assert.equal(count('/transactions/oracle/pending'), 1);
+  assert.equal(count('/transactions/station/registrations?'), 1);
+  // After the cache ages out the next request reads again.
+  s.clock.now += 31 * 1000;
+  await withServer(s.service, async (base) => {
+    assert.equal((await post(base, row(owner(), { latitude: 9 }), '198.51.100.9')).status, 202);
+  });
+  assert.equal(count('/network/info'), 2);
+  // The release loop never uses the cached head.
+  s.clock.now = (T0 + 90000) * 1000;
+  await s.service.tick();
+  const before = count('/network/info');
+  await s.service.tick();
+  assert.equal(count('/network/info'), before + 1);
+});
+
+test('a station already on chain is read once, not on every request', async () => {
+  const s = setup();
+  const onChain = row();
+  s.chain.registered.add(onChain.station_id);
+  await withServer(s.service, async (base) => {
+    assert.equal((await post(base, onChain)).body.error.code, 'STATION_ALREADY_REGISTERED');
+    const reads = s.chain.gets.length;
+    for (let i = 0; i < 5; i += 1) {
+      assert.equal((await post(base, onChain)).body.error.code, 'STATION_ALREADY_REGISTERED');
+    }
+    assert.equal(s.chain.gets.length, reads);
+  });
+});
+
+test('a release step reads the station list once however many candidates are blocked', async () => {
+  const s = webSetup();
+  // Every website candidate's owner is already at the chain's per-owner limit.
+  const owners = Array.from({ length: 6 }, () => owner());
+  s.chain.stations = owners.flatMap((o) => Array.from({ length: 4 }, (_, i) => listedRow(`pws-${crypto.randomBytes(8).toString('hex')}`, 'web', {
+    owner_address: o, station_id: `pws-${hex(16, i)}`,
+  })));
+  for (const [i, o] of owners.entries()) {
+    await s.store.transact(T0, (records) => {
+      const r = webRow(o);
+      records.push({
+        kind: 'web', stationId: r.station_id, ipHash: `ip${i}`, cell: `c${i}`, owner: o, deviceHash: `${i}`.repeat(64).slice(0, 64),
+        acceptedAt: T0, releaseAt: T0 + 86400, status: 'held', row: r, updatedAt: T0,
+      });
+    });
+  }
+  const held = s.store.snapshot().filter((r) => r.status === 'held');
+  assert.equal(held.length, 6);
+  s.clock.now = (T0 + 90000) * 1000;
+  assert.equal((await s.service.tick()).reason, 'ceiling');
+  assert.equal(s.chain.gets.filter((r) => r.startsWith('/transactions/station/registrations?')).length, 1);
+  // Every one of the six candidates was looked at (its registry entry read), each once.
+  for (const r of held) {
+    assert.equal(s.chain.gets.filter((g) => g === `/transactions/station/registrations/${r.stationId}`).length, 1, r.stationId);
+  }
+  assert.equal(s.chain.posts.length, 0);
+});
+
+test('IPv6 requests count per /48', async () => {
+  const s = setup();
+  await withServer(s.service, async (base) => {
+    for (let i = 0; i < 3; i += 1) {
+      assert.equal((await post(base, row(owner(), { latitude: 30 + i }), `2001:db8:1:${i + 1}::1`)).status, 202);
+    }
+    const r = await post(base, row(owner(), { latitude: 40 }), '2001:db8:1:ffff::1');
+    assert.equal(r.body.error.code, 'DAILY_PER_IP');
+    assert.equal((await post(base, row(owner(), { latitude: 41 }), '2001:db8:2::1')).status, 202);
+  });
+});
+
+test('reaching DAILY_TOTAL sends a critical alert each tick it lasts, with counts only', async () => {
+  const sent = [];
+  const s = setup({ STATION_REGISTRAR_DAILY_TOTAL: '2' });
+  const service = createService({
+    config: s.config, store: s.store, runCli: s.cli.run, node: fakeNode().node, now: () => s.clock.now,
+    alert: async (alerts) => { sent.push(alerts); },
+  });
+  await service.tick();
+  assert.equal(sent.length, 0);
+  await withServer(service, async (base) => {
+    assert.equal((await post(base, row(), '198.51.100.1')).status, 202);
+    await service.tick();
+    assert.equal(sent.length, 0);
+    assert.equal((await post(base, row(owner(), { latitude: 1 }), '198.51.100.2')).status, 202);
+    assert.equal((await post(base, row(owner(), { latitude: 2 }), '198.51.100.3')).body.error.code, 'DAILY_TOTAL');
+  });
+  await service.tick();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].length, 1);
+  const [a] = sent[0];
+  assert.deepEqual(a.labels, {
+    alertname: 'StationRegistrarDailyTotalReached', severity: 'critical', service: 'station-registrar', kind: 'phone',
+  });
+  assert.equal(a.endsAt, new Date((T0 + 90) * 1000).toISOString());
+  assert.doesNotMatch(JSON.stringify(sent), /mob-|0x[0-9a-f]{40}|198\.51\.100|test-salt/);
+  // A day later the window has moved on, and nothing is sent.
+  s.clock.now = (T0 + 86401) * 1000;
+  await service.tick();
+  assert.equal(sent.length, 1);
+});
+
+test('the alert sender posts to the Alertmanager v2 API and is off without a URL', async () => {
+  const got = [];
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => { got.push({ method: req.method, url: req.url, body: JSON.parse(body) }); res.writeHead(200); res.end(); });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    await createAlertSender(`http://127.0.0.1:${server.address().port}/`)([{ labels: { alertname: 'X' } }]);
+    assert.deepEqual(got, [{ method: 'POST', url: '/api/v2/alerts', body: [{ labels: { alertname: 'X' } }] }]);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+  await createAlertSender('')([{ labels: { alertname: 'X' } }]);
+  assert.equal(got.length, 1);
+  assert.equal(loadConfig({}).alertmanagerUrl, '');
+});
+
+// Resolves to 'hung' if `promise` has not settled within `ms`.
+function settledWithin(promise, ms) {
+  let timer;
+  return Promise.race([
+    promise.then(() => 'resolved', () => 'rejected'),
+    new Promise((resolve) => { timer = setTimeout(() => resolve('hung'), ms); }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+test('the alert sender settles when the response is cut off or stalls after its headers', async () => {
+  const sockets = new Set();
+  const server = http.createServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      res.writeHead(200, { 'content-type': 'application/json', 'content-length': '100' });
+      res.write('{"partial":');
+      if (req.url.startsWith('/cut/')) setTimeout(() => res.socket.destroy(), 20);
+      // '/stall/': the body never finishes and the socket stays open.
+    });
+  });
+  server.on('connection', (socket) => { sockets.add(socket); socket.on('close', () => sockets.delete(socket)); });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  try {
+    const cut = createAlertSender(`http://127.0.0.1:${port}/cut`, { deadlineMs: 300 })([{ labels: { alertname: 'X' } }]);
+    assert.equal(await settledWithin(cut, 2000), 'rejected');
+    const stall = createAlertSender(`http://127.0.0.1:${port}/stall`, { deadlineMs: 300 })([{ labels: { alertname: 'X' } }]);
+    assert.equal(await settledWithin(stall, 2000), 'rejected');
+  } finally {
+    for (const socket of sockets) socket.destroy();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('an alert that never settles does not stop later ticks from releasing registrations', async () => {
+  const s = setup({ STATION_REGISTRAR_DAILY_TOTAL: '1', STATION_REGISTRAR_HOLD_SECONDS: '3600' });
+  let calls = 0;
+  const service = createService({
+    config: s.config, store: s.store, runCli: s.cli.run, node: fakeNode().node, now: () => s.clock.now,
+    alert: () => { calls += 1; return new Promise(() => {}); },
+    alertDeadlineMs: 50,
+  });
+  const r1 = row();
+  await withServer(service, async (base) => {
+    assert.equal((await post(base, r1, '198.51.100.1')).status, 202);
+  });
+  // DAILY_TOTAL is reached, so every tick in the next 24 h sends an alert.
+  s.clock.now = (T0 + 3700) * 1000;
+  const first = service.tick();
+  assert.equal(await settledWithin(first, 2000), 'resolved');
+  assert.equal((await first).stationId, r1.station_id);
+  assert.equal(calls, 1);
+  // The loop is not stuck: the next tick runs (and alerts) again.
+  const second = service.tick();
+  assert.equal(await settledWithin(second, 2000), 'resolved');
+  assert.equal((await second).reason, 'in-flight');
+  assert.equal(calls, 2);
+});
+
+test('the read-only limit check drops records past retention, as the deciding transaction does', async () => {
+  const s = setup();
+  const r1 = row();
+  await withServer(s.service, async (base) => {
+    assert.equal((await post(base, r1, '198.51.100.1')).status, 202);
+  });
+  // Refused, and then nothing touches the store until retention has passed.
+  await s.store.transact(T0, (records) => { records[0].status = 'refused'; delete records[0].row; });
+  s.clock.now = (T0 + s.config.retentionSeconds + 10) * 1000;
+  await withServer(s.service, async (base) => {
+    const retry = await post(base, r1, '198.51.100.1');
+    assert.equal(retry.status, 202);
+    assert.equal(retry.body.data.status, 'held');
+  });
+  assert.deepEqual(s.store.snapshot().map((r) => [r.stationId, r.status]), [[r1.station_id, 'held']]);
+});
+
+test('IPv6 with an embedded dotted IPv4 tail counts in its /48, in every spelling', () => {
+  assert.equal(ipLimitKey('2001:db8:1::192.0.2.1'), '2001:0db8:0001::/48');
+  assert.equal(ipLimitKey('2001:db8:1::192.0.2.2'), '2001:0db8:0001::/48');
+  assert.equal(ipLimitKey('2001:db8:1:ffff::c000:201'), '2001:0db8:0001::/48');
+  assert.equal(ipLimitKey('2001:0DB8:0001:0:0:0:192.0.2.1'), '2001:0db8:0001::/48');
+  assert.equal(ipLimitKey('2001:db8:2::192.0.2.1'), '2001:0db8:0002::/48');
+  // An IPv4-mapped address counts as its IPv4 address, dotted or hex.
+  assert.equal(ipLimitKey('::ffff:192.0.2.1'), '192.0.2.1');
+  assert.equal(ipLimitKey('::ffff:c000:201'), '192.0.2.1');
+});
+
+test('IPv6 requests with dotted IPv4 tails share the /48 limit', async () => {
+  const s = setup();
+  await withServer(s.service, async (base) => {
+    for (let i = 0; i < 3; i += 1) {
+      assert.equal((await post(base, row(owner(), { latitude: 50 + i }), `2001:db8:1::192.0.2.${i + 1}`)).status, 202);
+    }
+    const r = await post(base, row(owner(), { latitude: 60 }), '2001:db8:1:ffff::1');
+    assert.equal(r.body.error.code, 'DAILY_PER_IP');
+  });
+});
+
+// Waits until `cond()` is true (checked every few ms); fails instead of hanging.
+async function until(cond, label, ms = 5000) {
+  const end = Date.now() + ms;
+  while (!cond()) {
+    if (Date.now() > end) throw new Error(`timed out waiting for ${label}`);
+    await new Promise((resolve) => setTimeout(resolve, 2));
+  }
+}
+
+test('a request-side station-list read finishing late does not change what a release tick checks', async () => {
+  const s = webSetup({ STATION_REGISTRAR_SOFT_CEILING: '2' });
+  const { chain, node } = fakeNode();
+  chain.features.push('station_registrar_web_v1');
+  let held = null;
+  let onStation = null;
+  const gated = {
+    async get(route) {
+      if (held && route.startsWith('/transactions/station/registrations?')) {
+        const gate = held;
+        held = null;
+        gate.acquired = true;
+        const snapshot = chain.stations.slice();
+        await gate.promise;
+        const saved = chain.stations;
+        chain.stations = snapshot;
+        try { return await node.get(route); } finally { chain.stations = saved; gate.done = true; }
+      }
+      if (onStation) await onStation(route);
+      return node.get(route);
+    },
+    post: (route, body) => node.post(route, body),
+  };
+  const service = createService({ config: s.config, store: s.store, runCli: s.cli.run, node: gated, now: () => s.clock.now });
+  const heavy = owner();
+  chain.stations = [listedRow(`mob-${hex(32, 1)}`, 'phone')];
+  const web = webRow(heavy);
+  const phone = row();
+  await withServer(service, async (base) => {
+    assert.equal((await postWeb(base, webBody(web))).status, 202);
+    s.clock.now += 1000;
+    assert.equal((await post(base, phone, '198.51.100.30')).status, 202);
+  });
+  // Past the hold: both are due, the website one first. Caches are cold.
+  s.clock.now = (T0 + 90000) * 1000;
+  const listReads = () => chain.gets.filter((r) => r.startsWith('/transactions/station/registrations?')).length;
+  const readsBefore = listReads();
+  let release;
+  const gate = { promise: new Promise((resolve) => { release = resolve; }), acquired: false, done: false };
+  held = gate;
+  // Whatever fails, the held read is let go so the server can close.
+  try {
+  // A request-side read starts now and sees the list as it is now (1 phone, no website).
+  const late = withServer(service, (base) => post(base, row(owner(), { latitude: 5 }), '198.51.100.31'));
+  await until(() => gate.acquired, 'the request to hold the station-list read');
+  // Then the chain fills: the phone ceiling is reached and this owner is at the per-owner limit.
+  chain.stations = [
+    listedRow(`mob-${hex(32, 1)}`, 'phone'), listedRow(`mob-${hex(32, 2)}`, 'phone'),
+    ...Array.from({ length: 4 }, (_, i) => listedRow(`pws-${hex(16, i)}`, 'web', { owner_address: heavy.replace(/^0x/, 'wrf') })),
+  ];
+  // The late request-side read finishes while the tick reads the phone station.
+  onStation = async (route) => {
+    if (route === `/transactions/station/registrations/${phone.station_id}`) {
+      onStation = null;
+      release();
+      await until(() => gate.done, 'the held read to finish');
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  };
+  const result = await service.tick();
+  // The website record is at its owner's limit and the phone ceiling is reached: nothing is signed.
+  assert.deepEqual(result, { action: 'wait', reason: 'ceiling' });
+  assert.equal(s.cli.calls.filter((a) => !a.includes('--check')).length, 0);
+  // The tick read the list itself; it did not join the request's read.
+  assert.equal(listReads() - readsBefore, 2);
+  await late;
+  // Both reads started in the same millisecond. The request-side read started
+  // first and finished last; it must not replace the tick's newer list in the
+  // cache: the next request is checked against the full registry.
+  await withServer(service, async (base) => {
+    const after = await post(base, row(owner(), { latitude: 6 }), '198.51.100.32');
+    assert.equal(after.status, 409);
+    assert.equal(after.body.error.code, 'REGISTRAR_CEILING');
+    assert.equal(after.body.error.phoneStations, 2);
+  });
+  assert.equal(listReads() - readsBefore, 2);
+  } finally {
+    release();
+  }
+});
+
+test('a shared request-side read older than the cache window is not joined', async () => {
+  const s = setup();
+  const { node } = fakeNode();
+  let gate = null;
+  let listStarts = 0;
+  const routes = [];
+  const gated = {
+    async get(route) {
+      routes.push(route);
+      if (route.startsWith('/transactions/station/registrations?')) listStarts += 1;
+      if (gate && route.startsWith('/transactions/station/registrations?')) {
+        const g = gate;
+        gate = null;
+        await g;
+      }
+      return node.get(route);
+    },
+    post: (route, body) => node.post(route, body),
+  };
+  const service = createService({ config: s.config, store: s.store, runCli: s.cli.run, node: gated, now: () => s.clock.now });
+  const listReads = () => listStarts;
+  let release;
+  gate = new Promise((resolve) => { release = resolve; });
+  // Whatever happens, the held read is let go so the server can close.
+  try {
+  await withServer(service, async (base) => {
+    // On any failure the held read is let go here, before the server closes.
+    try {
+    // A first request's station-list read hangs.
+    const slow = post(base, row(owner(), { latitude: 1 }), '198.51.100.50');
+    await until(() => listReads() === 1, 'the first request to start its station-list read');
+    // Still inside the window: a second request joins it (no new read).
+    const second = row(owner(), { latitude: 2 });
+    const joined = post(base, second, '198.51.100.51');
+    // Its last node read before the list is its own owner ledger; once that is
+    // answered, it reaches the shared list read within a few turns.
+    await until(() => routes.includes(`/transactions/station/registrations/${second.station_id}/owner-ledger`), 'the second request to reach the list');
+    for (let k = 0; k < 20; k += 1) await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(listReads(), 1);
+    // Past the window: a third request reads for itself and is answered.
+    s.clock.now += 31 * 1000;
+    let timer;
+    const third = await Promise.race([
+      post(base, row(owner(), { latitude: 3 }), '198.51.100.52'),
+      new Promise((_resolve, reject) => { timer = setTimeout(() => reject(new Error('the third request joined the held read')), 3000); }),
+    ]).finally(() => clearTimeout(timer));
+    assert.equal(third.status, 202);
+    assert.equal(listReads(), 2);
+    release();
+    assert.equal((await slow).status, 202);
+    assert.equal((await joined).status, 202);
+    } finally {
+      release();
+    }
+  });
+  } finally {
+    release();
+  }
+});
+
+test('a burst of requests on a cold cache makes one head read and one station-list read', async () => {
+  const s = setup();
+  const { chain, node } = fakeNode();
+  const slow = {
+    async get(route) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return node.get(route);
+    },
+    post: (route, body) => node.post(route, body),
+  };
+  const service = createService({ config: s.config, store: s.store, runCli: s.cli.run, node: slow, now: () => s.clock.now });
+  await withServer(service, async (base) => {
+    const answers = await Promise.all(Array.from({ length: 5 }, (_, i) =>
+      post(base, row(owner(), { latitude: 20 + i }), `198.51.100.${40 + i}`)));
+    assert.deepEqual(answers.map((a) => a.status), [202, 202, 202, 202, 202]);
+  });
+  const count = (prefix) => chain.gets.filter((r) => r.startsWith(prefix)).length;
+  assert.equal(count('/network/info'), 1);
+  assert.equal(count('/transactions/oracle/pending'), 1);
+  assert.equal(count('/transactions/station/registrations?'), 1);
+  // A release tick still reads for itself.
+  s.clock.now = (T0 + 90000) * 1000;
+  await service.tick();
+  assert.equal(count('/network/info'), 2);
+  assert.equal(count('/transactions/station/registrations?'), 2);
+});
+
+test('confirmation reads the chain each time: a half-seen registration is confirmed once it is listed', async () => {
+  const s = setup();
+  const r1 = row();
+  await withServer(s.service, async (base) => {
+    assert.equal((await post(base, r1)).status, 202);
+  });
+  s.clock.now = (T0 + 90000) * 1000;
+  assert.equal((await s.service.tick()).action, 'submitted');
+  s.chain.height += 1;
+  // The owner ledger has moved but the registry does not list it yet (the
+  // registration landed between the two reads).
+  s.chain.nonces.set(r1.station_id, 1);
+  assert.equal((await s.service.tick()).reason, 'in-flight');
+  // Now it is listed: the next tick confirms it.
+  s.chain.registered.add(r1.station_id);
+  assert.equal((await s.service.tick()).action, 'confirmed');
+  assert.equal(s.store.snapshot()[0].status, 'registered');
+});
+
+test('two requests that both pass the early limit check with one daily slot left: exactly one is accepted', async () => {
+  const s = setup({ STATION_REGISTRAR_DAILY_TOTAL: '2' });
+  const { node } = fakeNode();
+  // Both requests' own registry reads are held until both have passed the
+  // early (read-only) limit check and reached the node; then both go on.
+  const waiting = new Map();
+  let open = null;
+  const gated = {
+    async get(route) {
+      const one = /^\/transactions\/station\/registrations\/(mob-[0-9a-f]{32})$/.exec(route);
+      if (one && open) {
+        await new Promise((resolve) => { waiting.set(one[1], resolve); if (waiting.size === 2) open(); });
+      }
+      return node.get(route);
+    },
+    post: (route, body) => node.post(route, body),
+  };
+  const service = createService({ config: s.config, store: s.store, runCli: s.cli.run, node: gated, now: () => s.clock.now });
+  await withServer(service, async (base) => {
+    // One of the two daily slots is used.
+    assert.equal((await post(base, row(owner(), { latitude: 1 }), '198.51.100.60')).status, 202);
+    const bothWaiting = new Promise((resolve) => { open = resolve; });
+    const a = row(owner(), { latitude: 2 });
+    const b = row(owner(), { latitude: 3 });
+    const first = post(base, a, '198.51.100.61');
+    const second = post(base, b, '198.51.100.62');
+    let timer;
+    await Promise.race([
+      bothWaiting,
+      new Promise((_resolve, reject) => { timer = setTimeout(() => reject(new Error('both requests did not pass the early check')), 5000); }),
+    ]).finally(() => clearTimeout(timer));
+    open = null;
+    for (const release of waiting.values()) release();
+    const answers = await Promise.all([first, second]);
+    assert.deepEqual(answers.map((r) => r.status).sort(), [202, 429]);
+    assert.equal(answers.find((r) => r.status === 429).body.error.code, 'DAILY_TOTAL');
+  });
+  // Exactly one more record was written: two in all, both held.
+  assert.equal(s.store.snapshot().length, 2);
+  const persisted = JSON.parse(fs.readFileSync(s.config.stateFile, 'utf8')).records;
+  assert.equal(persisted.length, 2);
+  assert.ok(persisted.every((r) => r.status === 'held'));
 });
