@@ -310,6 +310,104 @@ For Prometheus, the node exposes `GET /metrics` on port 8556. This endpoint
 requires a valid Reader-role bearer token; keep the token private and configure
 it through Prometheus's credential file, never in a shared screenshot or URL.
 
+## Verify a reward on your own node
+
+Your node re-runs the reward rules for every block it syncs. These steps cover
+**paid weather and forecast contribution rewards** (finalized, non-zero, from
+real stations): an address's list of them and the block that paid each one.
+Producer, attester, node-pay and faucet payouts are not in this list, so a
+missing entry here does not mean such a payout was not made. Block reads are
+open; address reads need your node's **Reader** token.
+
+Matching a reward to its block (step 3) needs the payout height. If a credit
+shows `payout_height: null`, this node cannot tell which block paid it (for
+example, it does not hold that block); check it on a node synced from genesis.
+
+**1. Your Reader token.** The join script already made one: `setup-env.sh`
+wrote `WRFCOIN_READER_TOKEN=<random>` into `~/wrfcoin/infra/testnet/.env`, and
+compose passes it to the `wrfcoin-node` container. Using that token is
+simplest.
+
+To choose your own on a plain join node (only `postgres`, `redis` and
+`wrfcoin-node` running, as the join script starts them), edit that line
+(`WRFCOIN_READER_TOKEN=<your-reader-token>`) and recreate the node:
+
+```bash
+cd ~/wrfcoin/infra/testnet
+docker compose -f docker-compose.testnet.yml -f docker-compose.override.yml \
+  up -d --no-build wrfcoin-node
+```
+
+If you also run other services from this compose file, keep the generated
+token. Several of them read `WRFCOIN_READER_TOKEN` too, and the bundled
+Prometheus scrapes with `testnet/prometheus-bearer-token`, which `setup-env.sh`
+filled from the same value. Changing the token then means writing the new value
+into that file as well and recreating every service that uses it.
+
+Put the token in a private header file, so it never appears in a command line,
+URL or screenshot. The file is written fresh with owner-only permissions, then
+moved into place:
+
+```bash
+tmp=$(mktemp ~/.wrfcoin-reader.XXXXXX) &&
+printf 'Authorization: Bearer %s\n' \
+  "$(sed -n 's/^WRFCOIN_READER_TOKEN=//p' ~/wrfcoin/infra/testnet/.env | tail -1)" \
+  > "$tmp" && mv -f "$tmp" ~/.wrfcoin-reader.hdr
+NODE=http://localhost:8556
+ADDR=0x<address-to-check>   # lower-case hex, as step 3 prints it
+```
+
+**2. The address's totals and its newest paid rewards.**
+
+```bash
+curl -sS --noproxy '*' -H @$HOME/.wrfcoin-reader.hdr $NODE/addresses/$ADDR \
+  | jq 'if .ok then .data | {balance, earned_balance_total} else .error end'
+curl -sS --noproxy '*' -H @$HOME/.wrfcoin-reader.hdr \
+  "$NODE/addresses/$ADDR/credits?order=newest&credit_limit=5" \
+  | jq 'if .ok then .data.credit_events[] | {event_id, kind, amount_base_units, payout_height} else .error end'
+```
+
+Without the header these answer `401`. `credits` is an index this node builds
+from its own chain; a `503 REWARD_INDEX_WARMING` right after a restart means
+retry in a minute.
+
+**3. Match one reward against the block that paid it.** Take an `event_id` and
+its `payout_height` from step 2. The height must be a number; `null` means the
+payout height is unavailable on this node (see above). The block's `reward_entries` list the
+contribution reward decisions it applied (weather and forecast; this can include
+deferred ones still waiting for oracle quorum). Producer and attester pay are
+recorded separately, in `producer_settlement` and `attester_settlements`.
+Addresses in `reward_entries` are raw bytes, so the filter converts them to hex:
+
+```bash
+H=<payout_height>
+ID=<event_id>   # e.g. contribution:<commit id> or forecast:<commit id>
+curl -s $NODE/chain/block/$H | jq --arg id "$ID" '
+  def hex: "0123456789abcdef" as $d
+    | map($d[(./16|floor):(./16|floor)+1] + $d[(.%16):(.%16)+1]) | "0x" + join("");
+  .data.metadata.reward_entries | fromjson | .[]
+  | select(.reason == $id) | {address: (.address|hex), amount, reason, provenance_class}'
+```
+
+The reward checks out when `address` equals your `$ADDR`, `amount` equals
+`amount_base_units` from step 2, and `reason` equals the `event_id`. To be sure
+your node is on the same chain as everyone else, compare that block's hash
+(`curl -s $NODE/chain/block/$H | jq -r .data.hash`) with the explorer or with
+another node.
+
+A `forecast_reward` is **not** paid for accuracy on chain yet. Its *skill* input (which,
+with the block budget, oracle confidence and multipliers, sets the amount) comes
+from an oracle score receipt attached to the forecast, or, without one, from a
+fixed formula on the forecast manifest: its declared output variables and
+horizon, and whether an attached compute receipt's work hash matches the
+manifest's output hash (if it does not, a baseline skill of 0.1 is used). For a
+score receipt the chain checks the signature, that the signer is an authorized
+oracle, and that the receipt names this manifest (digest) and commit; a reveal
+with a receipt that fails these checks is refused at submission. The
+signer may have scored the forecast against observations off chain, but the
+chain never compares the forecast with the weather itself.
+On-chain accuracy-scored forecast pay is planned for a later node release.
+
 ---
 
 ## Getting test WRF (faucet)
