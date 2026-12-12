@@ -79,8 +79,14 @@ Approved by the owner 2026-11-07. Off chain: they change without a release.
 - **One request per station, ever.** The station id is derived from the
   wallet, so this is one per wallet.
 - **20 a day in total**, over any trailing 24 h. While it is reached, each tick sends
-  a critical `StationRegistrarDailyTotalReached` alert (counts only) to Alertmanager,
-  which pages through the ntfy receiver.
+  a critical `StationRegistrarDailyTotalReached` alert (counts only) to Alertmanager
+  (`STATION_REGISTRAR_ALERTMANAGER_URL`). The URL alone does not page anyone:
+  a person gets it only when Alertmanager's critical webhook points at the alert
+  receiver (`ALERTMANAGER_WEBHOOK_URL=http://wrfcoin-alert-receiver:19093/alerts`)
+  and the receiver's forwarding is set (`ALERT_FORWARD_URL`, for example the ntfy
+  topic, and `ALERT_FORWARD_FORMAT=ntfy`). Forwarding is off by default
+  (`docker-compose.alert-receiver.yml`), in which case the alert is only kept
+  locally by the receiver.
 - **3 a day per public address.** IPv6 counts per /48 (an IPv4-mapped address counts as its IPv4 address). Only an HMAC of the
   address (`STATION_REGISTRAR_IP_SALT`) is kept, for 30 days.
 - **3 a day per 0.1 degree cell.**

@@ -1876,7 +1876,7 @@
 		}
 		# Phone station registration (core4 station_registrar_key): each POST can cost the registrar service one
 		# core4 CLI check and a few node reads. An owner sends one in a lifetime; the service itself takes 3 a day
-		# per address (IPv6 /64) and one per station ever.
+		# per address (IPv6 /48) and one per station ever.
 		zone station_registrar_write {
 			match {
 				method POST
