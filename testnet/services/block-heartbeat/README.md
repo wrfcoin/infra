@@ -304,3 +304,42 @@ Roster order is the consensus order (sorted by producer_id). Before any producer
 node's producer set at tip + 1 instead of from env (see "Roster source").
 
 Rollback at every step: stop the new heartbeat profile; N5's heartbeat alone keeps the chain going.
+
+## Mainnet profile (`WRFCOIN_NETWORK_ID=mainnet`)
+
+On mainnet the roster is not compiled in. The heartbeat reads the chain's genesis producer-set file, the same file
+every node of that chain reads through `WRFCOIN_GENESIS_PRODUCER_SET` (version 1: `producer_id`, `payout_address`,
+`public_key`), after checking its sha256:
+
+| Variable | Meaning |
+|---|---|
+| `BLOCK_HEARTBEAT_ROSTER_FILE` | Path to the genesis producer-set JSON inside the container (mount it read-only) |
+| `BLOCK_HEARTBEAT_ROSTER_SHA256` | Its sha256, 64 lowercase hex. A different file refuses to start |
+| `WRFCOIN_CHAIN_ID` | Exactly the string `111` (core4 `crypto::mainnet::CHAIN_ID`), never read as a number |
+| `WRFCOIN_GENESIS_HASH` | The chain's block-one hash. Required on mainnet once the chain has block one; optional on testnet |
+
+Rotation mode works as on testnet, with the roster, payout addresses and public keys taken from the file
+(`BLOCK_HEARTBEAT_ROTATION` must list the file's producer ids, sorted). A file that repeats a producer id or a
+public key is refused. In single-miner mode the configured payout must be a seated producer's address; the node's
+own producer authority and payout check is what ties that payout to its signer.
+
+### Chain identity before every mine (both networks)
+Before each mine the heartbeat reads `GET /network/info` from the node at its configured address. It mines only if
+that node reports exactly the configured `chain_id` and `network_id` (string comparison; a JSON number or another
+spelling is a different chain) and, once the node has block one, a `genesis_hash` equal to `WRFCOIN_GENESIS_HASH`.
+On mainnet an unset pin past height zero is `genesis_unpinned`. A node that reports height zero while the heartbeat
+decided on a positive tip is `identity_mismatch` (`chain_height`), not block one. If `/network/info` cannot be read
+(transport, HTTP status or JSON failure, for example a 503; a body that reports ids is always checked, even without
+`chain_height`), mainnet and any pinned heartbeat do not mine; a testnet heartbeat with no pin logs
+`identity_unreadable` and mines as it did before, so a flaky read cannot stop a testnet chain. A read that succeeds
+with another chain refuses on every network. Any mismatch logs `identity_mismatch` with the
+field name (never a value), skips the mine, and counts as a failed mine, so the container turns unhealthy after three.
+This catches a heartbeat pointed at the wrong node when testnet and mainnet run side by side.
+
+### Block one
+No heartbeat mines block one. At a verified height zero (`/chain/blocks` answers `{"blocks":[],"chain_height":0,
+"returned":0}`; on mainnet single-miner mode, `/network/info` `chain_height` 0) the heartbeat logs
+`awaiting_block_one` once, stays healthy, and does not mine. Block one is the operator's single cut on one seated
+producer (`POST /blocks/mine` once, after the genesis oracle registrations are in that node's mempool), checked
+against the published genesis. Then set `WRFCOIN_GENESIS_HASH` on every node and heartbeat and start the heartbeats.
+Rotation takes turns from block two (`h mod 3` over the sorted roster). Testnet chains are already past block one.

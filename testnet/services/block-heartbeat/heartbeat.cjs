@@ -2,6 +2,7 @@
 
 const http = require('node:http');
 const fs = require('node:fs');
+const crypto = require('node:crypto');
 const { performance } = require('node:perf_hooks');
 
 const HEALTH_FILE = '/tmp/block-heartbeat-health.json';
@@ -30,41 +31,92 @@ const PINNED_PUBKEYS = {
 };
 // After this many consecutive refused/failed mines the health file is no longer refreshed, so the
 // container turns unhealthy (for example, a detached hardware key on an otherwise reachable node).
+// Mainnet (WRFCOIN_NETWORK_ID=mainnet): the roster is NOT compiled in. It is the chain's genesis producer-set file
+// (core4 WRFCOIN_GENESIS_PRODUCER_SET, version 1: producer_id / payout_address / public_key), the same bytes every
+// node of that chain reads, pinned here by sha256. The chain id is the exact string "111" (core4
+// crypto::mainnet::CHAIN_ID; compared as a string, never parsed as a number).
+const MAINNET_CHAIN_ID = '111';
+function loadRosterFile(env, readFile) {
+    const file = env.BLOCK_HEARTBEAT_ROSTER_FILE;
+    const want = env.BLOCK_HEARTBEAT_ROSTER_SHA256 || '';
+    if (!file || !/^[0-9a-f]{64}$/.test(want)) throw new Error('invalid roster pin');
+    const raw = readFile(file);
+    if (crypto.createHash('sha256').update(raw).digest('hex') !== want) throw new Error('roster file sha256 mismatch');
+    let doc;
+    try { doc = JSON.parse(raw.toString('utf8')); } catch { throw new Error('invalid roster file'); }
+    if (!doc || doc.version !== 1 || !Array.isArray(doc.members) || doc.members.length < 1 || doc.members.length > 64) {
+        throw new Error('invalid roster file');
+    }
+    const addresses = Object.create(null);
+    const pubkeys = Object.create(null);
+    for (const m of doc.members) {
+        if (!m || typeof m.producer_id !== 'string' || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(m.producer_id)
+            || typeof m.payout_address !== 'string' || !/^0x[0-9a-f]{40}$/.test(m.payout_address)
+            || typeof m.public_key !== 'string' || !/^[0-9a-f]{64}$/.test(m.public_key)
+            || m.producer_id in addresses
+            || Object.values(pubkeys).includes(m.public_key)) throw new Error('invalid roster member');
+        addresses[m.producer_id] = m.payout_address;
+        pubkeys[m.producer_id] = m.public_key;
+    }
+    return { roster: Object.keys(addresses).sort(), addresses, pubkeys };
+}
+
 const MAX_FAILED_MINES_HEALTHY = 3;
 const POLL_MS = 5000;
 const RETRY_MS = 15000;
 
-function config(env = process.env) {
+function config(env = process.env, readFile = fs.readFileSync) {
     const value = env.BLOCK_HEARTBEAT_INTERVAL_SECONDS ?? '77';
     if (!/^\d+$/.test(value) || Number(value) < 30 || Number(value) > 600) {
         throw new Error('invalid interval');
     }
-    // Chain id is an opaque label, never parsed as a number ("001" and "1" are different chains). It must be a short,
-    // plain token; "1" stays refused as before.
-    const chain = env.WRFCOIN_CHAIN_ID || '';
-    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(chain) || chain === '1' || env.WRFCOIN_NETWORK_ID !== 'testnet') {
+    let pins;
+    if (env.WRFCOIN_NETWORK_ID === 'testnet') {
+        // Chain id is an opaque label, never parsed as a number ("001" and "1" are different chains). It must be a
+        // short, plain token; "1" stays refused as before.
+        const chain = env.WRFCOIN_CHAIN_ID || '';
+        if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(chain) || chain === '1') {
+            throw new Error('invalid network');
+        }
+        pins = { roster: ROSTER, addresses: PINNED_ADDRESSES, pubkeys: PINNED_PUBKEYS };
+    } else if (env.WRFCOIN_NETWORK_ID === 'mainnet') {
+        if (env.WRFCOIN_CHAIN_ID !== MAINNET_CHAIN_ID) throw new Error('invalid network');
+    } else {
         throw new Error('invalid network');
     }
     if (!/^0x[0-9a-fA-F]{40}$/.test(env.WRFCOIN_MINER_ADDRESS || '')
         || !env.WRFCOIN_OPERATOR_TOKEN) throw new Error('invalid authorization');
     const port = Number(env.WRFCOIN_API_PORT || '8556');
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('invalid port');
+    if (!pins) pins = loadRosterFile(env, readFile);
+    // The node this heartbeat mines on must report exactly this chain (checked before every mine): optional
+    // WRFCOIN_GENESIS_HASH pins its block one too; on mainnet it is required once the chain is past height 0.
+    const genesis = (env.WRFCOIN_GENESIS_HASH || '').replace(/^0x/, '');
+    if (genesis && !/^[0-9a-f]{64}$/.test(genesis)) throw new Error('invalid genesis pin');
     const settings = {
         intervalMs: Number(value) * 1000,
         host: env.WRFCOIN_API_HOST || 'wrfcoin-node', port,
         miner: env.WRFCOIN_MINER_ADDRESS, token: env.WRFCOIN_OPERATOR_TOKEN,
+        identity: { chainId: env.WRFCOIN_CHAIN_ID, networkId: env.WRFCOIN_NETWORK_ID, genesis: genesis || null },
     };
     const rotationVars = ['BLOCK_HEARTBEAT_ROTATION', 'BLOCK_HEARTBEAT_SELF',
         'BLOCK_HEARTBEAT_FALLBACK_STEP_SECONDS', 'BLOCK_HEARTBEAT_MAX_SKEW_SECONDS',
         'BLOCK_HEARTBEAT_MAX_SELF_STREAK'];
     const requested = rotationVars.some((name) => env[name] !== undefined && env[name] !== '');
-    if (!requested) return settings; // legacy mode: byte-for-byte unchanged
+    if (!requested) {
+        // legacy mode (one miner): testnet unchanged; mainnet may only pay a seated producer's own address
+        if (env.WRFCOIN_NETWORK_ID === 'mainnet'
+            && !Object.values(pins.addresses).includes(env.WRFCOIN_MINER_ADDRESS.toLowerCase())) {
+            throw new Error('payout address is not a seated producer');
+        }
+        return settings;
+    }
     const roster = (env.BLOCK_HEARTBEAT_ROTATION || '').split(',');
     if (!isSorted(roster)) throw new Error('rotation roster must be sorted by producer_id (consensus turn order)');
-    if (env.BLOCK_HEARTBEAT_ROTATION !== ROSTER.join(',')) throw new Error('invalid rotation roster');
+    if (env.BLOCK_HEARTBEAT_ROTATION !== pins.roster.join(',')) throw new Error('invalid rotation roster');
     const self = env.BLOCK_HEARTBEAT_SELF;
-    if (!ROSTER.includes(self)) throw new Error('invalid rotation self');
-    if (env.WRFCOIN_MINER_ADDRESS.toLowerCase() !== PINNED_ADDRESSES[self]) {
+    if (!pins.roster.includes(self)) throw new Error('invalid rotation self');
+    if (env.WRFCOIN_MINER_ADDRESS.toLowerCase() !== pins.addresses[self]) {
         throw new Error('payout address does not match pinned address');
     }
     const step = env.BLOCK_HEARTBEAT_FALLBACK_STEP_SECONDS ?? '60';
@@ -76,9 +128,9 @@ function config(env = process.env) {
     const streak = env.BLOCK_HEARTBEAT_MAX_SELF_STREAK ?? '0';
     if (!/^\d+$/.test(streak) || Number(streak) > 10) throw new Error('invalid max self streak');
     return {
-        ...settings, miner: PINNED_ADDRESSES[self],
-        rotation: { roster: ROSTER, self, stepMs: Number(step) * 1000, maxSkewMs: Number(skew) * 1000,
-            maxSelfStreak: Number(streak), pubkey: PINNED_PUBKEYS[self] },
+        ...settings, miner: pins.addresses[self],
+        rotation: { roster: pins.roster, self, stepMs: Number(step) * 1000, maxSkewMs: Number(skew) * 1000,
+            maxSelfStreak: Number(streak), pubkey: pins.pubkeys[self] },
     };
 }
 
@@ -161,6 +213,9 @@ async function readSummaries(settings, limit) {
 // The tip the rotation decision is made on: height, hash (sent back as expected_parent) and timestamp.
 async function readTip(settings) {
     const summary = await readSummaries(settings, 1);
+    // Height zero: core4 answers { blocks: [], chain_height: 0, returned: 0 }. Nothing to build on yet; block one is
+    // the operator's cut, never a heartbeat's (README "Block one").
+    if (summary && summary.chainHeight === 0 && summary.blocks.length === 0) return { tip: 0, empty: true };
     const tip = summary && summary.blocks[summary.blocks.length - 1];
     if (!tip || tip.height !== summary.chainHeight) return null;
     return { tip: tip.height, tipMs: tip.tipMs, hash: tip.hash };
@@ -227,6 +282,41 @@ async function selfStreak(state, count, pubkey, reads) {
         expected = entry.prev;
     }
     return 'streak';
+}
+
+// GET /network/info (no token needed). null ONLY when nothing could be read (transport, HTTP status or JSON failure).
+// A parsed body keeps whatever identity it reports; a missing or malformed height is height: null, never "unreadable",
+// so a reported chain_id / network_id is always checked.
+async function readIdentity(settings) {
+    const body = await getJson(settings, '/network/info', TIP_CAP);
+    const d = body && typeof body === 'object' ? (body.data && typeof body.data === 'object' ? body.data : body) : null;
+    if (!d) return null;
+    const g = typeof d.genesis_hash === 'string' ? d.genesis_hash.replace(/^0x/, '').toLowerCase() : null;
+    return { chainId: d.chain_id, networkId: d.network_id, genesis: g && /^[0-9a-f]{64}$/.test(g) ? g : null,
+        height: Number.isSafeInteger(d.chain_height) && d.chain_height >= 0 ? d.chain_height : null };
+}
+
+// Pure: null when the node is the configured chain, else { status, field } (field names only, never values).
+// Chain id and network id are compared as exact strings: a node answering chain_id 111 (a JSON number), "0111" or
+// the testnet's "888" is a different chain. The genesis pin, when set, must match once the node has block one.
+// `tip` (rotation): the height the decision was made on. A node reporting height 0 under a positive tip is not the
+// node that served the tip: a mismatch, never "block one".
+// An UNREADABLE identity is fail-closed on mainnet and whenever a genesis is pinned. A testnet heartbeat with no pin
+// keeps the earlier behaviour (log it, still mine): a flaky /network/info must not stop chain 888.
+function identityProblem(identity, info, tip) {
+    const unreadable = () => (identity.networkId === 'testnet' && !identity.genesis
+        ? { status: 'identity_unreadable', proceed: true } : { status: 'identity_unreadable' });
+    if (!info) return unreadable();
+    if (typeof info.chainId !== 'string' || info.chainId !== identity.chainId) return { status: 'identity_mismatch', field: 'chain_id' };
+    if (typeof info.networkId !== 'string' || info.networkId !== identity.networkId) return { status: 'identity_mismatch', field: 'network_id' };
+    // Reported ids are checked above even when the height is missing; only then is a missing height "unreadable".
+    if (!Number.isSafeInteger(info.height)) return unreadable();
+    if (Number.isSafeInteger(tip) && tip > 0 && info.height === 0) return { status: 'identity_mismatch', field: 'chain_height' };
+    if (info.height >= 1) {
+        if (identity.genesis && info.genesis !== identity.genesis) return { status: 'identity_mismatch', field: 'genesis_hash' };
+        if (!identity.genesis && identity.networkId === 'mainnet') return { status: 'genesis_unpinned' };
+    }
+    return null;
 }
 
 // `parent` (rotation only): { hash, height } of the tip the decision was made on. A node with compare-and-mine
@@ -298,6 +388,7 @@ async function runRotation(settings, dependencies = {}) {
     };
     const summaries = dependencies.summaries || ((limit) => readSummaries(settings, limit));
     const request = dependencies.mine || ((parent) => mine(settings, parent));
+    const identify = dependencies.identity || (() => readIdentity(settings));
     const touch = dependencies.touch || (() => {
         fs.writeFileSync(HEALTH_FILE, JSON.stringify({ at: Date.now(), intervalMs: settings.intervalMs }));
     });
@@ -305,13 +396,21 @@ async function runRotation(settings, dependencies = {}) {
     const stopped = dependencies.stopped || (() => false);
     let lastSkew = false;
     let lastStreak = null;
+    let lastIdentity = null;
     let failedMines = 0;
     let auditFindings = 0;
     while (!stopped()) {
         let pause = POLL_MS;
         let state = null;
         try { state = await read(); } catch { state = null; }
-        if (state) {
+        if (state && state.empty) {
+            // Verified height zero: wait for the operator's block-one cut, stay healthy, never mine.
+            if (lastStreak !== 'awaiting_block_one') record({ status: 'awaiting_block_one' });
+            lastStreak = 'awaiting_block_one';
+            if (failedMines < MAX_FAILED_MINES_HEALTHY && typeof touch === 'function') {
+                try { touch(); } catch { /* health is best effort */ }
+            }
+        } else if (state) {
             const verdict = decide({ ...state, nowMs: wall(), intervalMs: settings.intervalMs,
                 rotation: settings.rotation });
             if (verdict.action === 'clock_skew') {
@@ -334,6 +433,26 @@ async function runRotation(settings, dependencies = {}) {
                     lastStreak = status;
                 } else if (verdict.action === 'mine') {
                     lastStreak = null;
+                    let info = null;
+                    try { info = await identify(); } catch { info = null; }
+                    let problem = identityProblem(settings.identity, info, state.tip);
+                    if (problem && problem.proceed) {
+                        if (lastIdentity !== 'unreadable_proceed') record({ status: problem.status });
+                        lastIdentity = 'unreadable_proceed';
+                        problem = null;
+                    }
+                    if (problem) {
+                        // Wrong or unproven chain behind the configured address: never mine; unhealthy after 3.
+                        const key = JSON.stringify(problem);
+                        if (lastIdentity !== key) record(problem);
+                        lastIdentity = key;
+                        pause = RETRY_MS;
+                        failedMines = Math.min(failedMines + 1, MAX_FAILED_MINES_HEALTHY);
+                        if (stopped()) break;
+                        await sleep(pause);
+                        continue;
+                    }
+                    if (lastIdentity !== 'unreadable_proceed') lastIdentity = null;
                     let result;
                     try { result = await request({ hash: state.hash, height: state.tip }); } catch { result = { status: 'network_error' }; }
                     record({ status: result.status,
@@ -370,6 +489,7 @@ async function run(settings, dependencies = {}) {
     const now = dependencies.now || (() => performance.now());
     const sleep = dependencies.sleep || ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     const request = dependencies.mine || (() => mine(settings));
+    const identify = dependencies.identity || (() => readIdentity(settings));
     const record = dependencies.record || ((result) => {
         console.log(JSON.stringify(result));
         if (result.status === 201 && Number.isSafeInteger(result.height)) {
@@ -383,12 +503,24 @@ async function run(settings, dependencies = {}) {
     while (!stopped()) {
         await sleep(Math.max(0, deadline - now()));
         if (stopped()) break;
+        let info = null;
+        try { info = await identify(); } catch { info = null; }
+        let problem = identityProblem(settings.identity, info);
+        if (problem && problem.proceed) { record({ status: problem.status }); problem = null; }   // testnet, no pin
         let result;
-        try { result = await request(); } catch { result = { status: 'network_error' }; }
-        // Serialize every call; no credentials, response bodies, or error messages reach logs.
-        record({ status: result.status,
-            ...(Number.isSafeInteger(result.height) && result.height >= 0 ? { height: result.height } : {}) });
-        failures = result.status === 201 ? 0 : Math.min(failures + 1, 10);
+        if (problem) {
+            result = problem;                       // never mine on an unproven chain; counted as a failure
+            record(problem);
+        } else if (info && info.height === 0 && settings.identity.networkId === 'mainnet') {
+            result = { status: 'awaiting_block_one' };   // block one is the operator's cut (README "Block one")
+            record(result);
+        } else {
+            try { result = await request(); } catch { result = { status: 'network_error' }; }
+            // Serialize every call; no credentials, response bodies, or error messages reach logs.
+            record({ status: result.status,
+                ...(Number.isSafeInteger(result.height) && result.height >= 0 ? { height: result.height } : {}) });
+        }
+        failures = result.status === 201 || result.status === 'awaiting_block_one' ? 0 : Math.min(failures + 1, 10);
         const backoff = failures ? Math.min(600000, settings.intervalMs * 2 ** failures) : 0;
         const earliest = now() + backoff;
         // Retain the original monotonic grid, skipping missed slots without catch-up bursts.
@@ -416,5 +548,6 @@ if (require.main === module) {
 }
 
 module.exports = { config, mine, run, runRotation, decide, readTip, readSummaries, readProducerEntries, readHeaderEntry,
+    readIdentity, identityProblem,
     producerHex, producerId, selfStreak, audit, healthy,
     ROSTER, PINNED_ADDRESSES, PINNED_PUBKEYS, MAX_FAILED_MINES_HEALTHY };
