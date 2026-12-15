@@ -6,15 +6,28 @@ const { performance } = require('node:perf_hooks');
 
 const HEALTH_FILE = '/tmp/block-heartbeat-health.json';
 
-// Rotation roster: fixed order, mirrors core4 genesis_producer_pins.rs PAYOUT_ADDRESSES
-// (verified against origin/main). A host may only ever mine to its OWN pinned address;
-// anything else is WrongPayoutAddress and the block is refused by every node.
-const ROSTER = ['n5-node-a', 'producer-standby', 'mango-mini'];
+// Rotation roster, sorted by producer_id: the order consensus turn order (core4 producer_turn_order_v1) uses, because
+// the state root commits members in id order only. Height h belongs to ROSTER[h % 3]. Addresses and keys mirror core4
+// genesis_producer_pins.rs. A host may only ever mine to its OWN pinned address; anything else is
+// WrongPayoutAddress and the block is refused by every node.
+const ROSTER = ['mango-mini', 'n5-node-a', 'producer-standby'];
+const isSorted = (ids) => ids.every((id, i) => i === 0 || ids[i - 1] < id);
+if (!isSorted(ROSTER)) throw new Error('ROSTER must be sorted by producer_id');
 const PINNED_ADDRESSES = {
     'n5-node-a': '0x680d51f7543ca70029866956376306d47ce60ed0',
     'producer-standby': '0x39ee2e595a55c71256282fe5c42a398594985b1a',
     'mango-mini': '0xc536d2026661522cb8631b3c723d4af43784a990',
 };
+// Producer public keys from the same pinned roster (consensus-visible; GET /chain/block/{h} returns
+// them as `producer_pubkey`). Used only to recognise this host's own blocks for the self-streak guard.
+const PINNED_PUBKEYS = {
+    'n5-node-a': '1e5180e7add06bbe07cf2698ec9d4882ae1cfb54b13de67bae92a4e625ceec1a',
+    'producer-standby': 'cd77a1f439ec6896727f585e81228795c8008c8f8db7763bb9c42afa8d119aaa',
+    'mango-mini': '1f7a4ec7699e361390cb89297a2b4441e676b17c95b122063eda25b1f64e0f1e',
+};
+// After this many consecutive refused/failed mines the health file is no longer refreshed, so the
+// container turns unhealthy (for example, a detached hardware key on an otherwise reachable node).
+const MAX_FAILED_MINES_HEALTHY = 3;
 const POLL_MS = 5000;
 const RETRY_MS = 15000;
 
@@ -36,9 +49,12 @@ function config(env = process.env) {
         miner: env.WRFCOIN_MINER_ADDRESS, token: env.WRFCOIN_OPERATOR_TOKEN,
     };
     const rotationVars = ['BLOCK_HEARTBEAT_ROTATION', 'BLOCK_HEARTBEAT_SELF',
-        'BLOCK_HEARTBEAT_FALLBACK_STEP_SECONDS', 'BLOCK_HEARTBEAT_MAX_SKEW_SECONDS'];
+        'BLOCK_HEARTBEAT_FALLBACK_STEP_SECONDS', 'BLOCK_HEARTBEAT_MAX_SKEW_SECONDS',
+        'BLOCK_HEARTBEAT_MAX_SELF_STREAK'];
     const requested = rotationVars.some((name) => env[name] !== undefined && env[name] !== '');
     if (!requested) return settings; // legacy mode: byte-for-byte unchanged
+    const roster = (env.BLOCK_HEARTBEAT_ROTATION || '').split(',');
+    if (!isSorted(roster)) throw new Error('rotation roster must be sorted by producer_id (consensus turn order)');
     if (env.BLOCK_HEARTBEAT_ROTATION !== ROSTER.join(',')) throw new Error('invalid rotation roster');
     const self = env.BLOCK_HEARTBEAT_SELF;
     if (!ROSTER.includes(self)) throw new Error('invalid rotation self');
@@ -49,9 +65,14 @@ function config(env = process.env) {
     if (!/^\d+$/.test(step) || Number(step) < 1 || Number(step) > 600) throw new Error('invalid fallback step');
     const skew = env.BLOCK_HEARTBEAT_MAX_SKEW_SECONDS ?? '5';
     if (!/^\d+$/.test(skew) || Number(skew) > 60) throw new Error('invalid max skew');
+    // 0 = off (default). N = never mine on top of N consecutive blocks this host produced itself,
+    // so an isolated host can extend its own fork by at most N blocks.
+    const streak = env.BLOCK_HEARTBEAT_MAX_SELF_STREAK ?? '0';
+    if (!/^\d+$/.test(streak) || Number(streak) > 10) throw new Error('invalid max self streak');
     return {
         ...settings, miner: PINNED_ADDRESSES[self],
-        rotation: { roster: ROSTER, self, stepMs: Number(step) * 1000, maxSkewMs: Number(skew) * 1000 },
+        rotation: { roster: ROSTER, self, stepMs: Number(step) * 1000, maxSkewMs: Number(skew) * 1000,
+            maxSelfStreak: Number(streak), pubkey: PINNED_PUBKEYS[self] },
     };
 }
 
@@ -66,20 +87,27 @@ function decide({ tip, tipMs, nowMs, intervalMs, rotation }) {
     return { action: age >= intervalMs + rank * stepMs ? 'mine' : 'wait', rank };
 }
 
-function getJson(settings, path) {
+// Response caps. The tip read is a bounded summary (no transactions), so a large tip block can never make
+// every producer discard it; the header read (producer key) is only made when the self-streak guard needs it.
+const TIP_CAP = 65536;
+const HEADER_CAP = 1048576;
+
+function getJson(settings, path, cap = TIP_CAP) {
     return new Promise((resolve) => {
         let finished = false;
         const done = (value) => { if (!finished) { finished = true; resolve(value); } };
         const request = http.request({ hostname: settings.host, port: settings.port, path, method: 'GET' },
             (response) => {
                 let data = '';
+                let over = false;
                 response.on('data', (chunk) => {
+                    if (over) return;
                     data += chunk;
-                    if (data.length > 262144) request.destroy(); // /network/upgrade is large; cap, never log
+                    if (data.length > cap) { over = true; data = ''; request.destroy(); } // cap, never log
                 });
                 response.on('error', () => done(null));
                 response.on('end', () => {
-                    if (response.statusCode !== 200) return done(null);
+                    if (over || response.statusCode !== 200) return done(null);
                     try { done(JSON.parse(data)); } catch { done(null); }
                 });
             });
@@ -90,20 +118,118 @@ function getJson(settings, path) {
     });
 }
 
-// GET /network/upgrade -> bare { tip_height }; GET /chain/block/{h} -> envelope { data: { timestamp } }.
-async function readTip(settings) {
-    const upgrade = await getJson(settings, '/network/upgrade');
-    const tip = upgrade && upgrade.tip_height;
-    if (!Number.isSafeInteger(tip) || tip < 0) return null;
-    const block = await getJson(settings, `/chain/block/${tip}`);
-    const tipMs = Date.parse(block && block.data && block.data.timestamp);
-    if (!Number.isFinite(tipMs)) return null;
-    return { tip, tipMs };
+// producer_pubkey is serialized as a 32-byte array (serde default for [u8; 32]); accept a hex string too.
+// Anything else (missing, all-zero unsigned block, malformed) is null: "not known to be this host".
+function producerHex(value) {
+    let hex = null;
+    if (Array.isArray(value) && value.length === 32
+        && value.every((b) => Number.isInteger(b) && b >= 0 && b <= 255)) {
+        hex = value.map((b) => b.toString(16).padStart(2, '0')).join('');
+    } else if (typeof value === 'string' && /^[0-9a-fA-F]{64}$/.test(value)) {
+        hex = value.toLowerCase();
+    }
+    return hex && !/^0+$/.test(hex) ? hex : null;
 }
 
-function mine(settings) {
+function hashHex(value) {
+    return typeof value === 'string' && /^[0-9a-fA-F]{64}$/.test(value) ? value.toLowerCase() : null;
+}
+
+// GET /chain/blocks?limit=N -> { data: { chain_height, blocks: [{ height, hash, prev_block_hash, timestamp, ... }] } },
+// oldest first. A summary per block (no transactions, no metadata), so the response stays small.
+async function readSummaries(settings, limit) {
+    const body = await getJson(settings, `/chain/blocks?limit=${limit}`, TIP_CAP);
+    const data = body && body.data;
+    if (!data || !Array.isArray(data.blocks) || !Number.isSafeInteger(data.chain_height)) return null;
+    const blocks = [];
+    for (const b of data.blocks) {
+        const hash = hashHex(b && b.hash);
+        const prev = hashHex(b && b.prev_block_hash);
+        const tipMs = Date.parse(b && b.timestamp);
+        if (!hash || !prev || !Number.isFinite(tipMs) || !Number.isSafeInteger(b.height) || b.height < 0) return null;
+        blocks.push({ height: b.height, hash, prev, tipMs });
+    }
+    return { chainHeight: data.chain_height, blocks };
+}
+
+// The tip the rotation decision is made on: height, hash (sent back as expected_parent) and timestamp.
+async function readTip(settings) {
+    const summary = await readSummaries(settings, 1);
+    const tip = summary && summary.blocks[summary.blocks.length - 1];
+    if (!tip || tip.height !== summary.chainHeight) return null;
+    return { tip: tip.height, tipMs: tip.tipMs, hash: tip.hash };
+}
+
+// A block hash as the API writes it: 64 hex, or (inside the light header) serde's { hash_type, bytes: [32] }.
+function anyHashHex(value) {
+    if (value && typeof value === 'object' && !Array.isArray(value)) return producerHexAny(value.bytes);
+    return hashHex(value);
+}
+// 32 bytes as hex (array or hex string), zeros kept: used for hashes.
+function producerHexAny(value) {
+    if (Array.isArray(value) && value.length === 32 && value.every((b) => Number.isInteger(b) && b >= 0 && b <= 255)) {
+        return value.map((b) => b.toString(16).padStart(2, '0')).join('');
+    }
+    return hashHex(value);
+}
+// Producer identity of a block: its 64-hex key, '' for an unsigned (all-zero) block, which is confirmed NOT any
+// seated producer, or null when malformed (unknown).
+function producerId(value) {
+    const hex = producerHexAny(value);
+    if (!hex) return null;
+    return /^0+$/.test(hex) ? '' : hex;
+}
+
+// Hash-bound producer entries: { height, hash, prev, producer } per block. Nodes with GET /chain/producers return
+// fixed-size entries for the newest N blocks in one bounded read; older nodes have only the light header, whose
+// size grows with the block (transaction hashes, metadata), so it is read under its own cap and an over-cap or
+// unreadable header is UNKNOWN, never "someone else".
+async function readProducerEntries(settings, limit) {
+    const body = await getJson(settings, `/chain/producers?limit=${limit}`, TIP_CAP);
+    const data = body && body.data;
+    if (!data || !Array.isArray(data.blocks)) return null;
+    return data.blocks.map((b) => ({ height: b && b.height, hash: hashHex(b && b.hash),
+        prev: hashHex(b && b.prev_block_hash), producer: producerId(b && b.producer_pubkey) }));
+}
+async function readHeaderEntry(settings, height) {
+    const body = await getJson(settings, `/chain/header/${height}`, HEADER_CAP);
+    const header = body && body.data && body.data.header;
+    if (!header || header.height !== height) return null;
+    return { height, hash: anyHashHex(header.declared_hash), prev: anyHashHex(header.prev_block_hash),
+        producer: producerId(header.producer_pubkey) };
+}
+
+// Did this host produce each of the newest `count` blocks, walking back from the exact tip the decision was made
+// on (state.hash) by parent hash? 'streak' = all `count` are confirmed ours; 'clear' = one is confirmed someone
+// else's (or the chain is shorter); 'unknown' = some identity could not be confirmed. 'unknown' must not let a host
+// extend its own run, so the caller treats it like 'streak' (does not mine) but logs it separately.
+async function selfStreak(state, count, pubkey, reads) {
+    if (count < 1) return 'clear';
+    let listed = null;
+    try { listed = await reads.entries(count); } catch { listed = null; }
+    let expected = state.hash;
+    for (let i = 0; i < count; i++) {
+        const height = state.tip - i;
+        if (height < 0) return 'clear';
+        let entry = listed && listed.find((e) => e.height === height && e.hash === expected);
+        if (!entry) {
+            try { entry = await reads.header(height); } catch { entry = null; }
+            if (entry && entry.hash !== expected) entry = null;
+        }
+        if (!entry || entry.producer === null || !entry.prev) return 'unknown';
+        if (entry.producer !== pubkey) return 'clear';
+        expected = entry.prev;
+    }
+    return 'streak';
+}
+
+// `parent` (rotation only): { hash, height } of the tip the decision was made on. A node with compare-and-mine
+// builds only on exactly that block (else 409); an older node ignores the two fields.
+function mine(settings, parent) {
     return new Promise((resolve) => {
-        const body = JSON.stringify({ miner_address: settings.miner });
+        const body = JSON.stringify(parent
+            ? { miner_address: settings.miner, expected_parent: parent.hash, expected_parent_height: parent.height }
+            : { miner_address: settings.miner });
         let finished = false;
         const done = (result) => {
             if (!finished) { finished = true; resolve(result); }
@@ -122,10 +248,15 @@ function mine(settings) {
             });
             response.on('error', () => done({ status: 'network_error' }));
             response.on('end', () => {
-                let height;
-                try { height = JSON.parse(data).height; } catch { /* never log response bodies */ }
+                let parsed = {};
+                try { parsed = JSON.parse(data) || {}; } catch { /* never log response bodies */ }
+                const { height } = parsed;
+                const hash = hashHex(parsed.hash);
+                const code = parsed.error && parsed.error.code;
                 done({ status: response.statusCode,
-                    ...(Number.isSafeInteger(height) && height >= 0 ? { height } : {}) });
+                    ...(Number.isSafeInteger(height) && height >= 0 ? { height } : {}),
+                    ...(hash ? { hash } : {}),
+                    ...(typeof code === 'string' && /^[A-Z_]{1,40}$/.test(code) ? { code } : {}) });
             });
         });
         // Absolute timeout bounds the entire request, including a trickling body.
@@ -136,17 +267,40 @@ function mine(settings) {
     });
 }
 
+// One finding or null. unexpected_height: the node built at a height other than tip+1 (it was not on the decided
+// tip). parent_unverified: the returned block (height + hash) is not in a bounded read of the chain (a reorg, a
+// missing hash, or the read failed): nothing can be said about its parent. parent_mismatch: it is there and its
+// parent is not the decided tip.
+async function audit(result, state, summaries) {
+    const height = Number.isSafeInteger(result.height) ? result.height : null;
+    if (height !== state.tip + 1) return { status: 'unexpected_height', height, expected: state.tip + 1 };
+    let view = null;
+    try { view = await summaries(6); } catch { view = null; }
+    const mined = view && result.hash && view.blocks.find((b) => b.height === height && b.hash === result.hash);
+    if (!mined) return { status: 'parent_unverified', height };
+    if (mined.prev !== state.hash) return { status: 'parent_mismatch', height };
+    return null;
+}
+
 async function runRotation(settings, dependencies = {}) {
     const sleep = dependencies.sleep || ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     const wall = dependencies.wallNow || (() => Date.now());
     const read = dependencies.read || (() => readTip(settings));
-    const request = dependencies.mine || (() => mine(settings));
+    const streakReads = dependencies.streakReads || {
+        entries: (limit) => readProducerEntries(settings, limit),
+        header: (height) => readHeaderEntry(settings, height),
+    };
+    const summaries = dependencies.summaries || ((limit) => readSummaries(settings, limit));
+    const request = dependencies.mine || ((parent) => mine(settings, parent));
     const touch = dependencies.touch || (() => {
         fs.writeFileSync(HEALTH_FILE, JSON.stringify({ at: Date.now(), intervalMs: settings.intervalMs }));
     });
     const record = dependencies.record || ((result) => console.log(JSON.stringify(result)));
     const stopped = dependencies.stopped || (() => false);
     let lastSkew = false;
+    let lastStreak = null;
+    let failedMines = 0;
+    let auditFindings = 0;
     while (!stopped()) {
         let pause = POLL_MS;
         let state = null;
@@ -159,13 +313,44 @@ async function runRotation(settings, dependencies = {}) {
                 lastSkew = true;
             } else {
                 lastSkew = false;
-                if (typeof touch === 'function') { try { touch(); } catch { /* health is best effort */ } }
-                if (verdict.action === 'mine') {
+                if (failedMines < MAX_FAILED_MINES_HEALTHY && typeof touch === 'function') {
+                    try { touch(); } catch { /* health is best effort */ }
+                }
+                const { maxSelfStreak, pubkey } = settings.rotation;
+                let streak = 'clear';
+                if (verdict.action === 'mine' && maxSelfStreak > 0) {
+                    streak = await selfStreak(state, maxSelfStreak, pubkey, streakReads);
+                }
+                if (streak !== 'clear') {
+                    // 'unknown' is held like a streak: an unconfirmed identity never extends this host's own run.
+                    const status = streak === 'streak' ? 'self_streak' : 'streak_unknown';
+                    if (lastStreak !== status) record({ status });
+                    lastStreak = status;
+                } else if (verdict.action === 'mine') {
+                    lastStreak = null;
                     let result;
-                    try { result = await request(); } catch { result = { status: 'network_error' }; }
+                    try { result = await request({ hash: state.hash, height: state.tip }); } catch { result = { status: 'network_error' }; }
                     record({ status: result.status,
-                        ...(Number.isSafeInteger(result.height) && result.height >= 0 ? { height: result.height } : {}) });
-                    if (result.status !== 201) pause = RETRY_MS;
+                        ...(Number.isSafeInteger(result.height) && result.height >= 0 ? { height: result.height } : {}),
+                        ...(result.status !== 201 && result.code ? { code: result.code } : {}) });
+                    if (result.status === 201) {
+                        failedMines = 0;
+                        // Audit (detection only): a node without compare-and-mine ignores expected_parent, so check
+                        // the block it actually returned, matched by BOTH its height and its hash.
+                        const finding = await audit(result, state, summaries);
+                        if (finding) {
+                            auditFindings += 1;
+                            record({ ...finding, count: auditFindings });
+                        }
+                    } else if (result.status === 409 && result.code === 'CONFLICT') {
+                        // Stale tip only (compare-and-mine refused, or a build race): decide again on the next poll.
+                        // Any other 409 (PRODUCER_NOT_AUTHORIZED) is a real failure, below.
+                    } else {
+                        pause = RETRY_MS;
+                        failedMines = Math.min(failedMines + 1, MAX_FAILED_MINES_HEALTHY);
+                    }
+                } else {
+                    lastStreak = false;
                 }
             }
         }
@@ -224,4 +409,6 @@ if (require.main === module) {
     run(settings).catch(() => { console.log(JSON.stringify({ status: 'fatal' })); process.exit(1); });
 }
 
-module.exports = { config, mine, run, runRotation, decide, readTip, healthy, ROSTER, PINNED_ADDRESSES };
+module.exports = { config, mine, run, runRotation, decide, readTip, readSummaries, readProducerEntries, readHeaderEntry,
+    producerHex, producerId, selfStreak, audit, healthy,
+    ROSTER, PINNED_ADDRESSES, PINNED_PUBKEYS, MAX_FAILED_MINES_HEALTHY };

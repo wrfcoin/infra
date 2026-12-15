@@ -223,20 +223,61 @@ Env (all three seated producers run their own heartbeat against their own node):
 
 | Variable | Meaning |
 |---|---|
-| `BLOCK_HEARTBEAT_ROTATION` | Must be exactly `n5-node-a,producer-standby,mango-mini` (fixed roster order) |
+| `BLOCK_HEARTBEAT_ROTATION` | Must be exactly `mango-mini,n5-node-a,producer-standby`: sorted by producer_id, the order consensus turn order (core4 `producer_turn_order_v1`) uses. The heartbeat refuses to start on any other order |
 | `BLOCK_HEARTBEAT_SELF` | This host's roster id |
 | `BLOCK_HEARTBEAT_FALLBACK_STEP_SECONDS` | Fallback step per rank, default 60 (1-600) |
 | `BLOCK_HEARTBEAT_MAX_SKEW_SECONDS` | Refuse to mine if the tip timestamp is further than this in the future of the local clock, default 5 |
+| `BLOCK_HEARTBEAT_MAX_SELF_STREAK` | 0 = off (default). N = never mine on top of N consecutive blocks this host produced itself (read from `producer_pubkey` in `GET /chain/block/{h}`). The ws and Mango profiles set 1, so a host that is cut off from the others (it sees a stale tip and would otherwise mine every fallback slot) extends its own fork by at most one block. Leave it off on N5 to keep today's "N5 alone keeps the chain going" behaviour, or set it to require two live producers |
 
-Rule: each tick reads `GET /network/upgrade` (`tip_height`) and `GET /chain/block/{tip}`
-(`data.timestamp`). The owner of `next = tip+1` is `ROSTER[next % 3]` and mines once
+Rule: each tick reads `GET /chain/blocks?limit=1`, a bounded summary of the tip (height, hash, timestamp; no
+transactions), so a large tip block cannot make every producer discard it (responses over 64 KiB are dropped). The owner of `next = tip+1` is `ROSTER[next % 3]` and mines once
 `now - tip_ts >= interval`; a non-owner mines only when `now - tip_ts >= interval + rank*step`
 (rank 1 or 2 = distance after the owner). The host mines only to its own pinned payout address
 (`n5-node-a 0x680d…0ed0`, `producer-standby 0x39ee…5b1a`, `mango-mini 0xc536…a990`, from core4
 `genesis_producer_pins.rs`); startup refuses if `WRFCOIN_MINER_ADDRESS` differs. A skewed clock logs
 `{"status":"clock_skew"}` once and does not mine. Logs carry only status/height.
 
-**N5 enable step:** add `testnet/docker-compose.block-heartbeat-rotation.n5.yml` to the compose file set (after `docker-compose.block-heartbeat.yml`). The base N5 service is unchanged, so its default render never drifts. Rotation runtime: 5 s poll, 15 s retry after a failed mine; the health file is refreshed on every successful tip read.
+**N5 enable step:** add `testnet/docker-compose.block-heartbeat-rotation.n5.yml` to the compose file set (after `docker-compose.block-heartbeat.yml`). The base N5 service is unchanged, so its default render never drifts. **Compare-and-mine.** The mine request carries `expected_parent` (the tip hash the decision was made on) and
+`expected_parent_height`. A node with core4 compare-and-mine builds only on exactly that block, checked under its
+production lock and held to commit; otherwise it answers 409 `CONFLICT` (stale tip) and nothing is built. The
+heartbeat re-reads and decides again on the next poll. **Only that stale-tip 409 is exempt** from the failure count;
+any other 409 (for example `PRODUCER_NOT_AUTHORIZED`) is a failed mine (15 s retry, counts toward unhealthy).
+
+**Legacy audit (detection only).** A node without compare-and-mine ignores the two fields. After every 201 the
+heartbeat logs (with a running `count`):
+- `unexpected_height` when the returned height is not tip + 1 (the node was not on the decided tip). This needs no
+  read.
+- `parent_unverified` when the returned block, matched by **both** its height and the returned hash, is not in a
+  bounded read of the newest blocks (a reorg replaced it, no hash came back, or the read failed).
+- `parent_mismatch` when it is there and its parent is not the decided tip.
+
+None of these stops the block, which is already made. Where the parent must be bound, run nodes with compare-and-mine.
+
+**Roster source (follow-up).** The roster is a static, sorted env value today, which is right while the producer set
+is the genesis three. Once a producer-set change is scheduled, the heartbeat should read the roster from the node's
+producer set at tip + 1 (sorted by producer_id), not from env, so it can never disagree with consensus turn order.
+
+**Self-streak identity.** The guard walks back from the exact tip hash the decision used, by parent hash, never by
+height alone. Identity comes from `GET /chain/producers?limit=N`, a fixed-size entry per block (height, hash, parent,
+producer key) whatever the block's size. On a node without that route it falls back to `GET /chain/header/{h}`
+(1 MiB cap) and checks the header's declared hash. Results:
+- `clear`: a block is confirmed to be another producer's (an unsigned, all-zero key counts as another producer).
+- `streak`: all N blocks are confirmed to be this host's.
+- **unknown**: missing, over the cap, a different hash, or a malformed key. Unknown is held like a streak (logged
+  `streak_unknown`), so an unconfirmed identity never lets a host extend its own run.
+
+**Fallback overlap (by design).** Ranks set when each producer becomes *eligible*; they do not stop an eligible
+producer. Once rank 2 opens (interval + 2 x step after the tip), the owner and both fallbacks are all eligible. If a
+block from one of them has not reached another by then (delayed gossip), both build a child of the same parent. Fork
+choice keeps one (taller wins; on a tie each node keeps the first it saw) and the other is dropped. Compare-and-mine
+does not prevent this, because both parents are real tips. It only stops a host building on a tip it did not check.
+A test in `heartbeat.test.cjs` pins this behaviour.
+
+Rotation runtime: 5 s poll, 15 s retry after a failed mine. The health file is refreshed on every successful tip read
+until 3 mines in a row have failed (for example a detached hardware key). It is then not refreshed until a mine
+succeeds. The last refresh stays valid for 3 x interval + 10 s (241 s at 77 s). After that, Docker reports unhealthy
+once 3 consecutive 30 s probes fail, so roughly 4-6 minutes after the third failure. A successful mine within that
+window clears it without Docker ever reporting unhealthy.
 
 Compose: profiles `block-heartbeat-ws` and `block-heartbeat-mango` (run on their own hosts).
 **N5's `COLLECTOR_MINE` (and `WEATHER_COLLECTOR_MINE` / `WEATHER_COLLECTOR_MULTI_MINE`) must be

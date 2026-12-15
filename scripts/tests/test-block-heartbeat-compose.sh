@@ -105,10 +105,13 @@ assert.equal(ws.environment.WRFCOIN_MINER_ADDRESS, '0x39ee2e595a55c71256282fe5c4
 assert.equal(mango.environment.BLOCK_HEARTBEAT_SELF, 'mango-mini');
 assert.equal(mango.environment.WRFCOIN_MINER_ADDRESS, '0xc536d2026661522cb8631b3c723d4af43784a990');
 for (const svc of [ws, mango]) {
-    assert.equal(svc.environment.BLOCK_HEARTBEAT_ROTATION, 'n5-node-a,producer-standby,mango-mini');
+    assert.equal(svc.environment.BLOCK_HEARTBEAT_ROTATION, 'mango-mini,n5-node-a,producer-standby');
     assert.equal(svc.environment.BLOCK_HEARTBEAT_FALLBACK_STEP_SECONDS, '60');
+    assert.equal(svc.environment.BLOCK_HEARTBEAT_MAX_SELF_STREAK, '1');
     assert.deepEqual(svc.tmpfs, ['/tmp:noexec,nosuid,size=1m']);
     assert.equal(svc.read_only, true);
 }
 console.log('Compose: five render controls + tmpfs shape passed');
 JS
+# The heartbeat's own unit tests (turn rule, fallback ranks, payout pinning, self-streak guard, health).
+node --test "$repo/testnet/services/block-heartbeat/heartbeat.test.cjs"
