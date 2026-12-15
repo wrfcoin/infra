@@ -303,6 +303,12 @@ services:
       creation time) and /api/capabilities (static feature inventory, no
       env values, hosts or tokens). Exact paths; /api/builds, /api/build/x
       and non-GET methods stay 404. Counted in the public-read limiter.
+      Public supply reads for listing sites (backend public-supply-routes.ts):
+      GET /api/public/supply/total and GET /api/public/supply/circulating
+      return bare JSON numbers in whole WRF computed from chain state
+      (/transactions/stake/metrics, never the backend DB). Exact anchored regex
+      behind PUBLIC_READONLY_API=on, GET only, no query string, counted in the
+      public-read limiter; backend answers 404 until PUBLIC_SUPPLY_READ_ENABLED=true.
     auth: wallet JWT; onboarding limiter 30/min/IP; public-read limiter
       30/min/IP
     # mobile#44 (owner ruling 2026-09-26, "mobile option C"): the FULL /api for
