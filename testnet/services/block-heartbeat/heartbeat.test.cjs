@@ -894,3 +894,25 @@ test('readIdentity reads the node peer_count', async () => {
     await serveJson({ '/network/info': { chain_id: '888', network_id: 'testnet', chain_height: 5, peer_count: -1 } },
         async (s) => assert.equal((await readIdentity(s)).peers, null));
 });
+
+test('peer guard: a peer lost DURING the streak/producer read still holds (peer count re-read right before the mine)', async () => {
+    const logs = []; let mined = 0; let loops = 0; let peersNow = 1;
+    const t0 = 1_000_000;
+    const settings = config(rot('producer-standby', { BLOCK_HEARTBEAT_MIN_PEERS: '1', BLOCK_HEARTBEAT_PEER_SETTLE_SECONDS: '0',
+        BLOCK_HEARTBEAT_MAX_SELF_STREAK: '1' }));
+    const other = PINNED_PUBKEYS['n5-node-a'];
+    await runRotation(settings, {
+        identity: async () => ({ ...(await okIdentity(settings)()), peers: peersNow }),
+        wallNow: () => t0 + loops * 5000,
+        read: async () => ({ tip: 59506, tipMs: t0 - 211_000, hash: 'a'.repeat(64) }),
+        // the producer read takes a while; the node's last peer drops while it runs
+        streakReads: { entries: async () => { peersNow = 0;
+            return [{ height: 59506, hash: 'a'.repeat(64), prev: 'b'.repeat(64), producer: other }]; },
+        header: async () => null },
+        mine: async () => { mined++; return { status: 201, height: 59507 }; },
+        summaries: async () => null, touch: () => {}, record: (r) => logs.push(r),
+        sleep: async () => { loops++; peersNow = 1; }, stopped: () => loops >= 1,
+    });
+    assert.equal(mined, 0);
+    assert.deepEqual(logs, [{ status: 'isolated' }]);
+});

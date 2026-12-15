@@ -169,6 +169,8 @@ function peerHold(guard, { peers, lowAtMs, nowMs, tipMs, intervalMs }) {
     return null;
 }
 
+const peersOf = (info) => (info && Number.isSafeInteger(info.peers) && info.peers >= 0 ? info.peers : null);
+
 // Response caps. The tip read is a bounded summary (no transactions), so a large tip block can never make
 // every producer discard it; the header read (producer key) is only made when the self-streak guard needs it.
 const TIP_CAP = 65536;
@@ -432,10 +434,10 @@ async function runRotation(settings, dependencies = {}) {
         let state = null;
         try { state = await read(); } catch { state = null; }
         // Peer guard on: read the node's peer count on every poll, so a dip between this host's turns is seen.
-        let polled;
+        let polled = null;
         if (guard) {
             try { polled = await identify(); } catch { polled = null; }
-            const peers = polled && Number.isSafeInteger(polled.peers) ? polled.peers : null;
+            const peers = peersOf(polled);
             if (peers === null || peers < guard.minPeers) lowPeersAtMs = wall();
         }
         if (state && state.empty) {
@@ -468,22 +470,20 @@ async function runRotation(settings, dependencies = {}) {
                     lastStreak = status;
                 } else if (verdict.action === 'mine') {
                     lastStreak = null;
-                    const now = wall();
-                    const hold = peerHold(guard, { peers: polled && Number.isSafeInteger(polled.peers) ? polled.peers : null,
-                        lowAtMs: lowPeersAtMs, nowMs: now, tipMs: state.tipMs, intervalMs: settings.intervalMs });
-                    if (hold) {
-                        // Not a failure: health stays fresh; logged once per change.
-                        if (lastPeerHold !== hold) record({ status: hold });
-                        lastPeerHold = hold;
+                    // Peer guard, early (cheap) check on this poll's read. Not a failure: health stays fresh; logged once.
+                    const early = peerHold(guard, { peers: peersOf(polled), lowAtMs: lowPeersAtMs, nowMs: wall(),
+                        tipMs: state.tipMs, intervalMs: settings.intervalMs });
+                    if (early) {
+                        if (lastPeerHold !== early) record({ status: early });
+                        lastPeerHold = early;
                         if (stopped()) break;
                         await sleep(pause);
                         continue;
                     }
-                    lastPeerHold = null;
-                    let info = polled;
-                    if (info === undefined) {
-                        try { info = await identify(); } catch { info = null; }
-                    }
+                    // Identity (and, with the guard on, the peer count) is read fresh right before the mine request,
+                    // after every other read: a peer lost during the streak/producer reads must still hold.
+                    let info = null;
+                    try { info = await identify(); } catch { info = null; }
                     let problem = identityProblem(settings.identity, info, state.tip);
                     if (problem && problem.proceed) {
                         if (lastIdentity !== 'unreadable_proceed') record({ status: problem.status });
@@ -502,6 +502,20 @@ async function runRotation(settings, dependencies = {}) {
                         continue;
                     }
                     if (lastIdentity !== 'unreadable_proceed') lastIdentity = null;
+                    if (guard) {
+                        const peers = peersOf(info);
+                        if (peers === null || peers < guard.minPeers) lowPeersAtMs = wall();
+                        const late = peerHold(guard, { peers, lowAtMs: lowPeersAtMs, nowMs: wall(),
+                            tipMs: state.tipMs, intervalMs: settings.intervalMs });
+                        if (late) {
+                            if (lastPeerHold !== late) record({ status: late });
+                            lastPeerHold = late;
+                            if (stopped()) break;
+                            await sleep(pause);
+                            continue;
+                        }
+                    }
+                    lastPeerHold = null;
                     let result;
                     try { result = await request({ hash: state.hash, height: state.tip }); } catch { result = { status: 'network_error' }; }
                     record({ status: result.status,
