@@ -1854,6 +1854,7 @@ test('mainnet requires block-one + PKCS#11 HSM config, forwards PIN env safely, 
     [{ STATION_REGISTRAR_HSM_KEY_LABEL: '' }, /STATION_REGISTRAR_HSM_KEY_LABEL/],
     [{ STATION_REGISTRAR_HSM_PIN_ENV: 'STATION_REGISTRAR_NODE_TOKEN' }, /STATION_REGISTRAR_HSM_PIN_ENV/],
     [{ STATION_REGISTRAR_HSM_PIN_ENV: 'bad-name' }, /STATION_REGISTRAR_HSM_PIN_ENV/],
+    [{ STATION_REGISTRAR_WEB_ENABLED: 'true' }, /STATION_REGISTRAR_WEB_ENABLED/],
   ]) {
     const bad = setup({ ...MAINNET_HSM_ENV, ...override });
     assert.equal(bad.service.configured(), false);
@@ -1876,6 +1877,22 @@ test('mainnet requires block-one + PKCS#11 HSM config, forwards PIN env safely, 
   });
   assert.notEqual(proc.status, 0);
   assert.match(proc.stderr, /STATION_REGISTRAR_MAINNET_BLOCK_ONE/);
+
+  // Real process startup check: spawning server.js on mainnet 111 with WEB_ENABLED=true exits non-zero.
+  const webProc = spawnSync(process.execPath, [path.join(__dirname, 'server.js')], {
+    encoding: 'utf8',
+    timeout: 5000,
+    env: {
+      PATH: process.env.PATH,
+      HOME: process.env.HOME,
+      ...MAINNET_HSM_ENV,
+      STATION_REGISTRAR_GENESIS_HASH: 'ab'.repeat(32),
+      STATION_REGISTRAR_WEB_ENABLED: 'true',
+      STATION_REGISTRAR_ENABLED: 'false',
+    },
+  });
+  assert.notEqual(webProc.status, 0);
+  assert.match(webProc.stderr, /STATION_REGISTRAR_WEB_ENABLED/);
 
   // 2. Testnet stays unchanged: validateStartupConfig passes without block-one/HSM, CLI omits them and uses --key-file.
   const t = setup();
