@@ -109,6 +109,32 @@ run env DNS_CANARY_RUN_TIMEOUT=1
 grep -q 'DNS_NOT_CHECKED h2 (run timeout)' <<<"$OUT" && [ "$(metric wrfcoin_dns_canary_run_complete)" = 0 ] \
   && ok run_timeout_bounds_and_reports || bad run_timeout_bounds_and_reports "$OUT"
 
+# Two prior failures on a mixed network. Switch to internal-only, then
+# expire the budget after the next probe, leaving the last container unchecked.
+oracle=wrfcoin-testnet-oracle-reference
+printf '%s\n' "$oracle fail int-a,bridge" "later fail" > "$W/world"
+run env DNS_CANARY_STATE_DIR="$W/state3"
+run env DNS_CANARY_STATE_DIR="$W/state3"
+grep -Fxq "$oracle 2" "$W/state3/consecutive" || bad missing_oracle_failure_setup "$OUT"
+printf '%s\n' "$oracle fail int-a" "tick ok" "later fail" > "$W/world"
+: > "$W/execs"
+# Advance the clock only when fake Docker records a probe.
+cat > "$W/bin/date" <<EOF
+#!/usr/bin/env bash
+if [ -s "$W/execs" ]; then echo 101; else echo 100; fi
+EOF
+chmod +x "$W/bin/date"
+run env DNS_CANARY_STATE_DIR="$W/state3" DNS_CANARY_RUN_TIMEOUT=1
+prom="$W/tf/wrfcoin_dns_canary.prom"
+grep -qx 'DNS_NOT_CHECKED later (run timeout)' <<<"$OUT" \
+  && [ "$(metric wrfcoin_dns_canary_run_complete)" = 0 ] \
+  && grep -Fxq "wrfcoin_dns_canary_not_applicable{container=\"$oracle\"} 1" "$prom" \
+  && ! grep -Fq "wrfcoin_dns_canary_consecutive_failures{container=\"$oracle\"" "$prom" \
+  && ! grep -q "^$oracle " "$W/state3/consecutive" \
+  && grep -Fxq 'wrfcoin_dns_canary_consecutive_failures{container="later",needs_outside="false"} 2' "$prom" \
+  && grep -qx 'later 2' "$W/state3/consecutive" \
+  && ok incomplete_run_preserves_only_unchecked_failures || bad incomplete_run_preserves_only_unchecked_failures "$OUT $(cat "$W/state3/consecutive")"
+
 DNS_CANARY_NAME='bad name;x' bash "$SCRIPT" >/dev/null 2>&1; rc=$?
 [ $rc = 2 ] && ok rejects_unsafe_name || bad rejects_unsafe_name "rc=$rc"
 bash "$SCRIPT" --textfile "$W/does-not-exist" >/dev/null 2>&1; rc=$?

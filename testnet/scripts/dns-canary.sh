@@ -110,7 +110,13 @@ while IFS= read -r c; do
   [ -n "$c" ] || continue
   if [ -n "$SKIP" ] && [[ "$c" =~ $SKIP ]]; then continue; fi
   if [ $(( $(date +%s) - start )) -ge "$RUN_TMO" ]; then complete=0; echo "DNS_NOT_CHECKED $c (run timeout)"; continue; fi
-  if internal_only "$c"; then echo "DNS_NOT_APPLICABLE $c (internal networks only)"; NA[$c]=1; continue; fi
+  if internal_only "$c"; then
+    echo "DNS_NOT_APPLICABLE $c (internal networks only)"
+    NA[$c]=1
+    # A later timeout must not restore failures from a previous network.
+    unset 'PREV[$c]'
+    continue
+  fi
   probe "$c"; rc=$?
   case $rc in
     0) echo "DNS_OK $c"; OK[$c]=1; CONSEC[$c]=0 ;;
