@@ -4,6 +4,10 @@
 # backend migration 0051_weather_daily_release_cursor, and WRFCOIN_WEATHER_DAILY_RELEASE_WRITER=onchain
 # on wrfcoin-backend so only one writer to weather_temperature_daily_release is enabled.
 services:
+  # Including this overlay hands writes to the worker. Recreate the API before starting it.
+  wrfcoin-backend:
+    environment:
+      WRFCOIN_WEATHER_DAILY_RELEASE_WRITER: "onchain"
   db-migrate:
     environment:
       WRFCOIN_EXPECTED_DB_MIGRATION: "0051_weather_daily_release_cursor"

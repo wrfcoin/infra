@@ -3,6 +3,8 @@ import json
 from pathlib import Path
 import subprocess
 
+import yaml
+
 ROOT = Path(__file__).parents[2]
 
 
@@ -73,9 +75,11 @@ def test_daily_release_worker_is_opt_in_and_isolated():
     assert migration_env["WRFCOIN_EXPECTED_DB_MIGRATION"] == "0051_weather_daily_release_cursor"
     assert not service.get("ports")
     assert service["read_only"] is True
-    # Base backend service exposes optional single-writer selector (empty by default).
+    # The overlay must override a legacy selector on the HTTP service too.
     backend_env = services["wrfcoin-backend"]["environment"]
-    assert "WRFCOIN_WEATHER_DAILY_RELEASE_WRITER" in backend_env
+    if isinstance(backend_env, list):
+        backend_env = dict(item.split("=", 1) for item in backend_env)
+    assert backend_env["WRFCOIN_WEATHER_DAILY_RELEASE_WRITER"] == "onchain"
 
     # Default compose without the overlay/profile must not define or start the worker.
     default_render = subprocess.run([
@@ -84,3 +88,21 @@ def test_daily_release_worker_is_opt_in_and_isolated():
         "config", "--no-interpolate", "--format", "json",
     ], capture_output=True, text=True, check=True)
     assert "weather-daily-release" not in json.loads(default_render.stdout)["services"]
+
+
+def test_backend_writer_fallback_reaches_prometheus():
+    root = ROOT / "testnet"
+    tail = yaml.safe_load((root / "promtail-config.yaml").read_text())
+    docker = next(job for job in tail["scrape_configs"] if job["job_name"] == "docker")
+    match = next(stage["match"] for stage in docker["pipeline_stages"]
+                 if "temperature-history" in stage.get("match", {}).get("selector", ""))
+    assert '{compose_service="wrfcoin-backend"}' in match["selector"]
+    assert 'falling back to read-only (onchain) on the HTTP route' in match["selector"]
+    metric = match["stages"][0]["metrics"]["weather_writer_fallback_total"]
+    assert metric["prefix"] == "wrfcoin_"
+    assert metric["config"] == {"match_all": True, "action": "inc"}
+    assert metric["max_idle_duration"] == "5m"
+    prom = yaml.safe_load((root / "prometheus.testnet.yml").read_text())
+    job = next(j for j in prom["scrape_configs"] if j["job_name"] == "promtail")
+    port = tail["server"]["http_listen_port"]
+    assert job["static_configs"][0]["targets"] == [f"promtail:{port}"]
