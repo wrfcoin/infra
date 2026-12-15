@@ -1652,3 +1652,121 @@ test('website release eligibility is read from the tick\'s own fresh head, not a
   // One head read in the tick: eligibility did not read the head again.
   assert.equal(pendingReads - before, 1);
 });
+
+async function getHealth(base) {
+  const res = await fetch(`${base}/health`);
+  return { status: res.status, body: await res.json() };
+}
+
+test('GET /health tracks last release tick and answers 503 when ticks go stale', async () => {
+  const s = setup({ STATION_REGISTRAR_TICK_SECONDS: '30' });
+  await withServer(s.service, async (base) => {
+    // Within startup grace (default maxTickAgeSeconds = max(30 * 3, 90) = 90): 200.
+    let h = await getHealth(base);
+    assert.equal(h.status, 200);
+    assert.equal(h.body.ok, true);
+    assert.equal(h.body.stale, false);
+    assert.equal(h.body.maxTickAgeSeconds, 90);
+    assert.equal(h.body.lastTickAt, null);
+    assert.equal(h.body.lastOkTickAt, null);
+
+    // After a healthy tick: 200 with fresh timestamps and action.
+    s.clock.now = (T0 + 30) * 1000;
+    await s.service.tick();
+    h = await getHealth(base);
+    assert.equal(h.status, 200);
+    assert.equal(h.body.ok, true);
+    assert.equal(h.body.stale, false);
+    assert.equal(h.body.lastTickOk, true);
+    assert.equal(h.body.lastTickAction, 'idle');
+    assert.equal(h.body.lastTickAgeSeconds, 0);
+    assert.equal(h.body.lastTickAt, new Date((T0 + 30) * 1000).toISOString());
+    assert.equal(h.body.lastOkTickAt, h.body.lastTickAt);
+
+    // At the boundary (90 s since last healthy tick): still 200.
+    s.clock.now = (T0 + 120) * 1000;
+    h = await getHealth(base);
+    assert.equal(h.status, 200);
+    assert.equal(h.body.stale, false);
+    assert.equal(h.body.lastTickAgeSeconds, 90);
+
+    // Past 90 s with no tick: 503 so blackbox http_2xx probe alerts.
+    s.clock.now = (T0 + 121) * 1000;
+    h = await getHealth(base);
+    assert.equal(h.status, 503);
+    assert.equal(h.body.ok, false);
+    assert.equal(h.body.stale, true);
+    assert.equal(h.body.lastTickAgeSeconds, 91);
+
+    // Next healthy tick brings /health back to 200.
+    await s.service.tick();
+    h = await getHealth(base);
+    assert.equal(h.status, 200);
+    assert.equal(h.body.ok, true);
+    assert.equal(h.body.stale, false);
+    assert.equal(h.body.lastTickAgeSeconds, 0);
+  });
+});
+
+test('GET /health answers 503 when the node is unreachable past the staleness window', async () => {
+  const s = setup({ STATION_REGISTRAR_TICK_SECONDS: '30' });
+  await s.service.tick();
+  await withServer(s.service, async (base) => {
+    s.chain.down = true;
+    // Failing ticks record lastTickOk: false without advancing lastOkTickAt.
+    s.clock.now = (T0 + 60) * 1000;
+    assert.deepEqual(await s.service.tick(), { action: 'wait', reason: 'chain' });
+    let h = await getHealth(base);
+    assert.equal(h.status, 200);
+    assert.equal(h.body.lastTickOk, false);
+    assert.equal(h.body.lastTickReason, 'chain');
+
+    s.clock.now = (T0 + 91) * 1000;
+    assert.deepEqual(await s.service.tick(), { action: 'wait', reason: 'chain' });
+    h = await getHealth(base);
+    assert.equal(h.status, 503);
+    assert.equal(h.body.ok, false);
+    assert.equal(h.body.stale, true);
+    assert.equal(h.body.lastTickOk, false);
+    assert.equal(h.body.lastTickReason, 'chain');
+
+    // Chain recovers -> next tick succeeds -> 200.
+    s.chain.down = false;
+    await s.service.tick();
+    h = await getHealth(base);
+    assert.equal(h.status, 200);
+    assert.equal(h.body.ok, true);
+    assert.equal(h.body.stale, false);
+    assert.equal(h.body.lastTickOk, true);
+  });
+});
+
+test('GET /health still answers 200 when paused by stop file or disabled, and honors custom max tick age', async () => {
+  const s = setup({ STATION_REGISTRAR_HEALTH_MAX_TICK_AGE_SECONDS: '45' });
+  await withServer(s.service, async (base) => {
+    // Past custom 45 s grace without a tick -> 503.
+    s.clock.now = (T0 + 46) * 1000;
+    let h = await getHealth(base);
+    assert.equal(h.status, 503);
+    assert.equal(h.body.maxTickAgeSeconds, 45);
+    assert.equal(h.body.stale, true);
+
+    // Stop file is a chosen pause, not an outage -> 200.
+    fs.writeFileSync(s.config.stopFile, '');
+    h = await getHealth(base);
+    assert.equal(h.status, 200);
+    assert.equal(h.body.ok, true);
+    assert.equal(h.body.stopped, true);
+    assert.equal(h.body.stale, false);
+  });
+
+  const disabled = setup({ STATION_REGISTRAR_ENABLED: 'false' });
+  await withServer(disabled.service, async (base) => {
+    disabled.clock.now = (T0 + 3600) * 1000;
+    const h = await getHealth(base);
+    assert.equal(h.status, 200);
+    assert.equal(h.body.ok, true);
+    assert.equal(h.body.enabled, false);
+    assert.equal(h.body.stale, false);
+  });
+});

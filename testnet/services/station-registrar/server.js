@@ -86,6 +86,9 @@ function loadConfig(env = process.env) {
     alertmanagerUrl: (env.STATION_REGISTRAR_ALERTMANAGER_URL || '').replace(/\/+$/, ''),
     softCeiling: int(env.STATION_REGISTRAR_SOFT_CEILING, policy.CHAIN_PHONE_CEILING, 1, policy.CHAIN_PHONE_CEILING),
     tickSeconds: int(env.STATION_REGISTRAR_TICK_SECONDS, 30, 5, 3600),
+    // Maximum seconds since the last healthy release tick before GET /health
+    // answers 503. 0 derives max(tickSeconds * 3, 90).
+    healthMaxTickAgeSeconds: int(env.STATION_REGISTRAR_HEALTH_MAX_TICK_AGE_SECONDS, 0, 0, 86400),
     confirmBlocks: int(env.STATION_REGISTRAR_CONFIRM_BLOCKS, 6, 1, 1000),
     retentionSeconds: int(env.STATION_REGISTRAR_RETENTION_SECONDS, 30 * policy.DAY_SECONDS, policy.DAY_SECONDS, 365 * policy.DAY_SECONDS),
     limits: {
@@ -259,6 +262,12 @@ function createService({
   config, store, runCli, node, now = () => Date.now(), alert = async () => {}, alertDeadlineMs = 2 * ALERT_DEADLINE_MS,
 }) {
   const seconds = () => Math.floor(now() / 1000);
+  const startedAt = seconds();
+  const maxTickAgeSeconds = config.healthMaxTickAgeSeconds > 0
+    ? config.healthMaxTickAgeSeconds
+    : Math.max(config.tickSeconds * 3, 90);
+  let lastTick = null;
+  let lastOkTickAt = null;
   let ticking = false;
   // Per kind: where the last full scan of blocked records stopped, so the next
   // tick looks at the records behind them (see tick()).
@@ -716,22 +725,42 @@ function createService({
     }
   }
 
+  function recordTick(at, result) {
+    const action = result && typeof result.action === 'string' ? result.action : 'unknown';
+    const reason = result && typeof result.reason === 'string' ? result.reason : null;
+    const ok = action !== 'error' && !(action === 'wait' && reason === 'chain');
+    lastTick = { at, ok, action, reason };
+    if (ok) lastOkTickAt = at;
+  }
+
   // One step of the release loop. At most one registration is in flight: the
   // next is signed only when the previous one is in the registry, or it is
   // marked for review, and the chain has moved past the block it went into.
   async function tick() {
     if (ticking || stopped() || !configured()) return { action: 'idle' };
     ticking = true;
+    const at = seconds();
     try {
-      const at = seconds();
-      await alertDailyTotal(at);
-      let head;
-      try {
-        // The release loop never works from a cached head.
-        head = await chainHead({ fresh: true });
-      } catch (_error) {
-        return { action: 'wait', reason: 'chain' };
-      }
+      const result = await runTick(at);
+      recordTick(at, result);
+      return result;
+    } catch (error) {
+      recordTick(at, { action: 'error', reason: (error && error.name) || 'Error' });
+      throw error;
+    } finally {
+      ticking = false;
+    }
+  }
+
+  async function runTick(at) {
+    await alertDailyTotal(at);
+    let head;
+    try {
+      // The release loop never works from a cached head.
+      head = await chainHead({ fresh: true });
+    } catch (_error) {
+      return { action: 'wait', reason: 'chain' };
+    }
       const records = store.snapshot();
       const inFlight = records.find((r) => r.status === 'submitted');
       if (inFlight) {
@@ -861,9 +890,34 @@ function createService({
         status: 'needs_review', code: 'SUBMIT_UNKNOWN', submittedHeight: head.height, row: undefined,
       });
       return { action: 'review', stationId: next.stationId };
-    } finally {
-      ticking = false;
-    }
+  }
+
+  function healthStatus() {
+    const at = seconds();
+    const isStopped = stopped();
+    const isConfigured = configured();
+    const active = config.enabled && isConfigured && !isStopped;
+    const referenceAt = lastOkTickAt !== null ? lastOkTickAt : startedAt;
+    const okAgeSeconds = Math.max(0, at - referenceAt);
+    const stale = active && okAgeSeconds > maxTickAgeSeconds;
+    return {
+      status: stale ? 503 : 200,
+      body: {
+        ok: !stale,
+        enabled: config.enabled,
+        stopped: isStopped,
+        configured: isConfigured,
+        webEnabled: config.webEnabled,
+        stale,
+        maxTickAgeSeconds,
+        lastTickAt: lastTick ? new Date(lastTick.at * 1000).toISOString() : null,
+        lastOkTickAt: lastOkTickAt !== null ? new Date(lastOkTickAt * 1000).toISOString() : null,
+        lastTickAgeSeconds: lastTick ? Math.max(0, at - lastTick.at) : null,
+        lastTickOk: lastTick ? lastTick.ok : null,
+        lastTickAction: lastTick ? lastTick.action : null,
+        lastTickReason: lastTick ? lastTick.reason : null,
+      },
+    };
   }
 
   function send(res, status, body, headers = {}) {
@@ -883,9 +937,8 @@ function createService({
   async function handle(req, res) {
     const url = new URL(req.url, 'http://local');
     if (req.method === 'GET' && url.pathname === '/health') {
-      return send(res, 200, {
-        ok: true, enabled: config.enabled, stopped: stopped(), configured: configured(), webEnabled: config.webEnabled,
-      });
+      const h = healthStatus();
+      return send(res, h.status, h.body);
     }
     if (req.method === 'GET' && url.pathname.startsWith('/station-registrar/requests/')) {
       const stationId = url.pathname.slice('/station-registrar/requests/'.length);
@@ -1003,6 +1056,7 @@ async function main() {
   http.createServer((req, res) => { service.handle(req, res); }).listen(config.port, () => {
     console.log(`[station-registrar] listening on ${config.port}; enabled=${config.enabled}`);
   });
+  service.tick().catch((error) => console.error('[station-registrar] initial release step failed:', error && error.name));
   setInterval(() => {
     service.tick().catch((error) => console.error('[station-registrar] release step failed:', error && error.name));
   }, config.tickSeconds * 1000).unref();
