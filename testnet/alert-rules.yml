@@ -8,7 +8,7 @@ groups:
     rules:
       - alert: ServiceDown
         expr: |
-          up{job=~"wrfcoin-node|wrfcoin-backend|wrfcoin-weather-earnings|loki|node-exporter|cadvisor|postgres-exporter|wrfcoin-backend-health|wrfcoin-service-health|chain-ops-exporter|alertmanager"} == 0
+          up{job=~"wrfcoin-node|wrfcoin-backend|wrfcoin-weather-earnings|loki|promtail|node-exporter|cadvisor|postgres-exporter|wrfcoin-backend-health|wrfcoin-service-health|chain-ops-exporter|alertmanager"} == 0
         for: 2m
         labels:
           severity: critical
@@ -782,6 +782,19 @@ groups:
         annotations:
           summary: "The container DNS canary keeps running out of time"
           description: "Some containers were not checked in its last runs (DNS_CANARY_RUN_TIMEOUT). Hung lookups are counted as failures; check the canary log."
+
+  # The backend can report this even when the optional archive is off.
+  - name: weather_release_writer
+    rules:
+      - alert: WeatherDailyReleaseWriterInvalid
+        # A single warning creates a counter at 1. Promtail expires it after five idle minutes.
+        expr: max by (job, instance) (wrfcoin_weather_writer_fallback_total{job="promtail",compose_service="wrfcoin-backend"}) > 0
+        labels:
+          severity: warning
+          service: wrfcoin-backend
+        annotations:
+          summary: "Daily temperature writer configuration rejected"
+          description: "The HTTP route fell back to read-only. Check the writer selector and enable flag, then verify that exactly one daily release writer is active."
 
   # Optional weather-ipfs-archive freshness and sweep health (warning only;
   # archive never affects consensus or rewards). Scraped only when a host opts

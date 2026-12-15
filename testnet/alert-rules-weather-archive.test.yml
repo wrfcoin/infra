@@ -207,3 +207,29 @@ tests:
             exp_annotations:
               summary: "weather-ipfs-archive metrics scrape is failing"
               description: "Prometheus cannot scrape weather-ipfs-archive:9196/metrics for 15+ minutes. Fires only where prometheus-scrape.optional/weather-archive.yml is enabled."
+
+  # One startup warning creates the series already at 1. It expires after idle time.
+  - interval: 1m
+    input_series:
+      - series: 'wrfcoin_weather_writer_fallback_total{job="promtail",instance="promtail:9080",compose_service="wrfcoin-backend",stream="stderr"}'
+        values: '_ 1 1 1 1 1 stale'
+      - series: 'wrfcoin_weather_writer_fallback_total{job="promtail",instance="promtail:9080",compose_service="other"}'
+        values: '1x7'
+    alert_rule_test:
+      - eval_time: 0m
+        alertname: WeatherDailyReleaseWriterInvalid
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: WeatherDailyReleaseWriterInvalid
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: wrfcoin-backend
+              job: promtail
+              instance: promtail:9080
+            exp_annotations:
+              summary: "Daily temperature writer configuration rejected"
+              description: "The HTTP route fell back to read-only. Check the writer selector and enable flag, then verify that exactly one daily release writer is active."
+      - eval_time: 7m
+        alertname: WeatherDailyReleaseWriterInvalid
+        exp_alerts: []

@@ -97,7 +97,12 @@ scrape_configs:
   # Prometheus self-scrape is also intentionally omitted because the web UI is
   # protected by basic auth; use /-/healthy in service healthchecks instead.
 
-  # Loki metrics (no bearer token — internal)
+  # Log service metrics (internal)
+  - job_name: promtail
+    static_configs:
+      - targets: ["promtail:9080"]
+    scrape_interval: 15s
+
   - job_name: loki
     static_configs:
       - targets: ["loki:3100"]

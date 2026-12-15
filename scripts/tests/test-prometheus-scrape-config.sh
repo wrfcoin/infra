@@ -58,6 +58,7 @@ METRICS_SOURCES = {
     "wrfcoin-backend": ("external", "backend main API (Dockerfile.backend-api, tsx) /metrics, backend#1234", None),
     "wrfcoin-weather-earnings": ("backend", None, None),
     "wrfcoin-faucet": ("infra", "testnet/services/faucet/server.js", r"app\.get\(\s*['\"]/metrics['\"]"),
+    "promtail": ("external", "grafana/promtail image, promtail-config.yaml metrics stage", None),
     "loki": ("external", "grafana/loki image", None),
     "node-exporter": ("external", "prom/node-exporter image", None),
     "cadvisor": ("external", "cadvisor image", None),

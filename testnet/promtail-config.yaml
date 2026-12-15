@@ -43,3 +43,16 @@ scrape_configs:
       - drop:
           expression: ".*(GET /health|GET /readyz|/health HTTP/1\\.[01]|/readyz HTTP/1\\.[01]|healthcheck).*"
           drop_counter_reason: healthcheck_noise
+      # Count only the route's fallback warning. Never promote log content to labels.
+      - match:
+          selector: '{compose_service="wrfcoin-backend"} |= "[temperature-history]" |= "falling back to read-only (onchain) on the HTTP route"'
+          stages:
+            - metrics:
+                weather_writer_fallback_total:
+                  type: Counter
+                  description: "Daily release writer configuration rejected by the HTTP route"
+                  prefix: wrfcoin_
+                  max_idle_duration: 5m
+                  config:
+                    match_all: true
+                    action: inc
