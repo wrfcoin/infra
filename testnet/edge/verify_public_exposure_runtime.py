@@ -60,6 +60,7 @@ DENIED_PUBLIC_READS = (
     "/api/stations/st_0123456789ab/uptime",
     "/api/public/supply/total",
     "/api/public/supply/circulating",
+    "/api/public/supply/max",
     # Internal only: these return provider keys to the collector on the compose
     # network. The public edge must never admit them, whatever the caller sends.
     "/api/weather/stations/collector-roster",
@@ -1503,21 +1504,25 @@ NETWORK_STATUS_CASES = (
 # Public supply reads for listing sites (backend#143): exact anchored regex, GET only, no query.
 _SUP_T = "/api/public/supply/total"
 _SUP_C = "/api/public/supply/circulating"
+_SUP_M = "/api/public/supply/max"
 PUBLIC_SUPPLY_CASES = (
     ("GET", _SUP_T, (), 502),
     ("GET", _SUP_C, (), 502),
+    ("GET", _SUP_M, (), 502),
     ("GET", _SUP_T + "?format=json", (), 404),
     ("GET", _SUP_C + "?x=1", (), 404),
+    ("GET", _SUP_M + "?x=1", (), 404),
     ("GET", "/api/public/supply", (), 404),
     ("GET", "/api/public/supply/", (), 404),
-    ("GET", "/api/public/supply/max", (), 404),
+    ("GET", "/api/public/supply/burned", (), 404),
     ("GET", _SUP_T + "/", (), 404),
     ("GET", _SUP_T + "x", (), 404),
     ("GET", "/api/public/supply/Total", (), 404),
     ("GET", "/api/public/supply/Circulating", (), 404),
+    ("GET", "/api/public/supply/Max", (), 404),
     ("POST", _SUP_T, (), 404),
     ("HEAD", _SUP_C, (), 404),
-    ("DELETE", _SUP_T, (), 404),
+    ("DELETE", _SUP_M, (), 404),
     ("GET", "/api/public/supply/x/../total", (), 400),
 )
 
@@ -2088,8 +2093,8 @@ def main() -> None:
         prove_parity_reads(f"{label}-network-nodes", text, port, "on", NETWORK_NODES_CASES, 12)
         prove_parity_reads(f"{label}-network-status-gate", text, port, None, NETWORK_STATUS_CASES[:1], 12)
         prove_parity_reads(f"{label}-network-status", text, port, "on", NETWORK_STATUS_CASES, 12)
-        prove_parity_reads(f"{label}-supply-gate", text, port, None, PUBLIC_SUPPLY_CASES[:2], 12)
-        prove_parity_reads(f"{label}-supply", text, port, "on", PUBLIC_SUPPLY_CASES, 16)
+        prove_parity_reads(f"{label}-supply-gate", text, port, None, PUBLIC_SUPPLY_CASES[:3], 12)
+        prove_parity_reads(f"{label}-supply", text, port, "on", PUBLIC_SUPPLY_CASES, 20)
         prove_parity_reads(f"{label}-wolfram-gate", text, port, None, WOLFRAM_READING_CHECK_CASES[:1], 6)
         prove_parity_reads(f"{label}-wolfram", text, port, "on", WOLFRAM_READING_CHECK_CASES, 6)
         prove_parity_reads(f"{label}-competitions-gate", text, port, None, COMPETITION_CASES[:5], 16)
@@ -2151,13 +2156,13 @@ def main() -> None:
             caddy_src.replace("path /api/public/network-status\n", "path /api/public/*\n"), NETWORK_STATUS_CASES,
         ),
         "public supply widened to any leaf": (
-            caddy_src.replace("^/api/public/supply/(total|circulating)$", "^/api/public/supply/[a-z]+$"),
+            caddy_src.replace("^/api/public/supply/(total|circulating|max)$", "^/api/public/supply/[a-z]+$"),
             PUBLIC_SUPPLY_CASES,
         ),
         "public supply query lock removed": (
             caddy_src.replace(
-                "path_regexp ^/api/public/supply/(total|circulating)$\n\t\tvars {env.PUBLIC_READONLY_API} on\n\t\texpression `{query} == \"\"`\n",
-                "path_regexp ^/api/public/supply/(total|circulating)$\n\t\tvars {env.PUBLIC_READONLY_API} on\n",
+                "path_regexp ^/api/public/supply/(total|circulating|max)$\n\t\tvars {env.PUBLIC_READONLY_API} on\n\t\texpression `{query} == \"\"`\n",
+                "path_regexp ^/api/public/supply/(total|circulating|max)$\n\t\tvars {env.PUBLIC_READONLY_API} on\n",
             ),
             PUBLIC_SUPPLY_CASES,
         ),
