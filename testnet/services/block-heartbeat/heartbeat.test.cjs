@@ -10,15 +10,23 @@ const { config, mine, run, runRotation, decide, readTip, readSummaries, readProd
 const fixture = { WRFCOIN_CHAIN_ID: '777', WRFCOIN_NETWORK_ID: 'testnet',
     WRFCOIN_MINER_ADDRESS: `0x${'1'.repeat(40)}`, WRFCOIN_OPERATOR_TOKEN: 'test-only' };
 
+test('chain id "1" stays refused: a guard kept unchanged from the first heartbeat (no recorded rationale; not a numeric rule)', () => {
+    assert.throws(() => config({ ...fixture, WRFCOIN_CHAIN_ID: '1' }), /invalid network/);
+    assert.ok(config({ ...fixture, WRFCOIN_CHAIN_ID: '01' })); // only the exact string "1"
+});
 test('interval validation and network refusal', () => {
     assert.equal(config(fixture).intervalMs, 77000);
     for (const interval of ['30', '600']) assert.ok(config({ ...fixture, BLOCK_HEARTBEAT_INTERVAL_SECONDS: interval }));
     for (const interval of ['', '29', '601', '77x', '77.5', '-1']) {
         assert.throws(() => config({ ...fixture, BLOCK_HEARTBEAT_INTERVAL_SECONDS: interval }));
     }
-    assert.ok(config({ ...fixture, WRFCOIN_CHAIN_ID: '888' }));
-    for (const id of ['1', '', '888x', '0', '-888']) {
-        assert.throws(() => config({ ...fixture, WRFCOIN_CHAIN_ID: id }));
+    // Chain id is an opaque string: 888 as before, mainnet "111", and a leading-zero id such as "001" is its own id
+    // (never parsed as the number 1).
+    for (const id of ['888', '111', '777', '001', '0', 'wrfcoin-main', 'a'.repeat(64)]) {
+        assert.equal(config({ ...fixture, WRFCOIN_CHAIN_ID: id }).intervalMs, 77000, id);
+    }
+    for (const id of ['', ' 888', '888 ', '8\n88', '-888', '.888', '888;rm', '88/8', 'a'.repeat(65), undefined]) {
+        assert.throws(() => config({ ...fixture, WRFCOIN_CHAIN_ID: id }), /invalid network/, JSON.stringify(id));
     }
     assert.throws(() => config({ ...fixture, WRFCOIN_NETWORK_ID: 'mainnet' }));
 });
@@ -552,4 +560,22 @@ test('the roster is the consensus order: sorted by producer_id; an unsorted rost
     }
     assert.throws(() => config(rot('n5-node-a', { BLOCK_HEARTBEAT_ROTATION: 'mango-mini,n5-node-a' })), /invalid rotation roster/);
     assert.equal(config(rot('n5-node-a')).rotation.roster.join(','), 'mango-mini,n5-node-a,producer-standby');
+});
+
+test('pinned addresses and keys are chain 888s genesis producer set (testnet/cut-pins.env), exactly', () => {
+    const pins = fs.readFileSync(path.join(__dirname, '..', '..', 'cut-pins.env'), 'utf8');
+    const line = pins.split('\n').find((l) => l.startsWith('WRFCOIN_GENESIS_PRODUCER_SET='));
+    assert.ok(line, 'cut-pins.env has WRFCOIN_GENESIS_PRODUCER_SET');
+    const value = line.slice(line.indexOf('=') + 1);
+    const set = JSON.parse(value.startsWith("'") ? value.slice(1, value.indexOf("'", 1)) : value.split(/\s+#/)[0]);
+    const members = Object.fromEntries(set.members.map((m) => [m.producer_id, m]));
+    assert.deepEqual(Object.keys(members).sort(), [...ROSTER]);
+    for (const id of ROSTER) {
+        assert.equal(PINNED_ADDRESSES[id], members[id].payout_address.toLowerCase(), `${id} payout`);
+        assert.equal(PINNED_PUBKEYS[id], members[id].public_key.toLowerCase(), `${id} key`);
+    }
+    assert.equal(PINNED_ADDRESSES['n5-node-a'], '0x19147ee4e2057669db0d9ff98559266ebbff8cf9');
+    // Rotation on N5 starts with 888's n5 address and refuses the pre-888 one.
+    assert.equal(config(rot('n5-node-a')).miner, '0x19147ee4e2057669db0d9ff98559266ebbff8cf9');
+    assert.throws(() => config({ ...rot('n5-node-a'), WRFCOIN_MINER_ADDRESS: '0x680d51f7543ca70029866956376306d47ce60ed0' }), /pinned/);
 });

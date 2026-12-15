@@ -54,7 +54,7 @@ render ws > "$scratch/ws.json"
 render mango > "$scratch/mango.json"
 COLLECTOR_CORE4_PATH=/reviewed/core4 WEATHER_COLLECTOR_MINE=false render > "$scratch/first.json"
 COLLECTOR_CORE4_PATH=/reviewed/core4 COLLECTOR_MINE=false render > "$scratch/both.json"
-node - "$scratch" <<'JS'
+node - "$scratch" "$repo" <<'JS'
 const fs = require('node:fs');
 const assert = require('node:assert/strict');
 const read = (name) => JSON.parse(fs.readFileSync(`${process.argv[2]}/${name}.json`));
@@ -94,8 +94,13 @@ const rotEnv = read('n5rot').services['block-heartbeat'].environment;
 const added = Object.keys(rotEnv).filter((k) => !(k in n5env)).sort();
 assert.deepEqual(added, ['BLOCK_HEARTBEAT_FALLBACK_STEP_SECONDS', 'BLOCK_HEARTBEAT_ROTATION', 'BLOCK_HEARTBEAT_SELF']);
 assert.equal(rotEnv.BLOCK_HEARTBEAT_SELF, 'n5-node-a');
-assert.equal(rotEnv.WRFCOIN_MINER_ADDRESS, n5env.WRFCOIN_MINER_ADDRESS);
-for (const k of Object.keys(n5env)) assert.equal(rotEnv[k], n5env[k]);
+// The documented N5 enable path (base + rotation overlay) must start: the overlay carries chain 888's n5 payout,
+// and the heartbeat's own config() (the startup check) accepts the rendered environment.
+const hb = require(`${process.argv[3]}/testnet/services/block-heartbeat/heartbeat.cjs`);
+assert.equal(rotEnv.WRFCOIN_MINER_ADDRESS, hb.PINNED_ADDRESSES['n5-node-a']);
+for (const k of Object.keys(n5env)) if (k !== 'WRFCOIN_MINER_ADDRESS') assert.equal(rotEnv[k], n5env[k]);
+assert.equal(hb.config(rotEnv).miner, hb.PINNED_ADDRESSES['n5-node-a']);
+assert.equal(hb.config(rotEnv).rotation.self, 'n5-node-a');
 const ws = read('ws').services['block-heartbeat-ws'];
 const mango = read('mango').services['block-heartbeat-mango'];
 assert.deepEqual(ws.profiles, ['block-heartbeat-ws']);
@@ -110,6 +115,7 @@ for (const svc of [ws, mango]) {
     assert.equal(svc.environment.BLOCK_HEARTBEAT_MAX_SELF_STREAK, '1');
     assert.deepEqual(svc.tmpfs, ['/tmp:noexec,nosuid,size=1m']);
     assert.equal(svc.read_only, true);
+    assert.equal(hb.config(svc.environment).miner, svc.environment.WRFCOIN_MINER_ADDRESS); // starts as rendered
 }
 console.log('Compose: five render controls + tmpfs shape passed');
 JS
