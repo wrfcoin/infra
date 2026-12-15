@@ -215,8 +215,8 @@ No Rust build was required. CI and deployment evidence are separate.
 
 ## Producer rotation mode (infra#1327, opt-in)
 
-**DEPLOYMENT HELD until after the first node-share payout; requires core4#3590 deployed first (gossip).**
-Design: `docs/plans/2026-10-18-producer-rotation-design.md`. With the rotation env unset the
+The original hold conditions are met: node-share payouts are running, and core4#3590 (submit gossip) is in every
+node build. Deployment is a separate owner-approved step (see "Staged rollout"). With the rotation env unset the
 heartbeat behaves exactly as above (N5-only, fixed 77 s grid).
 
 Env (all three seated producers run their own heartbeat against their own node):
@@ -227,7 +227,7 @@ Env (all three seated producers run their own heartbeat against their own node):
 | `BLOCK_HEARTBEAT_SELF` | This host's roster id |
 | `BLOCK_HEARTBEAT_FALLBACK_STEP_SECONDS` | Fallback step per rank, default 60 (1-600) |
 | `BLOCK_HEARTBEAT_MAX_SKEW_SECONDS` | Refuse to mine if the tip timestamp is further than this in the future of the local clock, default 5 |
-| `BLOCK_HEARTBEAT_MAX_SELF_STREAK` | 0 = off (default). N = never mine on top of N consecutive blocks this host produced itself (read from `producer_pubkey` in `GET /chain/block/{h}`). The ws and Mango profiles set 1, so a host that is cut off from the others (it sees a stale tip and would otherwise mine every fallback slot) extends its own fork by at most one block. Leave it off on N5 to keep today's "N5 alone keeps the chain going" behaviour, or set it to require two live producers |
+| `BLOCK_HEARTBEAT_MAX_SELF_STREAK` | 0 = off (default). N = never mine on top of N consecutive blocks this host produced itself. Identity is read hash-bound from the decided tip by parent hash: from `GET /chain/producers` (fixed-size entries) on nodes that have it, else from `GET /chain/header/{h}` under a 1 MiB cap. An identity that cannot be confirmed holds the guard (`streak_unknown`, no mine). **On a node without `/chain/producers`, a tip whose header is over the cap (a very large block) or unreadable holds the guard for as long as that block is the tip**: that host stops mining until another producer extends the chain. The ws and Mango profiles set 1. Leave it off on N5 to keep "N5 alone keeps the chain going", or set it to require two live producers |
 
 Rule: each tick reads `GET /chain/blocks?limit=1`, a bounded summary of the tip (height, hash, timestamp; no
 transactions), so a large tip block cannot make every producer discard it (responses over 64 KiB are dropped). The owner of `next = tip+1` is `ROSTER[next % 3]` and mines once
@@ -283,14 +283,24 @@ Compose: profiles `block-heartbeat-ws` and `block-heartbeat-mango` (run on their
 **N5's `COLLECTOR_MINE` (and `WEATHER_COLLECTOR_MINE` / `WEATHER_COLLECTOR_MULTI_MINE`) must be
 `false` before rotation is enabled on N5**, or collectors mine out of turn.
 
-### Staged rollout (each step gated; nothing before the payout)
+### Staged rollout (each step gated)
 
-| Step | When | Gate to proceed |
-|---|---|---|
-| 0. Verify | Now (read-only) | Each host's node has a producer key resolving to its pinned key (no signing); clocks within 5 s; ws/Mango producer keys are not snapshot/server keys |
-| 1. Deploy #3588 binary to all 3 nodes | After the first payout is observed | All 3 nodes same hash at the same height; a test receipt submitted on ws appears in N5's mempool |
-| 2. ws produces in **fallback only** (rank 2) | +1 day | ws produces only when N5 misses (stop N5's heartbeat for 3 blocks to force it); ws's blocks accepted by all 3 |
-| 3. Full rotation N5 + ws | +1 day | 100 consecutive blocks with no fork; payout to `0x39ee…` observed |
-| 4. Add Mango | after Mango has run 24 h at full rotation memory | Mango's blocks accepted; no OOM (node limit 8 G) |
+Prerequisites for full protection, all on main: compare-and-mine on `POST /blocks/mine` (core4#283) and the
+fixed-size producer read `GET /chain/producers` (core4#284). They reach a producer only in a node release that
+carries them. Before that release, rotation still works, but parent binding is detection only (`unexpected_height`,
+`parent_unverified` and `parent_mismatch` in the logs), and the streak guard uses the capped header fallback above.
+The deployment kit records which node build each producer runs and which protection is live.
+
+| Step | Gate to proceed |
+|---|---|
+| 0. Verify (read-only) | Each host's compose renders and its token matches its node; clocks within 2 s; no collector or synthetic collector mines on N5; each node accepts Host `wrfcoin-node` |
+| 1. One canary block from ws, then one from Mango | All three nodes accept the block, signed by that host's pinned key; N5's next block builds on it |
+| 2. ws and Mango in standby (600 s interval) | Heartbeats healthy; they mine only if the chain stalls about 10 minutes |
+| 3. N5 in rotation | N5 makes its own turns at 77 s and covers the other turns as fallback (about 137 s average); no fork |
+| 4. ws active (77 s) | ws is a **primary** for its turns (h % 3 == 2), not fallback only; about one block in three; no fork; payout to `0x39ee…` observed |
+| 5. Mango active, a day later | Mango's blocks accepted; no OOM (node limit 8 G) |
+
+Roster order is the consensus order (sorted by producer_id). Before any producer-set change, read the roster from the
+node's producer set at tip + 1 instead of from env (see "Roster source").
 
 Rollback at every step: stop the new heartbeat profile; N5's heartbeat alone keeps the chain going.
