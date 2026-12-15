@@ -56,7 +56,7 @@ tests:
           - exp_labels: {severity: critical, service: container-dns, job: node-exporter}
             exp_annotations:
               summary: "The container DNS canary has not completed a run for 51m 0s"
-              description: "Its cron entry is gone, a run is stuck holding the lock, or node-exporter cannot read the textfile. ContainerDnsBroken is blind while this fires."
+              description: "Its cron entry is gone or a run is stuck holding the lock (a missing or unreadable textfile is DnsCanaryMissing). ContainerDnsBroken is blind while this fires."
       - eval_time: 61m
         alertname: DnsCanaryIncomplete
         exp_alerts:
@@ -64,6 +64,43 @@ tests:
             exp_annotations:
               summary: "The container DNS canary keeps running out of time"
               description: "Some containers were not checked in its last runs (DNS_CANARY_RUN_TIMEOUT). Hung lookups are counted as failures; check the canary log."
+
+  # The main textfile disappears at t=20m (deleted/unreadable) while the marker stays:
+  # the series drops out after the 5m lookback (t=25m), DnsCanaryStale has nothing to
+  # compare, and DnsCanaryMissing pages after its 10m hold (t=35m),
+  # and clears when the textfile is back at t=50m.
+  - interval: 1m
+    input_series:
+      - series: 'wrfcoin_dns_canary_expected{job="node-exporter", instance="ct101:9100"}'
+        values: '1x70'
+      - series: 'wrfcoin_dns_canary_last_run_timestamp_seconds{job="node-exporter", instance="ct101:9100"}'
+        values: '0+60x19 _x30 3000+60x20'
+    alert_rule_test:
+      - {eval_time: 33m, alertname: DnsCanaryMissing, exp_alerts: []}
+      - eval_time: 36m
+        alertname: DnsCanaryMissing
+        exp_alerts:
+          - exp_labels: {severity: critical, service: container-dns, job: node-exporter, instance: "ct101:9100"}
+            exp_annotations:
+              summary: "The container DNS canary's run timestamp is missing on ct101:9100"
+              description: "The textfile wrfcoin_dns_canary.prom was deleted or cannot be read by node-exporter, so ContainerDnsBroken and DnsCanaryStale are blind. Check the textfile directory and the cron entry."
+      - {eval_time: 36m, alertname: DnsCanaryStale, exp_alerts: []}
+      - {eval_time: 52m, alertname: DnsCanaryMissing, exp_alerts: []}
+
+  # Both files vanish (marker lost too): the timestamp's 7-day history still marks the
+  # host as expected, so it pages.
+  - interval: 1m
+    input_series:
+      - series: 'wrfcoin_dns_canary_last_run_timestamp_seconds{job="node-exporter", instance="ct101:9100"}'
+        values: '0+60x19 _x40'
+    alert_rule_test:
+      - eval_time: 36m
+        alertname: DnsCanaryMissing
+        exp_alerts:
+          - exp_labels: {severity: critical, service: container-dns, job: node-exporter, instance: "ct101:9100"}
+            exp_annotations:
+              summary: "The container DNS canary's run timestamp is missing on ct101:9100"
+              description: "The textfile wrfcoin_dns_canary.prom was deleted or cannot be read by node-exporter, so ContainerDnsBroken and DnsCanaryStale are blind. Check the textfile directory and the cron entry."
 
   # A host without the canary: no series, nothing fires.
   - interval: 1m
@@ -73,3 +110,4 @@ tests:
     alert_rule_test:
       - {eval_time: 70m, alertname: DnsCanaryStale, exp_alerts: []}
       - {eval_time: 70m, alertname: ContainerDnsBroken, exp_alerts: []}
+      - {eval_time: 70m, alertname: DnsCanaryMissing, exp_alerts: []}

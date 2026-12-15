@@ -20,7 +20,8 @@
 # collector: last-run timestamp, run completeness, and per container ok/consecutive failures. The
 # Prometheus rules page on 2+ consecutive failures (ContainerDnsBroken, critical for containers in
 # DNS_CANARY_NEEDS_OUTSIDE) and on a missing run (DnsCanaryStale), so a dead cron or a stuck run is
-# seen without the Alertmanager heartbeat.
+# seen without the Alertmanager heartbeat. It also writes wrfcoin_dns_canary_expected.prom once, so a
+# deleted or unreadable main textfile pages too (DnsCanaryMissing).
 #
 # Bounded: a lock prevents overlapping runs (a second one prints DNS_CANARY SKIPPED and exits 0), each
 # lookup has DNS_CANARY_EXEC_TIMEOUT seconds, and the whole run stops starting new containers after
@@ -138,6 +139,15 @@ if [ -n "$TEXTFILE" ]; then
     for c in $(printf '%s\n' "${!UNTEST[@]}" | sort); do echo "wrfcoin_dns_canary_untestable{container=\"$c\"} 1"; done
   } > "$out"
   chmod 644 "$out" && mv "$out" "$TEXTFILE/wrfcoin_dns_canary.prom"
+  # A separate marker that this host is expected to run the canary. DnsCanaryMissing pages when the
+  # marker (or the run timestamp's recent history) is there but the run timestamp is not, e.g. the
+  # main textfile was deleted or became unreadable. Remove both files to retire the canary on purpose.
+  if [ ! -s "$TEXTFILE/wrfcoin_dns_canary_expected.prom" ]; then
+    m=$(mktemp "$TEXTFILE/.wrfcoin_dns_canary_expected.XXXXXX")
+    printf '%s\n' "# HELP wrfcoin_dns_canary_expected 1 on hosts that run the container DNS canary." \
+      "# TYPE wrfcoin_dns_canary_expected gauge" "wrfcoin_dns_canary_expected 1" > "$m"
+    chmod 644 "$m" && mv "$m" "$TEXTFILE/wrfcoin_dns_canary_expected.prom"
+  fi
 fi
 echo "DNS_CANARY $( [ $fails = 0 ] && echo PASS || echo "FAIL $fails" ) name=$NAME complete=$complete"
 [ $fails = 0 ]

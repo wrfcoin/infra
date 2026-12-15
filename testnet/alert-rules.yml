@@ -485,7 +485,27 @@ groups:
           service: container-dns
         annotations:
           summary: "The container DNS canary has not completed a run for {{ $value | humanizeDuration }}"
-          description: "Its cron entry is gone, a run is stuck holding the lock, or node-exporter cannot read the textfile. ContainerDnsBroken is blind while this fires."
+          description: "Its cron entry is gone or a run is stuck holding the lock (a missing or unreadable textfile is DnsCanaryMissing). ContainerDnsBroken is blind while this fires."
+
+      # The run timestamp itself disappeared (main textfile deleted or unreadable) on a host
+      # that is expected to run the canary: its marker is present, or the timestamp existed in
+      # the last 7 days (covers a lost marker too). Hosts that never ran it stay quiet; remove
+      # both textfiles to retire it on purpose (quiet after 7 days).
+      - alert: DnsCanaryMissing
+        expr: |
+          (
+            max by (job, instance) (wrfcoin_dns_canary_expected == 1)
+            or
+            max by (job, instance) (present_over_time(wrfcoin_dns_canary_last_run_timestamp_seconds[7d]))
+          )
+          unless on (job, instance) wrfcoin_dns_canary_last_run_timestamp_seconds
+        for: 10m
+        labels:
+          severity: critical
+          service: container-dns
+        annotations:
+          summary: "The container DNS canary's run timestamp is missing on {{ $labels.instance }}"
+          description: "The textfile wrfcoin_dns_canary.prom was deleted or cannot be read by node-exporter, so ContainerDnsBroken and DnsCanaryStale are blind. Check the textfile directory and the cron entry."
 
       - alert: DnsCanaryIncomplete
         expr: wrfcoin_dns_canary_run_complete == 0

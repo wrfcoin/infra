@@ -53,6 +53,8 @@ grep -q skipped-one <<<"$OUT" && bad skip_regex "$OUT" || ok skip_regex
   && ok first_failure_counts_one_with_needs_label || bad first_failure_counts_one_with_needs_label "$(cat "$W/tf/wrfcoin_dns_canary.prom")"
 [ "$(metric wrfcoin_dns_canary_run_complete)" = 1 ] && [ -n "$(metric wrfcoin_dns_canary_last_run_timestamp_seconds)" ] && ok freshness_metrics || bad freshness_metrics ""
 grep -q 'container="leaving"' "$W/tf/wrfcoin_dns_canary.prom" && bad gone_not_exported "" || ok gone_not_exported
+grep -qx 'wrfcoin_dns_canary_expected 1' "$W/tf/wrfcoin_dns_canary_expected.prom" 2>/dev/null \
+  && ok expected_marker_written_separately || bad expected_marker_written_separately "$(ls "$W/tf")"
 if command -v promtool >/dev/null 2>&1; then
   promtool check metrics < "$W/tf/wrfcoin_dns_canary.prom" >/dev/null 2>&1 && ok textfile_is_valid_exposition || bad textfile_is_valid_exposition "$(promtool check metrics < "$W/tf/wrfcoin_dns_canary.prom" 2>&1)"
 fi
