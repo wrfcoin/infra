@@ -240,6 +240,8 @@ EXPECTED = {
     "public_readonly_network_nodes": ("GET", "path /api/network/nodes", BACKEND),
     # Owner decision 2026-11-01: public network status (aggregate numbers only), exact path, no query.
     "public_readonly_network_status": ("GET", "path /api/public/network-status", BACKEND),
+    # Listing-site supply reads (backend#143): bare JSON numbers in whole WRF, exact anchored regex, no query.
+    "public_readonly_supply": ("GET", "path_regexp ^/api/public/supply/(total|circulating)$", BACKEND),
     # Proof card for one station reading (backend#229): commit id only, optional height hint.
     "public_readonly_proof_card": ("GET", "path_regexp ^/api/proofs/[0-9a-f]{64}$", BACKEND),
     # Station calibration certificate status (core4#388/#435): public alias only, no query; the
@@ -453,6 +455,7 @@ GATED = frozenset({
     "public_bucket_forecast",
     "public_readonly_network_nodes",
     "public_readonly_network_status",
+    "public_readonly_supply",
     "public_readonly_competitions",
     "public_notifications_config",
     "public_notifications_subscribe",
@@ -610,6 +613,7 @@ READONLY_QUERY_LOCK = {
     "public_bucket_forecast": 'expression `{query} == ""`',
     "public_readonly_network_nodes": 'expression `{query} == ""`',
     "public_readonly_network_status": 'expression `{query} == ""`',
+    "public_readonly_supply": 'expression `{query} == ""`',
     # frontend COMPETITIONS_PATH / COMPETITION_CURRENT_PATH / competitionWeekPath(): never a query.
     "public_readonly_competitions": 'expression `{query} == ""`',
     "public_notifications_config": 'expression `{query} == ""`',
@@ -904,7 +908,7 @@ def verify(root: Path = ROOT) -> None:
         ],
         "public_read": [
             "match {",
-            "path /api/faucet/bond-grants /api/blockchain/* /api/weather/coverage-zones /api/build /api/capabilities /api/stations/* /api/weather/leaderboard /api/earnings/leaderboard /api/operators/c_*/profile /api/wallet/* /api/governance/* /api/public/balance/* /api/public/station-history/* /api/forecasters /api/forecasters/c_* /api/explorer/summary /api/proofs/* /api/network/nodes /api/competitions /api/competitions/* /api/notifications/config /api/calibration-certificates/station/* /api/forecast-verification/* /api/challenges /api/challenges/* /api/duels /api/duels/* /api/forecasts/* /api/bucket-forecasts/* /api/bond-admission/recent /api/claim-mailbox/claims/* /api/public/network-status /api/station-registrar/requests/*",
+            "path /api/faucet/bond-grants /api/blockchain/* /api/weather/coverage-zones /api/build /api/capabilities /api/stations/* /api/weather/leaderboard /api/earnings/leaderboard /api/operators/c_*/profile /api/wallet/* /api/governance/* /api/public/balance/* /api/public/station-history/* /api/forecasters /api/forecasters/c_* /api/explorer/summary /api/proofs/* /api/network/nodes /api/competitions /api/competitions/* /api/notifications/config /api/calibration-certificates/station/* /api/forecast-verification/* /api/challenges /api/challenges/* /api/duels /api/duels/* /api/forecasts/* /api/bucket-forecasts/* /api/bond-admission/recent /api/claim-mailbox/claims/* /api/public/network-status /api/public/supply/total /api/public/supply/circulating /api/station-registrar/requests/*",
             "}",
             "key {client_ip}",
             "events 30",
@@ -1632,6 +1636,33 @@ def self_test() -> None:
         "network status takes a query": (
             "testnet/edge/public_onboarding.caddy",
             lambda s: s.replace("@public_readonly_network_status {\n\t\tmethod GET\n\t\tpath /api/public/network-status\n\t\tvars {env.PUBLIC_READONLY_API} on\n\t\texpression `{query} == \"\"`", "@public_readonly_network_status {\n\t\tmethod GET\n\t\tpath /api/public/network-status\n\t\tvars {env.PUBLIC_READONLY_API} on"),
+        ),
+        "public supply ungated": (
+            "testnet/edge/public_onboarding.caddy",
+            lambda s: s.replace("path_regexp ^/api/public/supply/(total|circulating)$\n\t\tvars {env.PUBLIC_READONLY_API} on\n", "path_regexp ^/api/public/supply/(total|circulating)$\n"),
+        ),
+        "public supply widened to any leaf": (
+            "testnet/edge/public_onboarding.caddy",
+            lambda s: s.replace("^/api/public/supply/(total|circulating)$", "^/api/public/supply/[a-z]+$"),
+        ),
+        "public supply regex unanchored": (
+            "testnet/edge/public_onboarding.caddy",
+            lambda s: s.replace("^/api/public/supply/(total|circulating)$\n", "^/api/public/supply/(total|circulating)\n"),
+        ),
+        "public supply takes a query": (
+            "testnet/edge/public_onboarding.caddy",
+            lambda s: s.replace(
+                "path_regexp ^/api/public/supply/(total|circulating)$\n\t\tvars {env.PUBLIC_READONLY_API} on\n\t\texpression `{query} == \"\"`\n",
+                "path_regexp ^/api/public/supply/(total|circulating)$\n\t\tvars {env.PUBLIC_READONLY_API} on\n",
+            ),
+        ),
+        "public supply widened beyond GET": (
+            "testnet/edge/public_onboarding.caddy",
+            lambda s: s.replace("@public_readonly_supply {\n\t\tmethod GET", "@public_readonly_supply {\n\t\tmethod GET POST"),
+        ),
+        "public supply dropped from public_read limiter": (
+            "testnet/edge/public_onboarding.caddy",
+            lambda s: s.replace(" /api/public/supply/total /api/public/supply/circulating", ""),
         ),
         "competitions widened to any week segment": (
             "testnet/edge/public_onboarding.caddy",
