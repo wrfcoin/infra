@@ -39,7 +39,10 @@ function config(env = process.env) {
     if (!/^\d+$/.test(value) || Number(value) < 30 || Number(value) > 600) {
         throw new Error('invalid interval');
     }
-    if ((!/^[1-9][0-9]*$/.test(env.WRFCOIN_CHAIN_ID || '') || env.WRFCOIN_CHAIN_ID === '1') || env.WRFCOIN_NETWORK_ID !== 'testnet') {
+    // Chain id is an opaque label, never parsed as a number ("001" and "1" are different chains). It must be a short,
+    // plain token; "1" stays refused as before.
+    const chain = env.WRFCOIN_CHAIN_ID || '';
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(chain) || chain === '1' || env.WRFCOIN_NETWORK_ID !== 'testnet') {
         throw new Error('invalid network');
     }
     if (!/^0x[0-9a-fA-F]{40}$/.test(env.WRFCOIN_MINER_ADDRESS || '')

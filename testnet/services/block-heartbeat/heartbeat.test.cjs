@@ -16,9 +16,12 @@ test('interval validation and network refusal', () => {
     for (const interval of ['', '29', '601', '77x', '77.5', '-1']) {
         assert.throws(() => config({ ...fixture, BLOCK_HEARTBEAT_INTERVAL_SECONDS: interval }));
     }
-    assert.ok(config({ ...fixture, WRFCOIN_CHAIN_ID: '888' }));
-    for (const id of ['1', '', '888x', '0', '-888']) {
-        assert.throws(() => config({ ...fixture, WRFCOIN_CHAIN_ID: id }));
+    // Chain id is an opaque string: 888 as before, and a leading-zero id such as "001" is its own valid id.
+    for (const id of ['888', '777', '001', '0', 'wrfcoin-main', 'a'.repeat(64)]) {
+        assert.equal(config({ ...fixture, WRFCOIN_CHAIN_ID: id }).intervalMs, 77000, id);
+    }
+    for (const id of ['1', '', ' 888', '888 ', '8\n88', '-888', '.888', '888;rm', '88/8', 'a'.repeat(65), undefined]) {
+        assert.throws(() => config({ ...fixture, WRFCOIN_CHAIN_ID: id }), /invalid network/, JSON.stringify(id));
     }
     assert.throws(() => config({ ...fixture, WRFCOIN_NETWORK_ID: 'mainnet' }));
 });
