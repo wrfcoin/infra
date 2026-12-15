@@ -33,9 +33,9 @@ const PINNED_PUBKEYS = {
 // container turns unhealthy (for example, a detached hardware key on an otherwise reachable node).
 // Mainnet (WRFCOIN_NETWORK_ID=mainnet): the roster is NOT compiled in. It is the chain's genesis producer-set file
 // (core4 WRFCOIN_GENESIS_PRODUCER_SET, version 1: producer_id / payout_address / public_key), the same bytes every
-// node of that chain reads, pinned here by sha256. The chain id is an opaque string ("001" is not 1) and never a
-// testnet or default id.
-const MAINNET_REFUSED_CHAIN_IDS = new Set(['777', '888', 'wrfcoin-main']);
+// node of that chain reads, pinned here by sha256. The chain id is the exact string "111" (core4
+// crypto::mainnet::CHAIN_ID; compared as a string, never parsed as a number).
+const MAINNET_CHAIN_ID = '111';
 function loadRosterFile(env, readFile) {
     const file = env.BLOCK_HEARTBEAT_ROSTER_FILE;
     const want = env.BLOCK_HEARTBEAT_ROSTER_SHA256 || '';
@@ -53,7 +53,8 @@ function loadRosterFile(env, readFile) {
         if (!m || typeof m.producer_id !== 'string' || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(m.producer_id)
             || typeof m.payout_address !== 'string' || !/^0x[0-9a-f]{40}$/.test(m.payout_address)
             || typeof m.public_key !== 'string' || !/^[0-9a-f]{64}$/.test(m.public_key)
-            || m.producer_id in addresses) throw new Error('invalid roster member');
+            || m.producer_id in addresses
+            || Object.values(pubkeys).includes(m.public_key)) throw new Error('invalid roster member');
         addresses[m.producer_id] = m.payout_address;
         pubkeys[m.producer_id] = m.public_key;
     }
@@ -79,8 +80,7 @@ function config(env = process.env, readFile = fs.readFileSync) {
         }
         pins = { roster: ROSTER, addresses: PINNED_ADDRESSES, pubkeys: PINNED_PUBKEYS };
     } else if (env.WRFCOIN_NETWORK_ID === 'mainnet') {
-        const id = env.WRFCOIN_CHAIN_ID || '';
-        if (!/^[0-9A-Za-z._-]{1,32}$/.test(id) || MAINNET_REFUSED_CHAIN_IDS.has(id)) throw new Error('invalid network');
+        if (env.WRFCOIN_CHAIN_ID !== MAINNET_CHAIN_ID) throw new Error('invalid network');
     } else {
         throw new Error('invalid network');
     }
@@ -89,10 +89,15 @@ function config(env = process.env, readFile = fs.readFileSync) {
     const port = Number(env.WRFCOIN_API_PORT || '8556');
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('invalid port');
     if (!pins) pins = loadRosterFile(env, readFile);
+    // The node this heartbeat mines on must report exactly this chain (checked before every mine): optional
+    // WRFCOIN_GENESIS_HASH pins its block one too; on mainnet it is required once the chain is past height 0.
+    const genesis = (env.WRFCOIN_GENESIS_HASH || '').replace(/^0x/, '');
+    if (genesis && !/^[0-9a-f]{64}$/.test(genesis)) throw new Error('invalid genesis pin');
     const settings = {
         intervalMs: Number(value) * 1000,
         host: env.WRFCOIN_API_HOST || 'wrfcoin-node', port,
         miner: env.WRFCOIN_MINER_ADDRESS, token: env.WRFCOIN_OPERATOR_TOKEN,
+        identity: { chainId: env.WRFCOIN_CHAIN_ID, networkId: env.WRFCOIN_NETWORK_ID, genesis: genesis || null },
     };
     const rotationVars = ['BLOCK_HEARTBEAT_ROTATION', 'BLOCK_HEARTBEAT_SELF',
         'BLOCK_HEARTBEAT_FALLBACK_STEP_SECONDS', 'BLOCK_HEARTBEAT_MAX_SKEW_SECONDS',
@@ -208,6 +213,9 @@ async function readSummaries(settings, limit) {
 // The tip the rotation decision is made on: height, hash (sent back as expected_parent) and timestamp.
 async function readTip(settings) {
     const summary = await readSummaries(settings, 1);
+    // Height zero: core4 answers { blocks: [], chain_height: 0, returned: 0 }. Nothing to build on yet; block one is
+    // the operator's cut, never a heartbeat's (README "Block one").
+    if (summary && summary.chainHeight === 0 && summary.blocks.length === 0) return { tip: 0, empty: true };
     const tip = summary && summary.blocks[summary.blocks.length - 1];
     if (!tip || tip.height !== summary.chainHeight) return null;
     return { tip: tip.height, tipMs: tip.tipMs, hash: tip.hash };
@@ -274,6 +282,30 @@ async function selfStreak(state, count, pubkey, reads) {
         expected = entry.prev;
     }
     return 'streak';
+}
+
+// GET /network/info (no token needed). Returns { chainId, networkId, genesis, height } or null when unreadable.
+async function readIdentity(settings) {
+    const body = await getJson(settings, '/network/info', TIP_CAP);
+    const d = body && (body.data || body);
+    if (!d || !Number.isSafeInteger(d.chain_height) || d.chain_height < 0) return null;
+    const g = typeof d.genesis_hash === 'string' ? d.genesis_hash.replace(/^0x/, '').toLowerCase() : null;
+    return { chainId: d.chain_id, networkId: d.network_id, genesis: g && /^[0-9a-f]{64}$/.test(g) ? g : null,
+        height: d.chain_height };
+}
+
+// Pure: null when the node is the configured chain, else { status, field } (field names only, never values).
+// Chain id and network id are compared as exact strings: a node answering chain_id 111 (a JSON number), "0111" or
+// the testnet's "888" is a different chain. The genesis pin, when set, must match once the node has block one.
+function identityProblem(identity, info) {
+    if (!info) return { status: 'identity_unreadable' };
+    if (typeof info.chainId !== 'string' || info.chainId !== identity.chainId) return { status: 'identity_mismatch', field: 'chain_id' };
+    if (typeof info.networkId !== 'string' || info.networkId !== identity.networkId) return { status: 'identity_mismatch', field: 'network_id' };
+    if (info.height >= 1) {
+        if (identity.genesis && info.genesis !== identity.genesis) return { status: 'identity_mismatch', field: 'genesis_hash' };
+        if (!identity.genesis && identity.networkId === 'mainnet') return { status: 'genesis_unpinned' };
+    }
+    return null;
 }
 
 // `parent` (rotation only): { hash, height } of the tip the decision was made on. A node with compare-and-mine
@@ -345,6 +377,7 @@ async function runRotation(settings, dependencies = {}) {
     };
     const summaries = dependencies.summaries || ((limit) => readSummaries(settings, limit));
     const request = dependencies.mine || ((parent) => mine(settings, parent));
+    const identify = dependencies.identity || (() => readIdentity(settings));
     const touch = dependencies.touch || (() => {
         fs.writeFileSync(HEALTH_FILE, JSON.stringify({ at: Date.now(), intervalMs: settings.intervalMs }));
     });
@@ -352,13 +385,21 @@ async function runRotation(settings, dependencies = {}) {
     const stopped = dependencies.stopped || (() => false);
     let lastSkew = false;
     let lastStreak = null;
+    let lastIdentity = null;
     let failedMines = 0;
     let auditFindings = 0;
     while (!stopped()) {
         let pause = POLL_MS;
         let state = null;
         try { state = await read(); } catch { state = null; }
-        if (state) {
+        if (state && state.empty) {
+            // Verified height zero: wait for the operator's block-one cut, stay healthy, never mine.
+            if (lastStreak !== 'awaiting_block_one') record({ status: 'awaiting_block_one' });
+            lastStreak = 'awaiting_block_one';
+            if (failedMines < MAX_FAILED_MINES_HEALTHY && typeof touch === 'function') {
+                try { touch(); } catch { /* health is best effort */ }
+            }
+        } else if (state) {
             const verdict = decide({ ...state, nowMs: wall(), intervalMs: settings.intervalMs,
                 rotation: settings.rotation });
             if (verdict.action === 'clock_skew') {
@@ -381,6 +422,21 @@ async function runRotation(settings, dependencies = {}) {
                     lastStreak = status;
                 } else if (verdict.action === 'mine') {
                     lastStreak = null;
+                    let info = null;
+                    try { info = await identify(); } catch { info = null; }
+                    const problem = identityProblem(settings.identity, info);
+                    if (problem) {
+                        // Wrong or unproven chain behind the configured address: never mine; unhealthy after 3.
+                        const key = JSON.stringify(problem);
+                        if (lastIdentity !== key) record(problem);
+                        lastIdentity = key;
+                        pause = RETRY_MS;
+                        failedMines = Math.min(failedMines + 1, MAX_FAILED_MINES_HEALTHY);
+                        if (stopped()) break;
+                        await sleep(pause);
+                        continue;
+                    }
+                    lastIdentity = null;
                     let result;
                     try { result = await request({ hash: state.hash, height: state.tip }); } catch { result = { status: 'network_error' }; }
                     record({ status: result.status,
@@ -417,6 +473,7 @@ async function run(settings, dependencies = {}) {
     const now = dependencies.now || (() => performance.now());
     const sleep = dependencies.sleep || ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     const request = dependencies.mine || (() => mine(settings));
+    const identify = dependencies.identity || (() => readIdentity(settings));
     const record = dependencies.record || ((result) => {
         console.log(JSON.stringify(result));
         if (result.status === 201 && Number.isSafeInteger(result.height)) {
@@ -430,12 +487,23 @@ async function run(settings, dependencies = {}) {
     while (!stopped()) {
         await sleep(Math.max(0, deadline - now()));
         if (stopped()) break;
+        let info = null;
+        try { info = await identify(); } catch { info = null; }
+        const problem = identityProblem(settings.identity, info);
         let result;
-        try { result = await request(); } catch { result = { status: 'network_error' }; }
-        // Serialize every call; no credentials, response bodies, or error messages reach logs.
-        record({ status: result.status,
-            ...(Number.isSafeInteger(result.height) && result.height >= 0 ? { height: result.height } : {}) });
-        failures = result.status === 201 ? 0 : Math.min(failures + 1, 10);
+        if (problem) {
+            result = problem;                       // never mine on an unproven chain; counted as a failure
+            record(problem);
+        } else if (info.height === 0 && settings.identity.networkId === 'mainnet') {
+            result = { status: 'awaiting_block_one' };   // block one is the operator's cut (README "Block one")
+            record(result);
+        } else {
+            try { result = await request(); } catch { result = { status: 'network_error' }; }
+            // Serialize every call; no credentials, response bodies, or error messages reach logs.
+            record({ status: result.status,
+                ...(Number.isSafeInteger(result.height) && result.height >= 0 ? { height: result.height } : {}) });
+        }
+        failures = result.status === 201 || result.status === 'awaiting_block_one' ? 0 : Math.min(failures + 1, 10);
         const backoff = failures ? Math.min(600000, settings.intervalMs * 2 ** failures) : 0;
         const earliest = now() + backoff;
         // Retain the original monotonic grid, skipping missed slots without catch-up bursts.
@@ -463,5 +531,6 @@ if (require.main === module) {
 }
 
 module.exports = { config, mine, run, runRotation, decide, readTip, readSummaries, readProducerEntries, readHeaderEntry,
+    readIdentity, identityProblem,
     producerHex, producerId, selfStreak, audit, healthy,
     ROSTER, PINNED_ADDRESSES, PINNED_PUBKEYS, MAX_FAILED_MINES_HEALTHY };

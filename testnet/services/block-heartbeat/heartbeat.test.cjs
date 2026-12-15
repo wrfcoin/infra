@@ -5,8 +5,11 @@ const http = require('node:http');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { config, mine, run, runRotation, decide, readTip, readSummaries, readProducerEntries, readHeaderEntry, producerHex, producerId, selfStreak, audit, healthy, ROSTER, PINNED_ADDRESSES, PINNED_PUBKEYS,
+const { config, mine, run, runRotation, decide, readTip, readIdentity, identityProblem, readSummaries, readProducerEntries, readHeaderEntry, producerHex, producerId, selfStreak, audit, healthy, ROSTER, PINNED_ADDRESSES, PINNED_PUBKEYS,
     MAX_FAILED_MINES_HEALTHY } = require('./heartbeat.cjs');
+// The node behind the configured address reports exactly the configured chain (identity check before every mine).
+const okIdentity = (settings) => async () => ({ chainId: settings.identity.chainId,
+    networkId: settings.identity.networkId, genesis: settings.identity.genesis || 'ab'.repeat(32), height: 5 });
 const fixture = { WRFCOIN_CHAIN_ID: '777', WRFCOIN_NETWORK_ID: 'testnet',
     WRFCOIN_MINER_ADDRESS: `0x${'1'.repeat(40)}`, WRFCOIN_OPERATOR_TOKEN: 'test-only' };
 
@@ -37,7 +40,8 @@ async function simulation(durations, statuses) {
     let active = 0;
     const starts = [];
     const logs = [];
-    await run({ intervalMs: 77000 }, {
+    await run({ intervalMs: 77000, identity: { chainId: '777', networkId: 'testnet', genesis: null } }, {
+        identity: async () => ({ chainId: '777', networkId: 'testnet', genesis: null, height: 5 }),
         now: () => clock,
         sleep: async (ms) => { clock += ms; },
         stopped: () => index === durations.length,
@@ -103,7 +107,8 @@ const rot = (self, extra = {}) => ({ ...fixture, WRFCOIN_MINER_ADDRESS: PINNED_A
 
 test('legacy mode is unchanged when rotation env is unset', () => {
     assert.deepEqual(config(fixture), { intervalMs: 77000, host: 'wrfcoin-node', port: 8556,
-        miner: fixture.WRFCOIN_MINER_ADDRESS, token: 'test-only' });
+        miner: fixture.WRFCOIN_MINER_ADDRESS, token: 'test-only',
+        identity: { chainId: '777', networkId: 'testnet', genesis: null } });   // checked against the node before every mine
     assert.equal(config({ ...fixture, BLOCK_HEARTBEAT_ROTATION: '' }).rotation, undefined);
 });
 test('rotation config pins the payout address and defaults', () => {
@@ -174,6 +179,7 @@ async function rotationRun({ self, tip, ageS, results = [{ status: 201, height: 
     const logs = []; let mined = 0; let touched = 0; let loops = 0;
     const tipMs = 1_000_000;
     await runRotation(config(rot(self)), {
+        identity: okIdentity(config(rot(self))),
         wallNow: () => tipMs + ageS * 1000,
         read: async () => ({ tip, tipMs, hash: 'a'.repeat(64) }),
         mine: async () => results[mined++] || { status: 201 },
@@ -276,6 +282,7 @@ async function streakRun({ self, streak, producers, ageS = 400, results = [], li
     const logs = []; let mined = 0; let loops = 0; let touched = 0;
     const { reads, streakReads } = chainReads(producers, { listed, header });
     await runRotation(config(env), {
+        identity: okIdentity(config(env)),
         wallNow: () => tipMs + ageS * 1000,
         read: async () => ({ tip, tipMs, hash: tipHash || H(tip) }),
         streakReads,
@@ -322,6 +329,7 @@ test('failed mines: after MAX_FAILED_MINES_HEALTHY refusals health stops refresh
     let touched = 0; let mined = 0; let loops = 0;
     const touchedAt = [];
     await runRotation(config(rot('producer-standby')), {
+        identity: okIdentity(config(rot('producer-standby'))),
         wallNow: () => 1_000_000 + 400_000,
         read: async () => ({ tip: 3, tipMs: 1_000_000, hash: 'a'.repeat(64) }),
         summaries: async () => null,
@@ -358,6 +366,7 @@ test('compare-and-mine: rotation sends expected_parent and its height; legacy bo
 async function loop(self, { tips, results = [], view = null, ageS = 400, maxLoops = 1 }) {
     const parents = []; const logs = []; let i = 0; let loops = 0; let touched = 0; const pauses = [];
     await runRotation(config(rot(self)), {
+        identity: okIdentity(config(rot(self))),
         wallNow: () => 1_000_000 + ageS * 1000,
         read: async () => tips[Math.min(i, tips.length - 1)],
         mine: async (parent) => { parents.push(parent); return results[i++] || { status: 201, height: parent.height + 1 }; },
@@ -432,6 +441,7 @@ test('health transition: after the third failed mine, health expires 3 intervals
     let clock = 10_000_000; let loops = 0; let n = 0; const tipMs = clock - 400_000;
     const settings = config(rot('producer-standby'));
     await runRotation(settings, {
+        identity: okIdentity(settings),
         wallNow: () => clock,
         read: async () => ({ tip: 3, tipMs, hash: 'a'.repeat(64) }),
         mine: async () => { n++; return { status: 500 }; },
@@ -594,12 +604,12 @@ const mainnetSet = {
 };
 const mainnetRaw = Buffer.from(`${JSON.stringify(mainnetSet, null, 2)}\n`);
 const mainnetSha = crypto.createHash('sha256').update(mainnetRaw).digest('hex');
-const mainnetEnv = { WRFCOIN_CHAIN_ID: '001', WRFCOIN_NETWORK_ID: 'mainnet', WRFCOIN_OPERATOR_TOKEN: 'test-only',
+const mainnetEnv = { WRFCOIN_CHAIN_ID: '111', WRFCOIN_NETWORK_ID: 'mainnet', WRFCOIN_OPERATOR_TOKEN: 'test-only',
     WRFCOIN_MINER_ADDRESS: `0x${'b2'.repeat(20)}`, BLOCK_HEARTBEAT_ROSTER_FILE: '/genesis/producer-set.json',
     BLOCK_HEARTBEAT_ROSTER_SHA256: mainnetSha };
 const readMainnet = (file) => { assert.equal(file, '/genesis/producer-set.json'); return mainnetRaw; };
 
-test('mainnet: roster from the pinned genesis producer-set file, chain id "001" kept as a string', () => {
+test('mainnet: roster from the pinned genesis producer-set file, chain id "111" kept as a string', () => {
     const s = config({ ...mainnetEnv, BLOCK_HEARTBEAT_ROTATION: 'mango-mini,n5-node-a,producer-standby',
         BLOCK_HEARTBEAT_SELF: 'producer-standby' }, readMainnet);
     assert.deepEqual(s.rotation.roster, ['mango-mini', 'n5-node-a', 'producer-standby']);
@@ -613,7 +623,8 @@ test('mainnet: roster from the pinned genesis producer-set file, chain id "001" 
 });
 
 test('mainnet: refuses testnet/default chain ids, a missing or wrong roster pin, and a bad roster file', () => {
-    for (const id of ['888', '777', 'wrfcoin-main', '', '0 01', '001\n']) {
+    // only the exact string "111"; "001" (the earlier id, leading zeros) and number-like variants are refused
+    for (const id of ['888', '777', 'wrfcoin-main', '', '001', '0111', '111 ', ' 111', '111\n', '1.11e2', '+111']) {
         assert.throws(() => config({ ...mainnetEnv, WRFCOIN_CHAIN_ID: id }, readMainnet), /invalid network/, id);
     }
     assert.throws(() => config({ ...mainnetEnv, BLOCK_HEARTBEAT_ROSTER_FILE: '' }, readMainnet), /invalid roster pin/);
@@ -646,4 +657,105 @@ test('mainnet: rotation roster must equal the file roster; testnet ignores roste
         BLOCK_HEARTBEAT_ROSTER_FILE: '/x', BLOCK_HEARTBEAT_ROSTER_SHA256: '0'.repeat(64) }, never);
     assert.equal(t.rotation.pubkey, PINNED_PUBKEYS['producer-standby']);
     assert.throws(() => config({ ...fixture, WRFCOIN_NETWORK_ID: 'devnet' }, never), /invalid network/);
+});
+
+// Codex review 2e789955, BLOCKING 1: before any mine, the node behind the configured address must report exactly the
+// configured chain id and network id (strings), and the pinned genesis once it has block one. Both modes.
+const NODE_888 = { chainId: '888', networkId: 'testnet', genesis: 'cd'.repeat(32), height: 59000 };
+const NODE_111 = { chainId: '111', networkId: 'mainnet', genesis: 'ab'.repeat(32), height: 40 };
+test('identityProblem: exact strings, genesis pin, mainnet needs a pin past height zero', () => {
+    const main = { chainId: '111', networkId: 'mainnet', genesis: 'ab'.repeat(32) };
+    const test888 = { chainId: '888', networkId: 'testnet', genesis: null };
+    assert.equal(identityProblem(main, NODE_111), null);
+    assert.equal(identityProblem(test888, NODE_888), null);
+    assert.deepEqual(identityProblem(main, NODE_888), { status: 'identity_mismatch', field: 'chain_id' });
+    assert.deepEqual(identityProblem(test888, NODE_111), { status: 'identity_mismatch', field: 'chain_id' });
+    assert.deepEqual(identityProblem(main, { ...NODE_111, chainId: 111 }), { status: 'identity_mismatch', field: 'chain_id' });
+    assert.deepEqual(identityProblem(main, { ...NODE_111, chainId: '001' }), { status: 'identity_mismatch', field: 'chain_id' });
+    assert.deepEqual(identityProblem(main, { ...NODE_111, networkId: 'testnet' }), { status: 'identity_mismatch', field: 'network_id' });
+    assert.deepEqual(identityProblem(main, { ...NODE_111, genesis: 'ef'.repeat(32) }), { status: 'identity_mismatch', field: 'genesis_hash' });
+    assert.deepEqual(identityProblem({ ...main, genesis: null }, NODE_111), { status: 'genesis_unpinned' });
+    assert.equal(identityProblem({ ...main, genesis: null }, { ...NODE_111, height: 0, genesis: null }), null);
+    assert.deepEqual(identityProblem(main, null), { status: 'identity_unreadable' });
+});
+
+async function serveJson(routes, fn) {
+    const server = http.createServer((request, response) => {
+        const body = routes[request.url.split('?')[0]];
+        response.writeHead(body ? 200 : 404, { 'Content-Type': 'application/json' });
+        response.end(body ? JSON.stringify(body) : '{}');
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try { return await fn({ host: '127.0.0.1', port: server.address().port }); } finally { server.close(); }
+}
+
+test('readIdentity reads core4 /network/info (genesis_hash has a 0x prefix) and readTip reads height zero', async () => {
+    await serveJson({
+        // shapes as core4 serves them (ws chain 888 node, 2026-12-15; height zero from routes/chain.rs)
+        '/network/info': { ok: true, data: { chain_id: '888', network_id: 'testnet', chain_height: 59049,
+            genesis_hash: `0x${'55'.repeat(32)}` } },
+        '/chain/blocks': { ok: true, data: { blocks: [], chain_height: 0, returned: 0 } },
+    }, async (s) => {
+        assert.deepEqual(await readIdentity(s), { chainId: '888', networkId: 'testnet', genesis: '55'.repeat(32), height: 59049 });
+        assert.deepEqual(await readTip(s), { tip: 0, empty: true });
+    });
+});
+
+const mainnetRot = (self, extra = {}) => config({ ...mainnetEnv, BLOCK_HEARTBEAT_ROTATION: 'mango-mini,n5-node-a,producer-standby',
+    BLOCK_HEARTBEAT_SELF: self, WRFCOIN_MINER_ADDRESS: mainnetSet.members.find((m) => m.producer_id === self).payout_address,
+    WRFCOIN_GENESIS_HASH: 'ab'.repeat(32), ...extra }, readMainnet);
+
+async function identityRun(settings, node, read) {
+    const logs = []; let mined = 0; let loops = 0; let touched = 0;
+    const deps = { identity: async () => node, mine: async () => { mined++; return { status: 201, height: 41 }; },
+        read: read || (async () => ({ tip: 40, tipMs: 1_000_000, hash: 'a'.repeat(64) })), wallNow: () => 1_000_000 + 300_000,
+        summaries: async () => null, touch: () => { touched++; }, record: (r) => logs.push(r),
+        sleep: async () => { loops++; }, stopped: () => loops >= 3, now: () => 0 };
+    await (settings.rotation ? runRotation(settings, deps) : run(settings, deps));
+    return { logs, mined, touched };
+}
+
+test('a swapped endpoint never mines: mainnet heartbeat on the 888 node, testnet heartbeat on the mainnet node', async () => {
+    const m = await identityRun(mainnetRot('producer-standby'), NODE_888);
+    assert.equal(m.mined, 0);
+    assert.deepEqual(m.logs[0], { status: 'identity_mismatch', field: 'chain_id' });
+    const t = await identityRun(config(rot('producer-standby')), NODE_111);
+    assert.equal(t.mined, 0);
+    assert.deepEqual(t.logs[0], { status: 'identity_mismatch', field: 'chain_id' });
+    const legacyTestnet = await identityRun(config({ ...fixture, WRFCOIN_CHAIN_ID: '888' }), NODE_111);
+    assert.equal(legacyTestnet.mined, 0);
+    const legacyMainnet = await identityRun(config({ ...mainnetEnv, WRFCOIN_GENESIS_HASH: 'ab'.repeat(32) }, readMainnet), NODE_888);
+    assert.equal(legacyMainnet.mined, 0);
+    // the right node: mines
+    assert.ok((await identityRun(mainnetRot('producer-standby'), NODE_111)).mined > 0);
+    assert.ok((await identityRun(config({ ...fixture, WRFCOIN_CHAIN_ID: '888' }), NODE_888)).mined > 0);
+    // a mainnet heartbeat without a genesis pin refuses once the chain has block one
+    const unpinned = await identityRun(mainnetRot('producer-standby', { WRFCOIN_GENESIS_HASH: '' }), NODE_111);
+    assert.equal(unpinned.mined, 0);
+    assert.deepEqual(unpinned.logs[0], { status: 'genesis_unpinned' });
+});
+
+// Codex review 2e789955, BLOCKING 2: block one. At a verified height zero no heartbeat mines; block one is the
+// operator's cut (oracle registrations must be in its mempool first). Rotation starts from block one.
+test('block one: rotation waits (healthy) at height zero, then takes turns from block one', async () => {
+    let tip = 0;
+    const read = async () => (tip === 0 ? { tip: 0, empty: true } : { tip, tipMs: 1_000_000, hash: 'a'.repeat(64) });
+    const zero = await identityRun(mainnetRot('producer-standby'), { ...NODE_111, height: 0, genesis: null }, read);
+    assert.equal(zero.mined, 0);
+    assert.deepEqual(zero.logs, [{ status: 'awaiting_block_one' }]);   // logged once over three polls
+    assert.ok(zero.touched > 0);                                     // healthy while waiting for the cut
+    tip = 1;                                                         // the cut: block 1 exists; h2 is producer-standby's turn
+    const after = await identityRun(mainnetRot('producer-standby'), NODE_111, read);
+    assert.ok(after.mined > 0);
+    const legacyZero = await identityRun(config({ ...mainnetEnv, WRFCOIN_GENESIS_HASH: 'ab'.repeat(32) }, readMainnet),
+        { ...NODE_111, height: 0, genesis: null });
+    assert.equal(legacyZero.mined, 0);
+    assert.deepEqual(legacyZero.logs[0], { status: 'awaiting_block_one' });
+});
+
+test('mainnet roster file: the same public key under two producer ids is refused (as core4 does)', () => {
+    const doc = { version: 1, members: [mainnetSet.members[0], { ...mainnetSet.members[1], public_key: mainnetSet.members[0].public_key }] };
+    const raw = Buffer.from(JSON.stringify(doc));
+    const sha = crypto.createHash('sha256').update(raw).digest('hex');
+    assert.throws(() => config({ ...mainnetEnv, BLOCK_HEARTBEAT_ROSTER_SHA256: sha }, () => raw), /invalid roster member/);
 });
