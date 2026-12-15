@@ -1,0 +1,51 @@
+# Opt-in on-chain daily temperature release materializer (wrfcoin/backend#149, wrfcoin/core4#304).
+# Neither this overlay nor the base compose starts the worker by default.
+# Requires a node release containing core4#304 (Reader-gated /transactions/contributions/observations),
+# backend migration 0051_weather_daily_release_cursor, and WRFCOIN_WEATHER_DAILY_RELEASE_WRITER=onchain
+# on wrfcoin-backend so only one writer to weather_temperature_daily_release is enabled.
+services:
+  db-migrate:
+    environment:
+      WRFCOIN_EXPECTED_DB_MIGRATION: "0051_weather_daily_release_cursor"
+  weather-daily-release:
+    image: wrfcoin/backend:testnet-local
+    profiles: ["weather-daily-release"]
+    command: ["node", "dist/weather_daily_release.cjs"]
+    user: "1001:1001"
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      NODE_OPTIONS: "--max-old-space-size=192"
+      DATABASE_URL: postgresql://wrfcoin:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/wrfcoin?sslmode=disable
+      WRFCOIN_WEATHER_DAILY_RELEASE_ENABLED: "true"
+      WRFCOIN_WEATHER_DAILY_RELEASE_WRITER: "onchain"
+      WRFCOIN_NODE_URL: http://wrfcoin-node:8556
+      WRFCOIN_READER_TOKEN: ${WRFCOIN_READER_TOKEN:-}
+      DISABLE_FILE_LOG_TRANSPORTS: "true"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      db-migrate:
+        condition: service_completed_successfully
+    networks:
+      - wrfcoin-testnet
+    # Background worker only (no HTTP listener, no host port); do not inherit the API image's curl check.
+    healthcheck:
+      disable: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:noexec,nosuid,size=32m
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: "0.25"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

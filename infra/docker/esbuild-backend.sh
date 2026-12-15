@@ -26,6 +26,7 @@ server/cross_chain_protocol_server.js:dist/cross_chain_protocol_server.cjs
 server/compute_networks_server.ts:dist/compute_networks_server.cjs
 server/ai_ml_networks_server_impl.js:dist/ai_ml_networks_server.cjs
 server/weather-ipfs-archive-worker.ts:dist/weather_ipfs_archive.cjs
+server/weather-daily-release-worker.ts:dist/weather_daily_release.cjs
 server/easy_node_discovery.js:dist/easy_node_discovery.cjs
 "
 

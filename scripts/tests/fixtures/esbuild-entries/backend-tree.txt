@@ -1,4 +1,4 @@
-# source: wrfcoin/backend 1e53258736b86716f1759a6a94a48d2673a5e75b
+# source: wrfcoin/backend c5aea8c9bde4974812c98de0e75ce7a24b8f9242
 server/ai_ml_networks_server_impl.js
 server/compute_networks_server.ts
 server/cross_chain_protocol_server.js
@@ -7,4 +7,5 @@ server/enhanced_unified_api_optimized.ts
 server/enhanced_weather_rewards.ts
 server/governance_server.js
 server/iot_sensor_networks_server.js
+server/weather-daily-release-worker.ts
 server/weather-ipfs-archive-worker.ts
