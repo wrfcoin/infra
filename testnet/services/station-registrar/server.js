@@ -317,6 +317,7 @@ function createService({
           && config.hsmTokenLabel
           && config.hsmKeyLabel
           && isValidPinEnvName(config.hsmPinEnv)
+          && !config.webEnabled
         )
       : Boolean(config.keyFile);
     return Boolean(chainIdAllowed && networkAllowed && HEX64.test(config.genesisHash)
@@ -1088,6 +1089,9 @@ function readRawBody(req) {
 
 function validateStartupConfig(config) {
   if (config.networkId === 'mainnet' || config.chainId === '111') {
+    if (config.webEnabled) {
+      throw new Error('STATION_REGISTRAR_WEB_ENABLED=true is refused on mainnet (chain 111); core4 does not support --web on mainnet');
+    }
     if (!HEX64.test(config.genesisHash)) {
       throw new Error('STATION_REGISTRAR_GENESIS_HASH (64 hex) is required on mainnet (chain 111)');
     }
