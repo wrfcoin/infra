@@ -25,6 +25,30 @@ route:
   group_interval: 5m
   repeat_interval: 4h
   routes:
+    # Outside heartbeats (2026-12), two independent checks, both through
+    # heartbeat-relay (which holds the ping URLs and sends only an empty request):
+    # - Watchdog (always firing) -> /ping/watchdog every 5 min: stops when this
+    #   host, its internet, Prometheus or Alertmanager is down;
+    # - AlertDeliveryHealthy (firing only while page delivery works) ->
+    #   /ping/delivery every 5 min: stops, and stays stopped, while delivery fails.
+    # Neither route continues to the page receiver. No URL file in the relay = that
+    # heartbeat is disabled and nothing leaves the host.
+    - matchers:
+        - alertname="Watchdog"
+      receiver: 'heartbeat-watchdog'
+      group_by: ['alertname']
+      group_wait: 0s
+      group_interval: 1m
+      repeat_interval: 5m
+
+    - matchers:
+        - alertname="AlertDeliveryHealthy"
+      receiver: 'heartbeat-delivery'
+      group_by: ['alertname']
+      group_wait: 0s
+      group_interval: 1m
+      repeat_interval: 5m
+
     # TODO: route backend recovery alerts to a real paging channel once the
     # testnet notification path is wired up for operations.
     - match:
@@ -63,9 +87,36 @@ receivers:
 
   - name: 'log-only'
 
+  # Heartbeats use the Slack integration on purpose: Alertmanager 0.28 counts
+  # notifications per integration type only (no receiver label), so keeping the
+  # page receiver the ONLY `webhook` integration makes
+  # alertmanager_notifications_{total,failed_total}{integration="webhook"} measure
+  # page delivery alone. heartbeat-relay accepts Slack's POST, discards the body,
+  # answers 200 "ok" and sends only an empty GET to the outside check.
+  - name: 'heartbeat-watchdog'
+    slack_configs:
+      - api_url: 'http://heartbeat-relay:9204/ping/watchdog'
+        send_resolved: false
+
+  - name: 'heartbeat-delivery'
+    slack_configs:
+      - api_url: 'http://heartbeat-relay:9204/ping/delivery'
+        send_resolved: false
+
 inhibit_rules:
   - source_matchers:
       - severity="critical"
     target_matchers:
       - severity="warning"
     equal: ['alertname', 'service']
+
+  # One stall, one page per chain (2026-12). While a chain is stalled, its
+  # station-reading and producer-turn alerts are symptoms, not separate incidents.
+  # (The rules also hold them off on the tip age; this covers a timer that was
+  # already running.) ChainTipStale itself is suppressed in its rule while
+  # ChainStalled fires. `chain` is empty on 888 and set on each mainnet job pair.
+  - source_matchers:
+      - alertname=~"ChainStalled|ChainTipStale"
+    target_matchers:
+      - alertname=~"StationReadingsStale|StationOnChainReadingStale|NoStationReadings|ProducerMissedTurns"
+    equal: ['chain']

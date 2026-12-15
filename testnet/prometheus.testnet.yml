@@ -19,6 +19,13 @@ rule_files:
   - /etc/prometheus/alert-rules-blockchain-health.yml
   - /etc/prometheus/alert-rules-backend-down.yml
 
+# Optional scrape jobs (2026-12): every *.yml in prometheus-scrape.d/ is loaded.
+# The repo ships that directory with no jobs; enable one by copying its file from
+# prometheus-scrape.optional/ (public-web.yml, registrar-health.yml), so a
+# deployment without that service or probe never pages for it.
+scrape_config_files:
+  - /etc/prometheus/scrape.d/*.yml
+
 scrape_configs:
   # WRFCoin Blockchain Node (Rust launch_api)
   # Exposes Prometheus metrics at /metrics
@@ -163,3 +170,11 @@ scrape_configs:
         target_label: instance
       - target_label: __address__
         replacement: blackbox-exporter:9115
+
+  # Alertmanager's own metrics (2026-12): alertmanager_notifications_failed_total
+  # feeds AlertDeliveryFailing, so a pager path that stops delivering (for
+  # example a receiver whose DNS went stale) is itself reported.
+  - job_name: alertmanager
+    static_configs:
+      - targets: ["alertmanager:9093"]
+    metrics_path: /metrics

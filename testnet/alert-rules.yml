@@ -8,7 +8,7 @@ groups:
     rules:
       - alert: ServiceDown
         expr: |
-          up{job=~"wrfcoin-node|wrfcoin-backend|wrfcoin-weather-earnings|loki|node-exporter|cadvisor|postgres-exporter|wrfcoin-backend-health|wrfcoin-service-health|chain-ops-exporter"} == 0
+          up{job=~"wrfcoin-node|wrfcoin-backend|wrfcoin-weather-earnings|loki|node-exporter|cadvisor|postgres-exporter|wrfcoin-backend-health|wrfcoin-service-health|chain-ops-exporter|alertmanager"} == 0
         for: 2m
         labels:
           severity: critical
@@ -431,6 +431,235 @@ groups:
         annotations:
           summary: "Station {{ $labels.station }} has had no on-chain reading for > 1 hour"
           description: "No ContributionReveal for registered station {{ $labels.station }} has landed on chain in over 1 hour (driven from chain data). Check weather-collector / weather-collector-multi logs, container DNS, and station submitter key approval."
+
+  # Chain liveness read from blocks by chain-ops-exporter (2026-12). A collector
+  # once lost its container DNS and stopped submitting for six days while Docker
+  # called it healthy; these rules watch the chain itself instead of processes.
+  # Off by default: the exporter serves these gauges only with EXPORTER_CHECKS
+  # including "liveness", so a deployment that does not opt in never pages here.
+  #
+  # One stall, one page per chain: ChainStalled (node metric, ~10 min) is the
+  # primary stall page; ChainTipStale (block timestamps, ~12 min) pages only when
+  # ChainStalled is not firing for the same `chain` label (for example the node's
+  # /metrics scrape is gone). Station and producer rules are held off while the
+  # tip is stale, and Alertmanager also inhibits them during either stall alert.
+  # Producer and station gauges are served only once the look-back window is
+  # complete. A mainnet node + exporter pair must carry the same `chain` label.
+  - name: chain_liveness
+    rules:
+      # Chain 888 makes a block about every 77 s; a turn's fallback adds 60-120 s.
+      - alert: ChainTipStale
+        expr: |
+          (time() - wrfcoin_chain_tip_timestamp_seconds > 600)
+          unless on (chain) ALERTS{alertname="ChainStalled", alertstate="firing"}
+        for: 2m
+        labels:
+          severity: critical
+          service: chain
+        annotations:
+          summary: "No new block for {{ $value | humanizeDuration }} ({{ $labels.job }})"
+          description: "The newest block's own timestamp is over 10 minutes old and the node-metric stall alert is not firing (its scrape may be down). Runbook: chain stall."
+
+      # missed_turns = blocks since the producer's last block / roster size: the
+      # rounds of the roster in which this producer signed nothing, not assigned
+      # turns counted one by one. Only served while PRODUCER_ROSTER is set (set it
+      # only while turn-taking is on). Held off while the tip itself is stale.
+      - alert: ProducerMissedTurns
+        expr: |
+          wrfcoin_chain_producer_missed_turns >= 3
+          and on (job, instance) (time() - wrfcoin_chain_tip_timestamp_seconds < 600)
+        for: 5m
+        labels:
+          severity: critical
+          service: producer
+        annotations:
+          summary: "Producer {{ $labels.producer }} has signed no block in {{ $value }} roster rounds ({{ $labels.job }})"
+          description: "Other producers are covering its turns, so blocks still come, but this host is not signing. Runbook: producer down (ws: YubiKey detached first)."
+
+      # Held off while the tip is stale (chain-time ages freeze in a stall, but an
+      # age already over the threshold must not finish its timer during the stall)
+      # and while the tip gauge is missing.
+      - alert: StationReadingsStale
+        expr: |
+          wrfcoin_chain_station_reading_age_seconds > 3600
+          and on (job, instance) (time() - wrfcoin_chain_tip_timestamp_seconds < 600)
+        for: 10m
+        labels:
+          severity: critical
+          service: station-readings
+        annotations:
+          summary: "No reading from station {{ $labels.station }} for {{ $value | humanizeDuration }} of chain time ({{ $labels.job }})"
+          description: "No ContributionReveal signed by this station's account is on chain in the last hour. Runbook: collector down (check container DNS first)."
+
+      - alert: NoStationReadings
+        expr: |
+          wrfcoin_chain_reading_age_seconds > 3600
+          and on (job, instance) (time() - wrfcoin_chain_tip_timestamp_seconds < 600)
+        for: 10m
+        labels:
+          severity: critical
+          service: station-readings
+        annotations:
+          summary: "No station reading of any kind for {{ $value | humanizeDuration }} of chain time ({{ $labels.job }})"
+          description: "Nobody's readings are reaching the chain. Runbook: collector down; also check the attester (reveals need attestations) and the node's mempool."
+
+      # Without a complete window the two station rules and ProducerMissedTurns
+      # are blind; a fresh start completes it in about 5 minutes.
+      - alert: ChainLivenessWindowIncomplete
+        expr: wrfcoin_chain_liveness_window_complete == 0
+        for: 30m
+        labels:
+          severity: critical
+          service: chain-ops
+        annotations:
+          summary: "chain-ops-exporter liveness window has not filled for 30 minutes ({{ $labels.job }})"
+          description: "Producer and station alerts are blind. The block read budget (LIVENESS_MAX_READS_PER_POLL) is too small for the window, or block reads are failing. Check the exporter log."
+
+      # A station never seen in the window reads as "at least the window" old, so
+      # the window must span over an hour of chain time or StationReadingsStale
+      # can never fire for it. Long hold: a new chain is short for its first hour.
+      - alert: ChainLivenessWindowTooShort
+        expr: |
+          (wrfcoin_chain_tip_timestamp_seconds - wrfcoin_chain_liveness_window_start_timestamp_seconds) < 3900
+          and on (job, instance) wrfcoin_chain_liveness_window_complete == 1
+        for: 3h
+        labels:
+          severity: critical
+          service: chain-ops
+        annotations:
+          summary: "chain-ops-exporter look-back covers under 65 minutes of chain time ({{ $labels.job }})"
+          description: "A station that stops completely would never page. Raise LIVENESS_LOOKBACK_BLOCKS (blocks are faster than the 77 s it was sized for)."
+
+  # Optional probes. Their scrape jobs live in testnet/prometheus-scrape.optional/
+  # and are enabled per deployment by copying the file into prometheus-scrape.d/
+  # (Prometheus loads scrape.d/*.yml). Without the job these rules have no series.
+  - name: optional_probes
+    rules:
+      # The website as a visitor reaches it (wrfcoin-public-web blackbox job).
+      - alert: PublicWebsiteDown
+        expr: probe_success{job=~"wrfcoin-public-web|wrfcoin-public-web-api"} == 0
+        for: 6m
+        labels:
+          severity: critical
+          service: website
+        annotations:
+          summary: "Public site check failing: {{ $labels.instance }}"
+          description: "Three probes in a row through public DNS, Cloudflare and the tunnel failed, or the page did not carry its marker. Runbook: website down (tunnel container, edge, frontend, backend in that order)."
+
+      # The station registrar (profile station-registrar) has no /metrics; its
+      # /health answers 200 while it serves.
+      - alert: RegistrarHealthProbeFailed
+        expr: probe_success{job="wrfcoin-registrar-health"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          service: station-registrar
+        annotations:
+          summary: "Station registrar health probe failing: {{ $labels.instance }}"
+          description: "New stations cannot register. Runbook: registrar down."
+
+  # The pager watching itself, with two independent outside checks:
+  # - Watchdog always fires and goes every 5 minutes to heartbeat-relay /ping/watchdog:
+  #   pings stop when this host, its internet, Prometheus or Alertmanager is down.
+  # - AlertDeliveryHealthy fires only while page delivery is not broken; it goes every
+  #   5 minutes to /ping/delivery, so that check goes down and STAYS down from the first
+  #   failed page delivery until a page is delivered successfully again. Quiet time
+  #   never counts as recovery: one failed page an hour keeps it down.
+  # Page delivery = Alertmanager's `webhook` integration, which only the page receiver
+  # uses; the heartbeats go out through the Slack integration to heartbeat-relay, so
+  # they never count here (Alertmanager 0.28 has no receiver label on these counters).
+  - name: alert_delivery
+    rules:
+      # Exact counts in the last minute (raw counter differences, no extrapolation). A counter
+      # reset (Alertmanager restart) reads as negative and is ignored.
+      - record: wrfcoin:alertmanager_webhook_failures:delta1m
+        expr: |
+          sum by (job, instance) (alertmanager_notifications_failed_total{integration="webhook"})
+          - sum by (job, instance) (alertmanager_notifications_failed_total{integration="webhook"} offset 1m)
+      - record: wrfcoin:alertmanager_webhook_successes:delta1m
+        expr: |
+          (
+            sum by (job, instance) (alertmanager_notifications_total{integration="webhook"})
+            - sum by (job, instance) (alertmanager_notifications_failed_total{integration="webhook"})
+          )
+          - on (job, instance)
+          (
+            sum by (job, instance) (alertmanager_notifications_total{integration="webhook"} offset 1m)
+            - sum by (job, instance) (alertmanager_notifications_failed_total{integration="webhook"} offset 1m)
+          )
+      # Latest evaluation that saw a failed / a successful page delivery. Self-latching: each
+      # evaluation takes the new timestamp or carries its own last value forward, so the state
+      # survives any quiet period (a gap in evaluation longer than 1 day forgets it).
+      - record: wrfcoin:alertmanager_webhook_last_failure_timestamp
+        expr: |
+          timestamp(wrfcoin:alertmanager_webhook_failures:delta1m > 0)
+          or last_over_time(wrfcoin:alertmanager_webhook_last_failure_timestamp[1d])
+      - record: wrfcoin:alertmanager_webhook_last_success_timestamp
+        expr: |
+          timestamp(wrfcoin:alertmanager_webhook_successes:delta1m > 0)
+          or last_over_time(wrfcoin:alertmanager_webhook_last_success_timestamp[1d])
+
+      - alert: Watchdog
+        expr: vector(1)
+        labels:
+          severity: heartbeat
+          service: deadman
+        annotations:
+          summary: "Pager heartbeat (always firing by design)"
+          description: "Routed only to heartbeat-relay. If the outside watchdog check reports missing pings, this host's alerting is down."
+
+      - alert: AlertDeliveryHealthy
+        expr: |
+          vector(1)
+          and on () (max(up{job="alertmanager"}) == 1)
+          unless on ()
+          (
+            wrfcoin:alertmanager_webhook_last_failure_timestamp
+              > on (job, instance) wrfcoin:alertmanager_webhook_last_success_timestamp
+          )
+          or
+          (
+            wrfcoin:alertmanager_webhook_last_failure_timestamp
+              unless on (job, instance) wrfcoin:alertmanager_webhook_last_success_timestamp
+          )
+        labels:
+          severity: heartbeat
+          service: delivery-heartbeat
+        annotations:
+          summary: "Page delivery heartbeat (firing while delivery works)"
+          description: "Routed only to heartbeat-relay. If the outside delivery check reports missing pings, pages are not being delivered."
+
+      # A failed page delivery that a later successful one has not followed. Alertmanager
+      # retries in seconds, so a blip that a retry delivers clears itself; the hold keeps
+      # that from paging.
+      - alert: AlertDeliveryFailing
+        expr: |
+          (
+            wrfcoin:alertmanager_webhook_last_failure_timestamp
+              > on (job, instance) wrfcoin:alertmanager_webhook_last_success_timestamp
+          )
+          or
+          (
+            wrfcoin:alertmanager_webhook_last_failure_timestamp
+              unless on (job, instance) wrfcoin:alertmanager_webhook_last_success_timestamp
+          )
+        for: 5m
+        labels:
+          severity: critical
+          service: alerting
+        annotations:
+          summary: "Page delivery failed and no page has been delivered since"
+          description: "Pages may not be reaching anyone. Check docker logs wrfcoin-alert-receiver for FORWARD FAILED, and the receiver container's DNS (runbook: stale DNS)."
+
+      - alert: AlertmanagerMetricsMissing
+        expr: absent(up{job="alertmanager"})
+        for: 15m
+        labels:
+          severity: critical
+          service: alerting
+        annotations:
+          summary: "Prometheus cannot read Alertmanager's metrics"
+          description: "AlertDeliveryFailing is blind and the delivery heartbeat stops. Check the alertmanager container and the alertmanager scrape job."
 
   # pg-basebackup.sh writes these through node-exporter's textfile collector.
   # Silence is covered as well as failure: a run that is killed outright, or a cron

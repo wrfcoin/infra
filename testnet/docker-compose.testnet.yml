@@ -2485,6 +2485,8 @@ services:
       - ./alert-rules-backend-down.yml:/etc/prometheus/alert-rules-backend-down.yml:ro
       - ./prometheus-web.yml:/etc/prometheus/web.yml:ro
       - ./prometheus-bearer-token:/etc/prometheus/bearer_token:ro
+      # Optional scrape jobs (empty in the repo; see prometheus-scrape.d/README.md).
+      - ./prometheus-scrape.d:/etc/prometheus/scrape.d:ro
       - prometheus-data:/prometheus
     command:
       - "--config.file=/etc/prometheus/prometheus.yml"
@@ -2967,6 +2969,18 @@ services:
       STATION_LOOKBACK_BLOCKS: ${CHAIN_OPS_STATION_LOOKBACK_BLOCKS:-128}
       POLL_INTERVAL_SECS: "60"
       EXPORTER_PORT: "9202"
+      # Chain liveness (ChainTipStale, ProducerMissedTurns, StationReadingsStale,
+      # NoStationReadings) is opt-in: add "liveness" to EXPORTER_CHECKS. Tip age
+      # and "any reading" then need no further settings. Set PRODUCER_ROSTER
+      # (alias=<producer pubkey hex>,...) only while turn-taking is on, and
+      # STATION_WATCH (alias=<0x account that signs the station's reveals>,...)
+      # for the stations whose silence should page (WATCHED_STATIONS above
+      # watches by station id instead; use one of the two per station).
+      EXPORTER_CHECKS: ${EXPORTER_CHECKS:-node_pay,index,stations}
+      PRODUCER_ROSTER: ${PRODUCER_ROSTER:-}
+      STATION_WATCH: ${STATION_WATCH:-}
+      LIVENESS_LOOKBACK_BLOCKS: ${LIVENESS_LOOKBACK_BLOCKS:-96}
+      LIVENESS_MAX_READS_PER_POLL: ${LIVENESS_MAX_READS_PER_POLL:-20}
     volumes:
       - ./services/chain-ops-exporter/chain_ops_exporter.py:/app/chain_ops_exporter.py:ro
       - ./prometheus-bearer-token:/run/secrets/node_reader_token:ro
@@ -2993,6 +3007,53 @@ services:
       driver: json-file
       options:
         max-size: "20m"
+        max-file: "3"
+
+  # Heartbeat relay (2026-12): Alertmanager's Watchdog and AlertDeliveryHealthy
+  # alerts are posted here every 5 minutes; for each, the relay sends one empty GET
+  # to an outside heartbeat check (e.g. two free Healthchecks.io checks) whose
+  # notification does not depend on this host. The ping URLs live in 0400 files
+  # under HEARTBEAT_URL_DIR (watchdog.url, delivery.url), readable only by the
+  # relay's user (65534); Alertmanager's config holds no secret and nothing but an
+  # empty request leaves the host. No file = that check is disabled (204). The
+  # relay always answers Alertmanager 200, so heartbeat trouble never counts as a
+  # page delivery failure. Stock python image, script bind-mounted: no build.
+  heartbeat-relay:
+    image: python:3.11-slim
+    container_name: wrfcoin-testnet-heartbeat-relay
+    restart: unless-stopped
+    command: ["python3", "-u", "/app/heartbeat_relay.py"]
+    expose:
+      - "9204"
+    environment:
+      RELAY_PORT: "9204"
+      RELAY_URL_DIR: /run/heartbeat
+    volumes:
+      - ./services/heartbeat-relay/heartbeat_relay.py:/app/heartbeat_relay.py:ro
+      - ${HEARTBEAT_URL_DIR:-./secrets/heartbeat}:/run/heartbeat:ro
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    user: "65534:65534"
+    networks:
+      - wrfcoin-testnet
+    deploy:
+      resources:
+        limits:
+          memory: 48M
+          cpus: '0.1'
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9204/health', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
         max-file: "3"
 
   # Independent reference data for the oracle trust bootstrap (infra#603).

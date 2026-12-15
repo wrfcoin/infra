@@ -1,0 +1,351 @@
+# promtool rule unit tests for the chain_liveness, optional_probes and alert_delivery
+# groups (2026-12). Run: promtool test rules testnet/alert-rules-chain-liveness.test.yml
+# (alert-rules-gate.yml and scripts/tests/test-prometheus-scrape-config.sh run it).
+#
+# time() is 0 at the start of each test, so a block timestamp series of
+# '0+60xN' is a chain that keeps up with the clock and '0xN' is a stalled one.
+rule_files:
+  - alert-rules.yml
+
+evaluation_interval: 1m
+
+tests:
+  # Healthy: blocks keep coming, every producer signs, stations report, the site
+  # answers, delivery succeeds. Only the two heartbeats fire.
+  - interval: 1m
+    input_series:
+      - series: 'wrfcoin_chain_tip_timestamp_seconds{job="chain-ops-exporter", instance="chain-ops-exporter:9202"}'
+        values: '0+60x40'
+      - series: 'wrfcoin_chain_liveness_window_complete{job="chain-ops-exporter", instance="chain-ops-exporter:9202"}'
+        values: '1x40'
+      - series: 'wrfcoin_chain_producer_missed_turns{job="chain-ops-exporter", instance="chain-ops-exporter:9202", producer="ws"}'
+        values: '1x40'
+      - series: 'wrfcoin_chain_station_reading_age_seconds{job="chain-ops-exporter", instance="chain-ops-exporter:9202", station="house"}'
+        values: '300x40'
+      - series: 'wrfcoin_chain_reading_age_seconds{job="chain-ops-exporter", instance="chain-ops-exporter:9202"}'
+        values: '77x40'
+      - series: 'wrfcoin_blockchain_block_height{job="wrfcoin-node", instance="wrfcoin-node:8556"}'
+        values: '100+1x40'
+      - series: 'probe_success{job="wrfcoin-public-web", instance="https://site.example/"}'
+        values: '1x40'
+      - series: 'probe_success{job="wrfcoin-registrar-health", instance="http://wrfcoin-station-registrar:8095/health"}'
+        values: '1x40'
+      - series: 'alertmanager_notifications_failed_total{job="alertmanager", instance="alertmanager:9093", integration="webhook", reason="other"}'
+        values: '0x40'
+      - series: 'up{job="alertmanager", instance="alertmanager:9093"}'
+        values: '1x40'
+    alert_rule_test:
+      - {eval_time: 40m, alertname: ChainStalled, exp_alerts: []}
+      - {eval_time: 40m, alertname: ChainTipStale, exp_alerts: []}
+      - {eval_time: 40m, alertname: ProducerMissedTurns, exp_alerts: []}
+      - {eval_time: 40m, alertname: StationReadingsStale, exp_alerts: []}
+      - {eval_time: 40m, alertname: NoStationReadings, exp_alerts: []}
+      - {eval_time: 40m, alertname: ChainLivenessWindowIncomplete, exp_alerts: []}
+      - {eval_time: 40m, alertname: PublicWebsiteDown, exp_alerts: []}
+      - {eval_time: 40m, alertname: RegistrarHealthProbeFailed, exp_alerts: []}
+      - {eval_time: 40m, alertname: AlertDeliveryFailing, exp_alerts: []}
+      - {eval_time: 40m, alertname: AlertmanagerMetricsMissing, exp_alerts: []}
+      - eval_time: 0m
+        alertname: Watchdog
+        exp_alerts:
+          - exp_labels: {severity: heartbeat, service: deadman}
+            exp_annotations:
+              summary: "Pager heartbeat (always firing by design)"
+              description: "Routed only to heartbeat-relay. If the outside watchdog check reports missing pings, this host's alerting is down."
+      - eval_time: 40m
+        alertname: AlertDeliveryHealthy
+        exp_alerts:
+          - exp_labels: {severity: heartbeat, service: delivery-heartbeat}
+            exp_annotations:
+              summary: "Page delivery heartbeat (firing while delivery works)"
+              description: "Routed only to heartbeat-relay. If the outside delivery check reports missing pings, pages are not being delivered."
+
+  # Chain stall seen by both sources (node height flat AND tip timestamp old;
+  # the flat series starts at t=0, so ChainStalled's 5m hold ends at 5m):
+  # exactly one stall page, ChainStalled. ChainTipStale stays quiet. A station
+  # whose chain-time age was already over the threshold before the stall must
+  # not finish its timer during the stall, and a producer must not page either.
+  - interval: 1m
+    input_series:
+      - series: 'wrfcoin_blockchain_block_height{job="wrfcoin-node", instance="wrfcoin-node:8556"}'
+        values: '500x40'
+      - series: 'wrfcoin_chain_tip_timestamp_seconds{job="chain-ops-exporter", instance="chain-ops-exporter:9202"}'
+        values: '0x40'
+      - series: 'wrfcoin_chain_station_reading_age_seconds{job="chain-ops-exporter", instance="chain-ops-exporter:9202", station="house"}'
+        values: '4000x40'
+      - series: 'wrfcoin_chain_producer_missed_turns{job="chain-ops-exporter", instance="chain-ops-exporter:9202", producer="mango"}'
+        values: '5x40'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: ChainStalled
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: ChainStalled
+        exp_alerts:
+          - exp_labels: {severity: critical, job: wrfcoin-node, instance: "wrfcoin-node:8556"}
+            exp_annotations:
+              summary: "Block production has stalled"
+              description: "Block height has not changed in 10 minutes (5m range + 5m for). Current height: 0."
+      - {eval_time: 40m, alertname: ChainTipStale, exp_alerts: []}
+      - {eval_time: 40m, alertname: StationReadingsStale, exp_alerts: []}
+      - {eval_time: 40m, alertname: ProducerMissedTurns, exp_alerts: []}
+
+  # Missing node scrape (no node height series): ChainTipStale is the fallback
+  # stall page. Age passes 600 s after t=10m and the rule holds 2m: 13m.
+  - interval: 1m
+    input_series:
+      - series: 'wrfcoin_chain_tip_timestamp_seconds{job="chain-ops-exporter", instance="chain-ops-exporter:9202"}'
+        values: '0x30'
+    alert_rule_test:
+      - {eval_time: 12m, alertname: ChainTipStale, exp_alerts: []}
+      - eval_time: 13m
+        alertname: ChainTipStale
+        exp_alerts:
+          - exp_labels: {severity: critical, service: chain, job: chain-ops-exporter, instance: "chain-ops-exporter:9202"}
+            exp_annotations:
+              summary: "No new block for 13m 0s (chain-ops-exporter)"
+              description: "The newest block's own timestamp is over 10 minutes old and the node-metric stall alert is not firing (its scrape may be down). Runbook: chain stall."
+
+  # Missing exporter tip series while a station gauge is present (partial scrape):
+  # the station rule must not page without a fresh tip to compare against.
+  - interval: 1m
+    input_series:
+      - series: 'wrfcoin_chain_station_reading_age_seconds{job="chain-ops-exporter", instance="chain-ops-exporter:9202", station="house"}'
+        values: '5000x40'
+    alert_rule_test:
+      - {eval_time: 40m, alertname: StationReadingsStale, exp_alerts: []}
+
+  # Recovery: stalled for 15 min (no station page), then blocks resume while the
+  # house station is still silent (chain-time age stays over 1 h): the station
+  # page comes 10 min after the tip is fresh again.
+  - interval: 1m
+    input_series:
+      - series: 'wrfcoin_chain_tip_timestamp_seconds{job="chain-ops-exporter", instance="chain-ops-exporter:9202"}'
+        values: '0x15 960+60x30'
+      - series: 'wrfcoin_chain_station_reading_age_seconds{job="chain-ops-exporter", instance="chain-ops-exporter:9202", station="house"}'
+        values: '4000x15 4060+60x30'
+    alert_rule_test:
+      - {eval_time: 15m, alertname: StationReadingsStale, exp_alerts: []}
+      - {eval_time: 25m, alertname: StationReadingsStale, exp_alerts: []}
+      - eval_time: 26m
+        alertname: StationReadingsStale
+        exp_alerts:
+          - exp_labels: {severity: critical, service: station-readings, station: house, job: chain-ops-exporter, instance: "chain-ops-exporter:9202"}
+            exp_annotations:
+              summary: "No reading from station house for 1h 17m 40s of chain time (chain-ops-exporter)"
+              description: "No ContributionReveal signed by this station's account is on chain in the last hour. Runbook: collector down (check container DNS first)."
+
+  # A producer stops signing while the others carry the chain: missed rounds reach
+  # 3 at t=10m and the rule holds 5m.
+  - interval: 1m
+    input_series:
+      - series: 'wrfcoin_chain_tip_timestamp_seconds{job="chain-ops-exporter", instance="chain-ops-exporter:9202"}'
+        values: '0+60x30'
+      - series: 'wrfcoin_chain_producer_missed_turns{job="chain-ops-exporter", instance="chain-ops-exporter:9202", producer="ws"}'
+        values: '0x9 3x20'
+    alert_rule_test:
+      - {eval_time: 14m, alertname: ProducerMissedTurns, exp_alerts: []}
+      - eval_time: 15m
+        alertname: ProducerMissedTurns
+        exp_alerts:
+          - exp_labels: {severity: critical, service: producer, producer: ws, job: chain-ops-exporter, instance: "chain-ops-exporter:9202"}
+            exp_annotations:
+              summary: "Producer ws has signed no block in 3 roster rounds (chain-ops-exporter)"
+              description: "Other producers are covering its turns, so blocks still come, but this host is not signing. Runbook: producer down (ws: YubiKey detached first)."
+
+  # One station goes quiet while the chain runs (the 2026-12-08 shape). Age passes
+  # 3600 s after t=10m; the rule holds 10m.
+  - interval: 1m
+    input_series:
+      - series: 'wrfcoin_chain_tip_timestamp_seconds{job="chain-ops-exporter", instance="chain-ops-exporter:9202"}'
+        values: '0+60x40'
+      - series: 'wrfcoin_chain_station_reading_age_seconds{job="chain-ops-exporter", instance="chain-ops-exporter:9202", station="house"}'
+        values: '3000+60x40'
+      - series: 'wrfcoin_chain_station_reading_age_seconds{job="chain-ops-exporter", instance="chain-ops-exporter:9202", station="other"}'
+        values: '300x40'
+      - series: 'wrfcoin_chain_reading_age_seconds{job="chain-ops-exporter", instance="chain-ops-exporter:9202"}'
+        values: '300x40'
+    alert_rule_test:
+      - {eval_time: 20m, alertname: StationReadingsStale, exp_alerts: []}
+      - eval_time: 21m
+        alertname: StationReadingsStale
+        exp_alerts:
+          - exp_labels: {severity: critical, service: station-readings, station: house, job: chain-ops-exporter, instance: "chain-ops-exporter:9202"}
+            exp_annotations:
+              summary: "No reading from station house for 1h 11m 0s of chain time (chain-ops-exporter)"
+              description: "No ContributionReveal signed by this station's account is on chain in the last hour. Runbook: collector down (check container DNS first)."
+      - {eval_time: 40m, alertname: NoStationReadings, exp_alerts: []}
+
+  # Every collector stops while the chain runs.
+  - interval: 1m
+    input_series:
+      - series: 'wrfcoin_chain_tip_timestamp_seconds{job="chain-ops-exporter", instance="chain-ops-exporter:9202"}'
+        values: '0+60x30'
+      - series: 'wrfcoin_chain_reading_age_seconds{job="chain-ops-exporter", instance="chain-ops-exporter:9202"}'
+        values: '3540+60x30'
+    alert_rule_test:
+      - {eval_time: 11m, alertname: NoStationReadings, exp_alerts: []}
+      - eval_time: 12m
+        alertname: NoStationReadings
+        exp_alerts:
+          - exp_labels: {severity: critical, service: station-readings, job: chain-ops-exporter, instance: "chain-ops-exporter:9202"}
+            exp_annotations:
+              summary: "No station reading of any kind for 1h 11m 0s of chain time (chain-ops-exporter)"
+              description: "Nobody's readings are reaching the chain. Runbook: collector down; also check the attester (reveals need attestations) and the node's mempool."
+
+  # A liveness window that never fills (read budget too small) pages after 30m.
+  - interval: 1m
+    input_series:
+      - series: 'wrfcoin_chain_liveness_window_complete{job="chain-ops-exporter", instance="chain-ops-exporter:9202"}'
+        values: '0x40'
+    alert_rule_test:
+      - {eval_time: 29m, alertname: ChainLivenessWindowIncomplete, exp_alerts: []}
+      - eval_time: 31m
+        alertname: ChainLivenessWindowIncomplete
+        exp_alerts:
+          - exp_labels: {severity: critical, service: chain-ops, job: chain-ops-exporter, instance: "chain-ops-exporter:9202"}
+            exp_annotations:
+              summary: "chain-ops-exporter liveness window has not filled for 30 minutes (chain-ops-exporter)"
+              description: "Producer and station alerts are blind. The block read budget (LIVENESS_MAX_READS_PER_POLL) is too small for the window, or block reads are failing. Check the exporter log."
+
+  # Look-back window spans 7392 s (96 blocks at 77 s): fine. A second exporter
+  # whose window spans only 20 minutes (fast blocks) pages after the 3h hold.
+  - interval: 1m
+    input_series:
+      - series: 'wrfcoin_chain_tip_timestamp_seconds{job="chain-ops-exporter", instance="a:9202"}'
+        values: '10000x200'
+      - series: 'wrfcoin_chain_liveness_window_start_timestamp_seconds{job="chain-ops-exporter", instance="a:9202"}'
+        values: '2608x200'
+      - series: 'wrfcoin_chain_liveness_window_complete{job="chain-ops-exporter", instance="a:9202"}'
+        values: '1x200'
+      - series: 'wrfcoin_chain_tip_timestamp_seconds{job="chain-ops-exporter", instance="b:9202"}'
+        values: '10000x200'
+      - series: 'wrfcoin_chain_liveness_window_start_timestamp_seconds{job="chain-ops-exporter", instance="b:9202"}'
+        values: '8800x200'
+      - series: 'wrfcoin_chain_liveness_window_complete{job="chain-ops-exporter", instance="b:9202"}'
+        values: '1x200'
+    alert_rule_test:
+      - {eval_time: 170m, alertname: ChainLivenessWindowTooShort, exp_alerts: []}
+      - eval_time: 190m
+        alertname: ChainLivenessWindowTooShort
+        exp_alerts:
+          - exp_labels: {severity: critical, service: chain-ops, job: chain-ops-exporter, instance: "b:9202"}
+            exp_annotations:
+              summary: "chain-ops-exporter look-back covers under 65 minutes of chain time (chain-ops-exporter)"
+              description: "A station that stops completely would never page. Raise LIVENESS_LOOKBACK_BLOCKS (blocks are faster than the 77 s it was sized for)."
+
+  # Optional probes: site stops answering at t=6m (6m hold), registrar at t=3m (2m hold).
+  - interval: 1m
+    input_series:
+      - series: 'probe_success{job="wrfcoin-public-web-api", instance="https://site.example/api"}'
+        values: '1x5 0x20'
+      - series: 'probe_success{job="wrfcoin-registrar-health", instance="http://wrfcoin-station-registrar:8095/health"}'
+        values: '1x2 0x20'
+    alert_rule_test:
+      - {eval_time: 11m, alertname: PublicWebsiteDown, exp_alerts: []}
+      - eval_time: 12m
+        alertname: PublicWebsiteDown
+        exp_alerts:
+          - exp_labels: {severity: critical, service: website, job: wrfcoin-public-web-api, instance: "https://site.example/api"}
+            exp_annotations:
+              summary: "Public site check failing: https://site.example/api"
+              description: "Three probes in a row through public DNS, Cloudflare and the tunnel failed, or the page did not carry its marker. Runbook: website down (tunnel container, edge, frontend, backend in that order)."
+      - {eval_time: 4m, alertname: RegistrarHealthProbeFailed, exp_alerts: []}
+      - eval_time: 5m
+        alertname: RegistrarHealthProbeFailed
+        exp_alerts:
+          - exp_labels: {severity: critical, service: station-registrar, job: wrfcoin-registrar-health, instance: "http://wrfcoin-station-registrar:8095/health"}
+            exp_annotations:
+              summary: "Station registrar health probe failing: http://wrfcoin-station-registrar:8095/health"
+              description: "New stations cannot register. Runbook: registrar down."
+
+  # Sparse page-delivery failures (the critical route repeats once an hour): one page
+  # delivered at t=5m, then one FAILED page at t=20m and another at t=80m, nothing in
+  # between, then a page delivered at t=110m. The delivery heartbeat must stop at the
+  # first failure and STAY stopped through the quiet hour (quiet time is not recovery)
+  # while Watchdog keeps firing; only the successful delivery brings it back.
+  # Counters: notifications_total counts attempts, failed_total the failed ones.
+  - interval: 1m
+    input_series:
+      - series: 'alertmanager_notifications_total{job="alertmanager", instance="alertmanager:9093", integration="webhook"}'
+        values: '0x4 1x15 2x60 3x30 4x20'
+      - series: 'alertmanager_notifications_failed_total{job="alertmanager", instance="alertmanager:9093", integration="webhook", reason="other"}'
+        values: '0x4 0x15 1x60 2x30 2x20'
+      - series: 'up{job="alertmanager", instance="alertmanager:9093"}'
+        values: '1x130'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: AlertDeliveryHealthy
+        exp_alerts:
+          - exp_labels: {severity: heartbeat, service: delivery-heartbeat}
+            exp_annotations:
+              summary: "Page delivery heartbeat (firing while delivery works)"
+              description: "Routed only to heartbeat-relay. If the outside delivery check reports missing pings, pages are not being delivered."
+      - {eval_time: 23m, alertname: AlertDeliveryHealthy, exp_alerts: []}
+      - {eval_time: 60m, alertname: AlertDeliveryHealthy, exp_alerts: []}
+      - {eval_time: 79m, alertname: AlertDeliveryHealthy, exp_alerts: []}
+      - {eval_time: 105m, alertname: AlertDeliveryHealthy, exp_alerts: []}
+      - eval_time: 60m
+        alertname: Watchdog
+        exp_alerts:
+          - exp_labels: {severity: heartbeat, service: deadman}
+            exp_annotations:
+              summary: "Pager heartbeat (always firing by design)"
+              description: "Routed only to heartbeat-relay. If the outside watchdog check reports missing pings, this host's alerting is down."
+      - {eval_time: 22m, alertname: AlertDeliveryFailing, exp_alerts: []}
+      - eval_time: 30m
+        alertname: AlertDeliveryFailing
+        exp_alerts:
+          - exp_labels: {severity: critical, service: alerting, job: alertmanager, instance: "alertmanager:9093"}
+            exp_annotations:
+              summary: "Page delivery failed and no page has been delivered since"
+              description: "Pages may not be reaching anyone. Check docker logs wrfcoin-alert-receiver for FORWARD FAILED, and the receiver container's DNS (runbook: stale DNS)."
+      - eval_time: 105m
+        alertname: AlertDeliveryFailing
+        exp_alerts:
+          - exp_labels: {severity: critical, service: alerting, job: alertmanager, instance: "alertmanager:9093"}
+            exp_annotations:
+              summary: "Page delivery failed and no page has been delivered since"
+              description: "Pages may not be reaching anyone. Check docker logs wrfcoin-alert-receiver for FORWARD FAILED, and the receiver container's DNS (runbook: stale DNS)."
+      - eval_time: 115m
+        alertname: AlertDeliveryHealthy
+        exp_alerts:
+          - exp_labels: {severity: heartbeat, service: delivery-heartbeat}
+            exp_annotations:
+              summary: "Page delivery heartbeat (firing while delivery works)"
+              description: "Routed only to heartbeat-relay. If the outside delivery check reports missing pings, pages are not being delivered."
+      - {eval_time: 115m, alertname: AlertDeliveryFailing, exp_alerts: []}
+
+  # A delivery that fails once and is delivered by Alertmanager's retry in the same
+  # minute (attempts 2, failed 1) is not a broken pager.
+  - interval: 1m
+    input_series:
+      - series: 'alertmanager_notifications_total{job="alertmanager", instance="alertmanager:9093", integration="webhook"}'
+        values: '0x9 2x30'
+      - series: 'alertmanager_notifications_failed_total{job="alertmanager", instance="alertmanager:9093", integration="webhook", reason="other"}'
+        values: '0x9 1x30'
+      - series: 'up{job="alertmanager", instance="alertmanager:9093"}'
+        values: '1x40'
+    alert_rule_test:
+      - {eval_time: 30m, alertname: AlertDeliveryFailing, exp_alerts: []}
+      - eval_time: 30m
+        alertname: AlertDeliveryHealthy
+        exp_alerts:
+          - exp_labels: {severity: heartbeat, service: delivery-heartbeat}
+            exp_annotations:
+              summary: "Page delivery heartbeat (firing while delivery works)"
+              description: "Routed only to heartbeat-relay. If the outside delivery check reports missing pings, pages are not being delivered."
+
+  - interval: 1m
+    input_series:
+      - series: 'up{job="node-exporter", instance="node-exporter:9100"}'
+        values: '1x20'
+    alert_rule_test:
+      - {eval_time: 10m, alertname: AlertDeliveryHealthy, exp_alerts: []}
+      - eval_time: 16m
+        alertname: AlertmanagerMetricsMissing
+        exp_alerts:
+          - exp_labels: {severity: critical, service: alerting, job: alertmanager}
+            exp_annotations:
+              summary: "Prometheus cannot read Alertmanager's metrics"
+              description: "AlertDeliveryFailing is blind and the delivery heartbeat stops. Check the alertmanager container and the alertmanager scrape job."

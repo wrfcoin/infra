@@ -56,7 +56,19 @@ METRICS_SOURCES = {
     "wrfcoin-backend-health": ("external", "prom/blackbox-exporter /probe", None),
     "wrfcoin-service-health": ("external", "prom/blackbox-exporter /probe", None),
     "chain-ops-exporter": ("infra", "testnet/services/chain-ops-exporter/chain_ops_exporter.py", r"self\.path == ['\"]/metrics['\"]"),
+    "alertmanager": ("external", "prom/alertmanager image /metrics", None),
+    "wrfcoin-public-web": ("external", "prom/blackbox-exporter /probe", None),
+    "wrfcoin-public-web-api": ("external", "prom/blackbox-exporter /probe", None),
+    "wrfcoin-registrar-health": ("external", "prom/blackbox-exporter /probe", None),
 }
+# Blackbox jobs that deliberately probe the public site from outside the
+# compose network: their targets are public https URLs on these hosts only.
+EXTERNAL_PROBE_JOBS = {"wrfcoin-public-web": {"wrfcoin.com"}, "wrfcoin-public-web-api": {"wrfcoin.com"}}
+# Optional jobs (testnet/prometheus-scrape.optional/*.yml) are enabled per deployment by
+# copying them into prometheus-scrape.d/, which the repo ships without any *.yml. They may
+# target profile-gated services (that is why they are optional) and stay out of ServiceDown.
+OPTIONAL_DIR = f"{root}/testnet/prometheus-scrape.optional"
+ENABLED_DIR = f"{root}/testnet/prometheus-scrape.d"
 # Jobs whose failed scrape is NOT an outage (the /metrics route is token-gated
 # and the token can drift). They are kept out of ServiceDown, must have their
 # own non-paging alert on up == 0, and their service's /health must be probed.
@@ -81,6 +93,25 @@ for job in prom["scrape_configs"]:
     jobs[name] = (job, targets)
 if not jobs:
     problems.append("no scrape jobs parsed: every other check would be vacuous")
+
+optional_jobs = {}
+for fn in sorted(os.listdir(OPTIONAL_DIR)):
+    if not fn.endswith(".yml"):
+        continue
+    for job in (yaml.safe_load(open(os.path.join(OPTIONAL_DIR, fn), encoding="utf-8")) or {}).get("scrape_configs") or []:
+        name = job["job_name"]
+        if name in jobs or name in optional_jobs:
+            problems.append(f"optional job {name} ({fn}) duplicates another job")
+        optional_jobs[name] = (job, [t for sc in job.get("static_configs", []) for t in sc.get("targets", [])])
+if not optional_jobs:
+    problems.append("no optional jobs parsed from prometheus-scrape.optional/")
+if [f for f in os.listdir(ENABLED_DIR) if f.endswith(".yml")]:
+    problems.append("prometheus-scrape.d/ must ship with no *.yml (optional jobs are enabled per deployment)")
+if "/etc/prometheus/scrape.d/*.yml" not in (prom.get("scrape_config_files") or []):
+    problems.append("prometheus.testnet.yml must load /etc/prometheus/scrape.d/*.yml via scrape_config_files")
+prom_vols = [str(v) for v in compose["prometheus"].get("volumes") or []]
+if not any(v.startswith("./prometheus-scrape.d:/etc/prometheus/scrape.d") for v in prom_vols):
+    problems.append("prometheus must mount ./prometheus-scrape.d at /etc/prometheus/scrape.d")
 
 def service_ports(svc):
     """The ports the service itself listens on: the container side of `ports`,
@@ -109,12 +140,17 @@ def service_ports(svc):
     ports.update(re.findall(r"(?:localhost|127\.0\.0\.1):(\d{2,5})", health))
     return ports
 
-for name, (job, targets) in sorted(jobs.items()):
+for name, (job, targets) in sorted({**jobs, **optional_jobs}.items()):
     if name in NO_METRICS_ROUTE:
         problems.append(f"{name}: scraped, but {NO_METRICS_ROUTE[name]}")
     if not targets:
         problems.append(f"{name}: no static targets")
     for target in targets:
+        if name in EXTERNAL_PROBE_JOBS:
+            host = re.sub(r"^https://", "", target).split("/")[0]
+            if not target.startswith("https://") or host not in EXTERNAL_PROBE_JOBS[name]:
+                problems.append(f"{name}: target {target} is not an https URL on {sorted(EXTERNAL_PROBE_JOBS[name])}")
+            continue
         # blackbox: the probed URL is the target; the scrape goes to the exporter.
         address = re.sub(r"^https?://", "", target).split("/")[0]
         host, _, port = address.partition(":")
@@ -122,7 +158,7 @@ for name, (job, targets) in sorted(jobs.items()):
             problems.append(f"{name}: target {target}: {host} is not a service in docker-compose.testnet.yml")
             continue
         profiles = compose[host].get("profiles") or []
-        if profiles and host not in PROFILED_TARGETS_ALLOWED:
+        if profiles and host not in PROFILED_TARGETS_ALLOWED and name not in optional_jobs:
             problems.append(f"{name}: target {host} only runs under profile(s) {profiles}; scraping it pages whenever they are off")
         if port and port not in service_ports(host):
             problems.append(f"{name}: target port {port} is not a port {host} uses ({sorted(service_ports(host))})")

@@ -1,0 +1,36 @@
+# Optional: the public website through its real path (public DNS, Cloudflare,
+# tunnel, edge, frontend; plus one cheap backend read). Each target every 2 min:
+# 1 read/min on the site in total. Enable only on the host that serves the site.
+# Alert: PublicWebsiteDown. Both modules require a body marker, so a 200 from a
+# broken page or API does not count. Also tests this host's container DNS.
+scrape_configs:
+  - job_name: wrfcoin-public-web
+    metrics_path: /probe
+    scrape_interval: 2m
+    scrape_timeout: 15s
+    params:
+      module: [http_2xx_public]
+    static_configs:
+      - targets: ["https://wrfcoin.com/"]
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox-exporter:9115
+  - job_name: wrfcoin-public-web-api
+    metrics_path: /probe
+    scrape_interval: 2m
+    scrape_timeout: 15s
+    params:
+      module: [http_2xx_public_json]
+    static_configs:
+      - targets: ["https://wrfcoin.com/api/earnings/leaderboard?role=producer&period=all&limit=1"]
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox-exporter:9115
