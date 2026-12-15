@@ -711,13 +711,14 @@
 
 	# Public supply reads for listing sites (CoinMarketCap / CoinGecko Annex C, backend
 	# public-supply-routes.ts): bare JSON numbers in whole WRF computed directly from chain state
-	# (/transactions/stake/metrics, never the backend DB). EXACTLY these two paths, GET only, no
-	# query string, case-sensitive anchored regex. The backend shares a 30 s single-flight snapshot,
-	# applies its own 30/min limiter, and answers 404 until PUBLIC_SUPPLY_READ_ENABLED=true. Same
-	# default-OFF gate and public_read limiter.
+	# (/network/info supply_base_units.in_existence for /total on mainnet, /transactions/stake/metrics
+	# for /circulating and chain 888 fallback, protocol ceiling 21000000 for /max — never the backend
+	# DB). EXACTLY these three paths, GET only, no query string, case-sensitive anchored regex. The
+	# backend shares a 30 s single-flight snapshot, applies its own 30/min limiter, and answers 404
+	# until PUBLIC_SUPPLY_READ_ENABLED=true. Same default-OFF gate and public_read limiter.
 	@public_readonly_supply {
 		method GET
-		path_regexp ^/api/public/supply/(total|circulating)$
+		path_regexp ^/api/public/supply/(total|circulating|max)$
 		vars {env.PUBLIC_READONLY_API} on
 		expression `{query} == ""`
 	}
@@ -1827,7 +1828,7 @@
 		# is already counted by the onboarding zone above).
 		zone public_read {
 			match {
-				path /api/faucet/bond-grants /api/blockchain/* /api/weather/coverage-zones /api/build /api/capabilities /api/stations/* /api/weather/leaderboard /api/earnings/leaderboard /api/operators/c_*/profile /api/wallet/* /api/governance/* /api/public/balance/* /api/public/station-history/* /api/forecasters /api/forecasters/c_* /api/explorer/summary /api/proofs/* /api/network/nodes /api/competitions /api/competitions/* /api/notifications/config /api/calibration-certificates/station/* /api/forecast-verification/* /api/challenges /api/challenges/* /api/duels /api/duels/* /api/forecasts/* /api/bucket-forecasts/* /api/bond-admission/recent /api/claim-mailbox/claims/* /api/public/network-status /api/public/supply/total /api/public/supply/circulating /api/station-registrar/requests/*
+				path /api/faucet/bond-grants /api/blockchain/* /api/weather/coverage-zones /api/build /api/capabilities /api/stations/* /api/weather/leaderboard /api/earnings/leaderboard /api/operators/c_*/profile /api/wallet/* /api/governance/* /api/public/balance/* /api/public/station-history/* /api/forecasters /api/forecasters/c_* /api/explorer/summary /api/proofs/* /api/network/nodes /api/competitions /api/competitions/* /api/notifications/config /api/calibration-certificates/station/* /api/forecast-verification/* /api/challenges /api/challenges/* /api/duels /api/duels/* /api/forecasts/* /api/bucket-forecasts/* /api/bond-admission/recent /api/claim-mailbox/claims/* /api/public/network-status /api/public/supply/total /api/public/supply/circulating /api/public/supply/max /api/station-registrar/requests/*
 			}
 			key {client_ip}
 			events 30
