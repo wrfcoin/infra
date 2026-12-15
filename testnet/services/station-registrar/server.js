@@ -71,6 +71,7 @@ function loadConfig(env = process.env) {
     stopFile: env.STATION_REGISTRAR_STOP_FILE || '',
     chainId: env.WRFCOIN_CHAIN_ID || '',
     networkId: env.WRFCOIN_NETWORK_ID || '',
+    allowMainnet: env.STATION_REGISTRAR_ALLOW_MAINNET === 'true',
     genesisHash: (env.STATION_REGISTRAR_GENESIS_HASH || '').toLowerCase(),
     cli: env.STATION_REGISTRAR_CLI || 'wrfcoin',
     keyFile: env.STATION_REGISTRAR_KEY_FILE || '',
@@ -272,7 +273,9 @@ function createService({
   // proxy every request would be keyed on the proxy's own address, so the
   // per-address limit would become one shared limit for everyone: refuse instead.
   function configured() {
-    return Boolean(config.chainId && config.networkId === 'testnet' && HEX64.test(config.genesisHash)
+    const networkAllowed = config.networkId === 'testnet'
+      || (config.networkId === 'mainnet' && config.allowMainnet);
+    return Boolean(/^[0-9A-Za-z_-]{1,32}$/.test(config.chainId) && networkAllowed && HEX64.test(config.genesisHash)
       && config.keyFile && config.stateFile && config.nodeToken && config.ipSalt.length >= 16
       && config.trustedProxies.length > 0);
   }

@@ -159,6 +159,34 @@ test('switched off, misconfigured, or off testnet: nothing runs', async () => {
     assert.equal(h.state.calls.length, 0);
     await h.close();
   }
+  const mainnetAllowed = loadConfig({
+    BOND_ADMISSION_ENABLED: 'true',
+    BOND_ADMISSION_ALLOW_MAINNET: 'true',
+    WRFCOIN_CHAIN_ID: '001',
+    WRFCOIN_NETWORK_ID: 'mainnet',
+    BOND_ADMISSION_KEY_FILE: '/run/secrets/synthetic-admission.seed',
+    BOND_ADMISSION_IP_SALT: 'synthetic-test-salt-0123456789',
+  });
+  assert.equal(mainnetAllowed.chainId, '001');
+  assert.equal(mainnetAllowed.networkId, 'mainnet');
+  assert.equal(mainnetAllowed.allowMainnet, true);
+  const mh = await harness({ cfg: mainnetAllowed });
+  try {
+    const a = node(1);
+    a.summary.chain_id = '001';
+    a.summary.network_id = 'mainnet';
+    a.body.peerSignature = crypto.sign(null, admissionPeerMessage({
+      chainId: '001', networkId: 'mainnet', authorizationHash: a.summary.authorization_hash, multiaddr: a.body.multiaddr,
+    }), seedKey(1)).toString('hex');
+    mh.state.peers = [visible(a.peerId)];
+    mh.state.probe = (addr) => ({ ok: true, data: { reachable: true, peer_id: addr.split('/p2p/')[1], chain_id: '001', network_id: 'mainnet', genesis_hash: GENESIS } });
+    const res = await mh.post(a.body);
+    assert.equal(res.status, 200);
+    assert.equal(mh.state.calls[0][mh.state.calls[0].indexOf('--chain-id') + 1], '001');
+    assert.equal(mh.state.calls[0][mh.state.calls[0].indexOf('--network-id') + 1], 'mainnet');
+  } finally {
+    await mh.close();
+  }
 });
 
 test('request shape, address and peer proof are checked before the node is asked', async () => {

@@ -216,6 +216,76 @@ test('not configured is refused', async () => {
   });
   const m = setup({ WRFCOIN_NETWORK_ID: 'mainnet' });
   assert.equal(m.service.configured(), false);
+  const mOptIn = setup({
+    WRFCOIN_CHAIN_ID: '001',
+    WRFCOIN_NETWORK_ID: 'mainnet',
+    STATION_REGISTRAR_ALLOW_MAINNET: 'true',
+  });
+  assert.equal(mOptIn.service.configured(), true);
+  assert.equal(mOptIn.config.chainId, '001');
+  assert.equal(mOptIn.config.networkId, 'mainnet');
+});
+
+test('mainnet opt-in preserves opaque chain id 001 end-to-end through owner proof and signing', async () => {
+  const s = setup({
+    WRFCOIN_CHAIN_ID: '001',
+    WRFCOIN_NETWORK_ID: 'mainnet',
+    STATION_REGISTRAR_ALLOW_MAINNET: 'true',
+  });
+  const { chain, node } = fakeNode();
+  chain.chainId = '001';
+  const origGet = node.get;
+  node.get = async (route) => {
+    if (route === '/network/info') {
+      return { status: 200, body: { ok: true, data: { chain_id: '001', network_id: 'mainnet', chain_height: chain.height } } };
+    }
+    return origGet(route);
+  };
+  const cliCalls = [];
+  const mainnetCli = async (args) => {
+    cliCalls.push(args);
+    const rowFile = args[args.indexOf('--row-file') + 1];
+    const r = JSON.parse(fs.readFileSync(rowFile, 'utf8'));
+    if (args.includes('--check')) {
+      return { ok: true, data: { station_id: r.station_id, owner_proof: 'valid' } };
+    }
+    const out = args[args.indexOf('--out') + 1];
+    const txid = crypto.createHash('sha256').update(`mainnet-${r.station_id}`).digest();
+    fs.writeFileSync(out, JSON.stringify({
+      chain_id: '001', network_id: 'mainnet',
+      transactions: [{ id: [...txid], station_id: r.station_id, submitted_at: Number(args[args.indexOf('--submitted-at') + 1]) }],
+    }));
+    return { ok: true, data: { signed: true, self_verified: true, station_id: r.station_id, transaction_id: txid.toString('hex') } };
+  };
+  const svc = createService({
+    config: s.config,
+    store: s.store,
+    node,
+    runCli: mainnetCli,
+    now: () => s.clock.now,
+    log: () => {},
+  });
+  const ownerAddr = owner();
+  const key = OWNER_KEYS.get(ownerAddr);
+  const stationId = policy.mobileStationId(ownerAddr, 0);
+  const sig = crypto.sign(
+    null,
+    policy.stationOwnershipMessage('001', 'mainnet', stationId, ownerAddr),
+    key.privateKey,
+  ).toString('hex');
+  await withServer(svc, async (base) => {
+    const res = await post(base, row(ownerAddr, {
+      station_id: stationId,
+      owner_pubkey: key.pubkey,
+      owner_signature: sig,
+    }));
+    assert.equal(res.status, 202, JSON.stringify(res.body));
+  });
+  s.clock.now += (policy.DAY_SECONDS + 1) * 1000;
+  const tickRes = await svc.tick();
+  assert.equal(tickRes.action, 'submitted');
+  assert.equal(cliCalls[0][cliCalls[0].indexOf('--chain-id') + 1], '001');
+  assert.equal(cliCalls[0][cliCalls[0].indexOf('--network-id') + 1], 'mainnet');
 });
 
 test('enabled with no trusted proxy is refused, never limited on the proxy address', async () => {

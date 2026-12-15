@@ -61,6 +61,7 @@ function loadConfig(env = process.env) {
     enabled: env.BOND_ADMISSION_ENABLED === 'true',
     chainId: env.WRFCOIN_CHAIN_ID || '',
     networkId: env.WRFCOIN_NETWORK_ID || '',
+    allowMainnet: env.BOND_ADMISSION_ALLOW_MAINNET === 'true',
     cli: env.BOND_ADMISSION_CLI || 'wrfcoin',
     keyFile: env.BOND_ADMISSION_KEY_FILE || '',
     nodeUrl: (env.BOND_ADMISSION_NODE_URL || 'http://127.0.0.1:8556').replace(/\/+$/, ''),
@@ -273,7 +274,10 @@ function createService({ config, store, runCli, readNode, now = () => new Date()
   let inFlight = 0;
 
   function configured() {
-    return config.chainId && config.networkId === 'testnet' && config.keyFile && config.ipSalt.length >= 16;
+    const networkAllowed = config.networkId === 'testnet'
+      || (config.networkId === 'mainnet' && config.allowMainnet);
+    return Boolean(/^[0-9A-Za-z_-]{1,32}$/.test(config.chainId) && networkAllowed
+      && config.keyFile && config.ipSalt.length >= 16);
   }
 
   async function withPacketDir(fn) {
