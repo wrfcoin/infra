@@ -1358,6 +1358,10 @@ services:
       # station's submit token or the platform contributor token. Behaviour-preserving: unset renders
       # `off`. Flipping to enforce is an owner decision after every live collector carries a token.
       WEATHER_SUBMIT_AUTH_MODE: ${WEATHER_SUBMIT_AUTH_MODE:-off}
+      # Single-writer selector for weather_temperature_daily_release (backend#149/#150).
+      # Empty/unset = legacy request-path writer (default, unchanged). Set to `onchain`
+      # when enabling the opt-in weather-daily-release worker profile so the API stays read-only.
+      WRFCOIN_WEATHER_DAILY_RELEASE_WRITER: ${WRFCOIN_WEATHER_DAILY_RELEASE_WRITER:-}
       # Admin operation config (backend#1329). Each admin route sends ONLY what is
       # configured here and ignores the request body; an unset/empty/invalid value
       # makes the route answer 503 CORE4_ADMIN_CONFIG_UNAVAILABLE (fails closed, no

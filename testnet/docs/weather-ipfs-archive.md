@@ -14,5 +14,10 @@ Render only, without env-file contents or daemon access:
 
 ```sh
 docker compose --env-file /dev/null -f testnet/docker-compose.testnet.yml -f testnet/docker-compose.weather-archive.yml --profile ipfs-storage --profile weather-archive config --no-interpolate
+docker compose --env-file /dev/null -f testnet/docker-compose.testnet.yml -f testnet/docker-compose.weather-daily-release.yml --profile weather-daily-release config --no-interpolate
 pytest -q scripts/tests/test_weather_archive_profile.py
 ```
+
+## Opt-in on-chain daily release materializer
+
+`testnet/docker-compose.weather-daily-release.yml` defines the separate, default-OFF `weather-daily-release` profile bundling `server/weather-daily-release-worker.ts` as `dist/weather_daily_release.cjs`. It reads finalized on-chain observations from the node's internal Reader-gated `/transactions/contributions/observations` cursor (requires a node release containing `core4#304`), enforces the `0.1°` cell and `5`-distinct-owner privacy rule, and writes immutable daily summaries into `weather_temperature_daily_release` while `weather-ipfs-archive` stays strictly read-only. Before enabling this profile on a host, apply backend migration `0051_weather_daily_release_cursor` and set `WRFCOIN_WEATHER_DAILY_RELEASE_WRITER=onchain` on `wrfcoin-backend` so only one writer to `weather_temperature_daily_release` is active.
