@@ -254,3 +254,18 @@ tests:
             exp_annotations:
               summary: "Station stale_station has had no on-chain reading for > 1 hour"
               description: "No ContributionReveal for registered station stale_station has landed on chain in over 1 hour (driven from chain data). Check weather-collector / weather-collector-multi logs, container DNS, and station submitter key approval."
+      - eval_time: 10m
+        alertname: StationOnChainScanLag
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: StationOnChainScanLag
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: weather-pipeline
+              job: chain-ops-exporter
+              instance: chain-ops-exporter:9202
+              station: lagging_station
+            exp_annotations:
+              summary: "chain-ops-exporter observation scan for lagging_station is lagging behind chain tip"
+              description: "wrfcoin_station_onchain_scan_lag_blocks for lagging_station has stayed > 0 for 15+ minutes, holding off StationOnChainReadingStale. Check chain-ops-exporter logs and node /transactions/contributions/{station}/observations latency."
