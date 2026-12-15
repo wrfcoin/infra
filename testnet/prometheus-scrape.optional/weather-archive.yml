@@ -3,7 +3,8 @@
 # (testnet/docker-compose.weather-archive.yml):
 #   cp testnet/prometheus-scrape.optional/weather-archive.yml testnet/prometheus-scrape.d/
 # Internal Docker network only (no host port). Alerts (all severity: warning):
-# WeatherDailyReleaseStale, WeatherArchiveSweepStale,
+# WeatherDailyReleaseStale (quiet on a fresh chain until the first non-null
+# daily release exists), WeatherArchiveSweepStale,
 # WeatherArchiveSweepFailing, WeatherArchiveScrapeDown.
 scrape_configs:
   - job_name: wrfcoin-weather-archive
