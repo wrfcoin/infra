@@ -18,6 +18,19 @@
    was checked in the last 10 minutes, so probing them measures exactly what
    users see, with no backend change.
 
+4. Chain liveness (opt-in: EXPORTER_CHECKS must include liveness), read from blocks (2026-12, after a collector lost its DNS
+   and stopped submitting for six days while Docker called it healthy):
+     - tip age: the newest block's own timestamp, so "no block for 10 min"
+       does not depend on the node's /metrics;
+     - producer turns: blocks since each seated producer's last block
+       (PRODUCER_ROSTER), so a producer whose signer is gone is seen on chain;
+     - station readings: chain time since each watched account's last
+       reading transaction (STATION_WATCH), and since any reading at all.
+   Ages are measured in chain time (tip timestamp minus the block holding the
+   reading), so a chain stall does not also page as "every station silent";
+   the stall pages once, as tip age. Liveness gauges are only served once the
+   look-back window is complete, so a fresh start cannot page on half a scan.
+
 Read-only: GETs only, with the node reader token (the same file Prometheus uses
 as its bearer token). The token is never logged. Standard library only, so the
 stock python image runs it with the script bind-mounted (no image build on a
@@ -35,6 +48,19 @@ Environment:
   POLL_INTERVAL_SECS       default 60
   MAX_BLOCK_READS_PER_POLL default 40 (node limiter is 100/min per IP)
   EXPORTER_PORT            default 9202
+  LIVENESS_LOOKBACK_BLOCKS default 96 (about 2 h at 77 s/block; must cover 1 h)
+  LIVENESS_MAX_READS_PER_POLL default 20 (added to the node-pay budget above)
+  PRODUCER_ROSTER          alias=<64-hex producer pubkey>,... (optional; set it
+                           only while turn-taking is on, or every non-producing
+                           seat reads as missing its turns)
+  STATION_WATCH            alias=<0x 40-hex account>,... (optional; the account
+                           that signs the station's reading transactions;
+                           WATCHED_STATIONS above watches by station id)
+  READING_TX_TYPES         default ContributionReveal (comma list)
+  EXPORTER_CHECKS          default node_pay,index,stations (liveness is opt-in): which checks run
+                           (a second chain's node with no backend or bonds yet
+                           runs liveness only; a check left out is not served,
+                           so it cannot trip ChainOpsExporterStale)
 """
 from __future__ import annotations
 
@@ -59,6 +85,16 @@ MAX_STATION_OBS_PAGES_PER_POLL = int(os.environ.get("MAX_STATION_OBS_PAGES_PER_P
 POLL_SECS = int(os.environ.get("POLL_INTERVAL_SECS", "60"))
 MAX_BLOCK_READS = int(os.environ.get("MAX_BLOCK_READS_PER_POLL", "40"))
 PORT = int(os.environ.get("EXPORTER_PORT", "9202"))
+LOOKBACK = int(os.environ.get("LIVENESS_LOOKBACK_BLOCKS", "96"))
+MAX_LIVE_READS = int(os.environ.get("LIVENESS_MAX_READS_PER_POLL", "20"))
+READING_TX_TYPES = frozenset(t.strip() for t in os.environ.get("READING_TX_TYPES", "ContributionReveal").split(",")
+                             if t.strip())
+ALL_CHECKS = ("node_pay", "index", "stations", "liveness")
+DEFAULT_CHECKS = "node_pay,index,stations"   # liveness is opt-in: a deployment that does not ask for it never pages on it
+CHECKS = tuple(c for c in ALL_CHECKS
+               if c in {x.strip() for x in os.environ.get("EXPORTER_CHECKS", DEFAULT_CHECKS).split(",")})
+_HEX64_LIVE = re.compile(r"^[0-9a-f]{64}$")
+_ADDR = re.compile(r"^0x[0-9a-f]{40}$")
 
 INDEX_SURFACES = (
     ("earnings", "/api/earnings/leaderboard?role=producer&period=all&limit=1"),
@@ -112,6 +148,54 @@ def parse_watched_stations(spec: str) -> list[tuple[str, str]]:
         seen_aliases.add(alias)
         stations.append((alias, station_id))
     return stations
+
+
+def parse_alias_list(spec: str, what: str, pattern: re.Pattern, normalise) -> list[tuple[str, str]]:
+    """'alias=value,...' -> [(alias, normalised value)]; refuses anything malformed or duplicated."""
+    out: list[tuple[str, str]] = []
+    for part in (spec or "").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        alias, sep, value = part.partition("=")
+        alias, value = alias.strip(), normalise(value.strip())
+        if not sep or not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", alias) or not pattern.match(value):
+            raise ValueError(f"invalid {what} entry: {part[:40]!r}")
+        if any(a == alias or v == value for a, v in out):
+            raise ValueError(f"duplicate {what} entry: {alias!r}")
+        out.append((alias, value))
+    return out
+
+
+def parse_roster(spec: str) -> list[tuple[str, str]]:
+    return parse_alias_list(spec, "PRODUCER_ROSTER", _HEX64_LIVE, lambda v: v.lower())
+
+
+def parse_station_accounts(spec: str) -> list[tuple[str, str]]:
+    return parse_alias_list(spec, "STATION_WATCH", _ADDR, lambda v: account_hex(v))
+
+
+def bytes32_hex(value: object) -> str | None:
+    """A 32-byte value as the API writes it (byte list or 64-hex string) -> lowercase hex; else None."""
+    if isinstance(value, list) and len(value) == 32 and all(isinstance(b, int) and 0 <= b < 256 for b in value):
+        return bytes(value).hex()
+    if isinstance(value, str) and _HEX64_LIVE.match(value.lower()):
+        return value.lower()
+    return None
+
+
+def block_time(value: object) -> float | None:
+    """Block timestamp: RFC 3339 string (chrono's serde form) or epoch seconds/milliseconds."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value) / 1000.0 if value > 1e11 else float(value)
+    if isinstance(value, str):
+        try:
+            return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            return None
+    return None
 
 
 def http_get(url: str, token: str | None = None, timeout: float = 10.0) -> tuple[int, object]:
@@ -171,9 +255,15 @@ class Exporter:
         get=None,
         clock=time.time,
         stations: list[tuple[str, str]] | None = None,
+        roster: list[tuple[str, str]] | None = None,
+        watch_accounts: list[tuple[str, str]] | None = None,
     ):
         self.bonds = bonds
         self.stations = list(stations or [])
+        self.roster = list(roster or [])
+        self.watch_accounts = list(watch_accounts or [])
+        # liveness: height -> (hash, timestamp, producer hex or None, reading senders), window heights only
+        self.live_blocks: dict[int, tuple[str, float, str | None, frozenset[str]]] = {}
         self.get = get or http_get
         self.clock = clock
         self.scan_epoch: int | None = None
@@ -183,9 +273,9 @@ class Exporter:
         started = clock()
         # Start the staleness clock at process start, so an exporter that never
         # succeeds still trips ChainOpsExporterStale instead of staying silent.
-        self.last_success = {"node_pay": started, "index": started, "stations": started}
-        self.errors = {"node_pay": 0, "index": 0, "stations": 0}
-        self.sections: dict[str, list[str]] = {"node_pay": [], "index": [], "stations": []}
+        self.last_success = {check: started for check in CHECKS}
+        self.errors = {check: 0 for check in CHECKS}
+        self.sections: dict[str, list[str]] = {check: [] for check in CHECKS}
         self.lock = threading.Lock()
 
     # -- node pay --------------------------------------------------------------------------------
@@ -390,6 +480,83 @@ class Exporter:
         return out
 
     # -- loop ------------------------------------------------------------------------------------
+    # -- chain liveness --------------------------------------------------------------------------
+    def _read_block(self, height: int, token: str) -> tuple[str, float, str | None, frozenset[str]]:
+        status, block = self.get(f"{NODE_URL}/chain/block/{height}", token)
+        if status != 200 or not isinstance(block, dict):
+            raise CollectError(f"node /chain/block/{height} answered {status}")
+        data = block.get("data", block) if isinstance(block.get("data"), dict) else block
+        ts = block_time(data.get("timestamp"))
+        if ts is None:
+            raise CollectError(f"block {height} has no readable timestamp")
+        senders = frozenset(account_hex(tx.get("sender")) for tx in (data.get("transactions") or [])
+                            if isinstance(tx, dict) and tx.get("type") in READING_TX_TYPES and tx.get("sender"))
+        producer = bytes32_hex(data.get("producer_pubkey"))
+        return str(data.get("hash", "")), ts, producer, senders
+
+    def collect_liveness(self, token: str) -> list[str]:
+        status, body = self.get(f"{NODE_URL}/blockchain", token)
+        try:
+            tip = int(body["data"]["height"])  # type: ignore[index]
+        except (TypeError, KeyError, ValueError):
+            raise CollectError(f"node /blockchain answered {status}")
+        start = max(1, tip - LOOKBACK + 1)
+        self.live_blocks = {h: v for h, v in self.live_blocks.items() if start <= h <= tip}
+        # The tip is re-read every poll: it is the block most likely to be replaced by a peer's.
+        self.live_blocks[tip] = self._read_block(tip, token)
+        reads = 1
+        for height in range(tip - 1, start - 1, -1):  # newest first: the freshest facts land first
+            if reads >= MAX_LIVE_READS:
+                break
+            if height not in self.live_blocks:
+                self.live_blocks[height] = self._read_block(height, token)
+                reads += 1
+        window = sorted(self.live_blocks)
+        complete = len(window) == tip - start + 1
+        tip_ts = self.live_blocks[tip][1]
+        out = [
+            metric("wrfcoin_chain_tip_height", tip),
+            metric("wrfcoin_chain_tip_timestamp_seconds", tip_ts),
+            metric("wrfcoin_chain_liveness_window_blocks", len(window)),
+            metric("wrfcoin_chain_liveness_window_complete", int(complete)),
+        ]
+        if not complete:
+            return out  # half a window would read as "producer missing" / "station silent"
+        window_ts = self.live_blocks[window[0]][1]
+        out.append(metric("wrfcoin_chain_liveness_window_start_timestamp_seconds", window_ts))
+
+        if self.roster:
+            out.append(metric("wrfcoin_chain_producer_roster_size", len(self.roster)))
+            for alias, pubkey in self.roster:
+                last = max((h for h in window if self.live_blocks[h][2] == pubkey), default=None)
+                since = tip - last if last is not None else len(window)
+                labels = {"producer": alias}
+                out.append(metric("wrfcoin_chain_producer_seen_in_window", int(last is not None), labels))
+                if last is not None:
+                    out.append(metric("wrfcoin_chain_producer_last_block_height", last, labels))
+                out.append(metric("wrfcoin_chain_producer_blocks_since_last", since, labels))
+                out.append(metric("wrfcoin_chain_producer_missed_turns", since // len(self.roster), labels))
+
+        def reading_age(account: str | None) -> tuple[float, bool]:
+            """Chain-time age of the newest reading (by one account, or any); unseen = at least the window."""
+            for h in reversed(window):
+                senders = self.live_blocks[h][3]
+                if (senders and account is None) or (account is not None and account in senders):
+                    return tip_ts - self.live_blocks[h][1], True
+            return tip_ts - window_ts, False
+
+        age, seen = reading_age(None)
+        out.append(metric("wrfcoin_chain_reading_age_seconds", age))
+        out.append(metric("wrfcoin_chain_reading_seen_in_window", int(seen)))
+        out.append(metric("wrfcoin_chain_reading_senders_in_window",
+                          len(set().union(*(self.live_blocks[h][3] for h in window)))))
+        for alias, account in self.watch_accounts:
+            age, seen = reading_age(account)
+            labels = {"station": alias}
+            out.append(metric("wrfcoin_chain_station_reading_age_seconds", age, labels))
+            out.append(metric("wrfcoin_chain_station_seen_in_window", int(seen), labels))
+        return out
+
     def poll_once(self) -> None:
         try:
             token = read_token()
@@ -397,14 +564,17 @@ class Exporter:
             for check in self.errors:
                 self.errors[check] += 1
             with self.lock:
-                self.sections = {"node_pay": [], "index": [], "stations": []}
+                self.sections = {check: [] for check in CHECKS}
             log(f"poll failed: {e}")
             return
         for check, fn in (
             ("node_pay", self.collect_node_pay),
             ("index", self.collect_index),
             ("stations", self.collect_stations),
+            ("liveness", self.collect_liveness),
         ):
+            if check not in self.sections:
+                continue
             try:
                 lines = fn(token)
             except Exception as e:  # noqa: BLE001 - one failing check must not stop the other
@@ -418,9 +588,8 @@ class Exporter:
 
     def render(self) -> str:
         with self.lock:
-            checks = ("node_pay", "index", "stations")
-            lines = [l for check in checks for l in self.sections[check]]
-            for check in checks:
+            lines = [l for check in CHECKS for l in self.sections[check]]
+            for check in CHECKS:
                 lines.append(metric("wrfcoin_chain_ops_exporter_last_success_timestamp_seconds",
                                     self.last_success[check], {"check": check}))
                 lines.append(metric("wrfcoin_chain_ops_exporter_errors_total", self.errors[check], {"check": check}))
@@ -454,15 +623,22 @@ def main() -> int:
     try:
         bonds = parse_house_bonds(os.environ.get("NODE_PAY_HOUSE_BONDS", ""))
         stations = parse_watched_stations(os.environ.get("WATCHED_STATIONS", ""))
+        roster = parse_roster(os.environ.get("PRODUCER_ROSTER", ""))
+        accounts = parse_station_accounts(os.environ.get("STATION_WATCH", ""))
     except ValueError as e:
         log(str(e))
         return 2
-    exporter = Exporter(bonds, stations=stations)
+    unknown = {x.strip() for x in os.environ.get("EXPORTER_CHECKS", DEFAULT_CHECKS).split(",") if x.strip()} - set(ALL_CHECKS)
+    if unknown or not CHECKS:
+        log(f"invalid EXPORTER_CHECKS (known: {', '.join(ALL_CHECKS)})")
+        return 2
+    exporter = Exporter(bonds, stations=stations, roster=roster, watch_accounts=accounts)
     server = serve(exporter)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     log(
         f"chain-ops exporter on :{PORT}, {len(bonds)} house bond(s), "
-        f"{len(stations)} watched station(s), poll {POLL_SECS}s"
+        f"{len(stations)} watched station(s), {len(roster)} producer(s), {len(accounts)} watched account(s), "
+        f"checks {','.join(CHECKS)}, poll {POLL_SECS}s"
     )
     while True:
         exporter.poll_once()

@@ -11,6 +11,7 @@ import importlib.util
 import os
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 
 PATH = Path(__file__).parents[2] / "testnet" / "services" / "chain-ops-exporter" / "chain_ops_exporter.py"
@@ -301,3 +302,166 @@ class StationsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# -- chain liveness (tip age, producer turns, station readings) ------------------------------------
+PK_A, PK_B, PK_C = "aa" * 32, "bb" * 32, "cc" * 32
+ST_1, ST_2 = "0x" + "11" * 20, "0x" + "22" * 20
+T0 = 1_767_000_000  # block 1's timestamp in these fixtures; 77 s per block like chain 888
+
+
+def live_block(h, producer=PK_A, readers=(), ts=None, ts_form="iso"):
+    ts = T0 + 77 * (h - 1) if ts is None else ts
+    stamp = {"iso": datetime.fromtimestamp(ts, timezone.utc).isoformat().replace("+00:00", "Z"),
+             "secs": ts, "ms": ts * 1000}[ts_form]
+    txs = [{"sender": "0x" + "00" * 20, "type": "Coinbase"}]
+    txs += [{"sender": r.upper().replace("0X", "0x"), "type": "ContributionReveal"} for r in readers]
+    txs += [{"sender": "0x" + "99" * 20, "type": "ContributionCommit"}]  # a commit is not a reading
+    return 200, {"ok": True, "data": {"height": h, "hash": f"{h:064x}", "timestamp": stamp,
+                                      "producer_pubkey": list(bytes.fromhex(producer)), "transactions": txs}}
+
+
+def live_routes(tip, producer_of=lambda h: (PK_A, PK_B, PK_C)[h % 3], readers_of=lambda h: (), **kw):
+    routes = {f"{N}/blockchain": (200, {"ok": True, "data": {"height": tip}})}
+    for h in range(1, tip + 1):
+        routes[f"{N}/chain/block/{h}"] = live_block(h, producer_of(h), readers_of(h), **kw)
+    return routes
+
+
+class LivenessTest(unittest.TestCase):
+    roster = [("a", PK_A), ("b", PK_B), ("c", PK_C)]
+    stations = [("one", ST_1), ("two", ST_2)]
+
+    def setUp(self):
+        self._saved = (exp.LOOKBACK, exp.MAX_LIVE_READS)
+        exp.LOOKBACK, exp.MAX_LIVE_READS = 48, 100
+
+    def tearDown(self):
+        exp.LOOKBACK, exp.MAX_LIVE_READS = self._saved
+
+    def run_live(self, routes, e=None):
+        e = e or exp.Exporter([], get=Fake(routes), roster=self.roster, watch_accounts=self.stations)
+        return e, values("\n".join(e.collect_liveness("t")))
+
+    def test_tip_timestamp_and_window(self):
+        for form in ("iso", "secs", "ms"):
+            _, v = self.run_live(live_routes(100, ts_form=form))
+            self.assertEqual(v["wrfcoin_chain_tip_height"], 100)
+            self.assertEqual(v["wrfcoin_chain_tip_timestamp_seconds"], T0 + 77 * 99, form)
+            self.assertEqual(v["wrfcoin_chain_liveness_window_blocks"], 48)
+            self.assertEqual(v["wrfcoin_chain_liveness_window_complete"], 1)
+            self.assertEqual(v["wrfcoin_chain_liveness_window_start_timestamp_seconds"], T0 + 77 * 52)
+
+    def test_rotating_producers_have_missed_no_turns(self):
+        _, v = self.run_live(live_routes(100))
+        for alias in ("a", "b", "c"):
+            self.assertEqual(v[f'wrfcoin_chain_producer_seen_in_window{{producer="{alias}"}}'], 1)
+            self.assertEqual(v[f'wrfcoin_chain_producer_missed_turns{{producer="{alias}"}}'], 0)
+        self.assertEqual(v["wrfcoin_chain_producer_roster_size"], 3)
+
+    def test_producer_whose_signer_stopped_shows_missed_turns(self):
+        # c (h % 3 == 2) last made h86; others cover its turns from then on.
+        def producer(h):
+            p = (PK_A, PK_B, PK_C)[h % 3]
+            return PK_A if p == PK_C and h > 86 else p
+        _, v = self.run_live(live_routes(100, producer_of=producer))
+        self.assertEqual(v['wrfcoin_chain_producer_last_block_height{producer="c"}'], 86)
+        self.assertEqual(v['wrfcoin_chain_producer_blocks_since_last{producer="c"}'], 14)
+        self.assertEqual(v['wrfcoin_chain_producer_missed_turns{producer="c"}'], 4)
+        self.assertEqual(v['wrfcoin_chain_producer_missed_turns{producer="a"}'], 0)
+
+    def test_producer_absent_from_whole_window(self):
+        _, v = self.run_live(live_routes(100, producer_of=lambda h: PK_A))
+        self.assertEqual(v['wrfcoin_chain_producer_seen_in_window{producer="b"}'], 0)
+        self.assertEqual(v['wrfcoin_chain_producer_blocks_since_last{producer="b"}'], 48)
+        self.assertNotIn('wrfcoin_chain_producer_last_block_height{producer="b"}', v)
+
+    def test_station_reading_age_is_chain_time(self):
+        # station one revealed at h90, station two never; tip h100.
+        _, v = self.run_live(live_routes(100, readers_of=lambda h: (ST_1,) if h == 90 else ()))
+        self.assertEqual(v['wrfcoin_chain_station_reading_age_seconds{station="one"}'], 77 * 10)
+        self.assertEqual(v['wrfcoin_chain_station_seen_in_window{station="one"}'], 1)
+        # unseen: at least the whole window (tip ts - first window block ts)
+        self.assertEqual(v['wrfcoin_chain_station_reading_age_seconds{station="two"}'], 77 * 47)
+        self.assertEqual(v['wrfcoin_chain_station_seen_in_window{station="two"}'], 0)
+        self.assertEqual(v["wrfcoin_chain_reading_age_seconds"], 77 * 10)
+        self.assertEqual(v["wrfcoin_chain_reading_senders_in_window"], 1)
+
+    def test_commit_alone_is_not_a_reading(self):
+        _, v = self.run_live(live_routes(100))
+        self.assertEqual(v["wrfcoin_chain_reading_seen_in_window"], 0)
+        self.assertEqual(v["wrfcoin_chain_reading_senders_in_window"], 0)
+
+    def test_incomplete_window_serves_no_verdicts(self):
+        exp.MAX_LIVE_READS = 10
+        e, v = self.run_live(live_routes(100))
+        self.assertEqual(v["wrfcoin_chain_liveness_window_complete"], 0)
+        self.assertEqual(v["wrfcoin_chain_liveness_window_blocks"], 10)
+        self.assertFalse([k for k in v if "producer" in k or "station" in k or "reading" in k])
+        # The window fills over later polls, newest first, and each block is read once.
+        # Each later poll re-reads the tip (1) and fills 9 more: 10 + 9 * 4 = 46 < 48, then complete.
+        for _ in range(4):
+            e, v = self.run_live(None, e)
+        self.assertEqual(v["wrfcoin_chain_liveness_window_complete"], 0)
+        e, v = self.run_live(None, e)
+        self.assertEqual(v["wrfcoin_chain_liveness_window_complete"], 1)
+        reads = [u for u in e.get.calls if "/chain/block/" in u]
+        self.assertEqual(len(reads), 48 + 5)  # every height once, plus the tip re-read on each later poll
+        self.assertEqual(len(set(reads)), 48)
+
+    def test_window_slides_and_drops_old_blocks(self):
+        e, _ = self.run_live(live_routes(100))
+        e.get = Fake(live_routes(101))
+        _, v = self.run_live(None, e)
+        self.assertEqual(min(e.live_blocks), 54)
+        self.assertEqual(max(e.live_blocks), 101)
+        self.assertEqual([u for u in e.get.calls if "/chain/block/" in u], [f"{N}/chain/block/101"])
+
+    def test_bad_block_raises(self):
+        routes = live_routes(100)
+        routes[f"{N}/chain/block/100"] = (200, {"ok": True, "data": {"height": 100, "transactions": []}})
+        with self.assertRaises(exp.CollectError):
+            self.run_live(routes)
+
+    def test_no_roster_no_stations_still_serves_tip_and_any_reading(self):
+        e = exp.Exporter([], get=Fake(live_routes(100)))
+        v = values("\n".join(e.collect_liveness("t")))
+        self.assertIn("wrfcoin_chain_tip_timestamp_seconds", v)
+        self.assertIn("wrfcoin_chain_reading_age_seconds", v)
+        self.assertFalse([k for k in v if "producer" in k or "station" in k])
+
+    def test_parsers(self):
+        self.assertEqual(exp.parse_roster(f"a={PK_A.upper()}"), [("a", PK_A)])
+        self.assertEqual(exp.parse_station_accounts(f"one={ST_1.upper().replace('0X', '0x')}"), [("one", ST_1)])
+        for bad in ("a=xyz", f"a={PK_A},a={PK_B}", f"a={PK_A},b={PK_A}", f"bad alias={PK_A}"):
+            with self.assertRaises(ValueError):
+                exp.parse_roster(bad)
+        with self.assertRaises(ValueError):
+            exp.parse_station_accounts("one=0x1234")
+
+
+class ChecksSelectionTest(unittest.TestCase):
+    def test_liveness_only_instance_serves_only_liveness(self):
+        os.environ["EXPORTER_CHECKS"] = "liveness"
+        try:
+            mod = importlib.util.module_from_spec(SPEC)
+            SPEC.loader.exec_module(mod)
+        finally:
+            del os.environ["EXPORTER_CHECKS"]
+        self.assertEqual(mod.CHECKS, ("liveness",))
+        e = mod.Exporter([], get=Fake(live_routes(60)))
+        e.poll_once()  # no token file: counts an error for liveness only
+        text = e.render()
+        self.assertIn('check="liveness"', text)
+        self.assertNotIn('check="node_pay"', text)
+        self.assertNotIn('check="index"', text)
+
+    def test_default_has_no_liveness(self):
+        os.environ.pop("EXPORTER_CHECKS", None)
+        mod = importlib.util.module_from_spec(SPEC)
+        SPEC.loader.exec_module(mod)
+        self.assertEqual(mod.CHECKS, ("node_pay", "index", "stations"))
+        e = mod.Exporter([], get=Fake(live_routes(60)))
+        e.poll_once()
+        self.assertNotIn('check="liveness"', e.render())
+        self.assertNotIn("wrfcoin_chain_tip", e.render())

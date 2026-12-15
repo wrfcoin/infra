@@ -1,0 +1,18 @@
+# Optional: station registrar liveness. Enable only where the station-registrar
+# profile runs. It has no /metrics; /health answers 200 while it serves (a stop
+# file still answers 200: that is a chosen pause, not an outage).
+# Alert: RegistrarHealthProbeFailed.
+scrape_configs:
+  - job_name: wrfcoin-registrar-health
+    metrics_path: /probe
+    params:
+      module: [http_2xx]
+    static_configs:
+      - targets: ["http://wrfcoin-station-registrar:8095/health"]
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox-exporter:9115
