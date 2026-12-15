@@ -432,6 +432,21 @@ groups:
           summary: "Station {{ $labels.station }} has had no on-chain reading for > 1 hour"
           description: "No ContributionReveal for registered station {{ $labels.station }} has landed on chain in over 1 hour (driven from chain data). Check weather-collector / weather-collector-multi logs, container DNS, and station submitter key approval."
 
+      # StationOnChainReadingStale holds off while the exporter is behind tip
+      # (scan_lag_blocks > 0). Alert if scan lag persists > 15m so a permanently
+      # lagging exporter cannot silently mask a stale station.
+      - alert: StationOnChainScanLag
+        expr: |
+          wrfcoin_station_onchain_scan_lag_blocks > 0
+          and on (job, instance, station) (wrfcoin_station_registered_active == 1)
+        for: 15m
+        labels:
+          severity: warning
+          service: weather-pipeline
+        annotations:
+          summary: "chain-ops-exporter observation scan for {{ $labels.station }} is lagging behind chain tip"
+          description: "wrfcoin_station_onchain_scan_lag_blocks for {{ $labels.station }} has stayed > 0 for 15+ minutes, holding off StationOnChainReadingStale. Check chain-ops-exporter logs and node /transactions/contributions/{station}/observations latency."
+
   # Chain liveness read from blocks by chain-ops-exporter (2026-12). A collector
   # once lost its container DNS and stopped submitting for six days while Docker
   # called it healthy; these rules watch the chain itself instead of processes.
