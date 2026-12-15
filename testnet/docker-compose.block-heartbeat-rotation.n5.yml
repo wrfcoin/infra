@@ -5,6 +5,6 @@
 services:
   block-heartbeat:
     environment:
-      BLOCK_HEARTBEAT_ROTATION: n5-node-a,producer-standby,mango-mini
+      BLOCK_HEARTBEAT_ROTATION: mango-mini,n5-node-a,producer-standby
       BLOCK_HEARTBEAT_SELF: n5-node-a
       BLOCK_HEARTBEAT_FALLBACK_STEP_SECONDS: ${BLOCK_HEARTBEAT_FALLBACK_STEP_SECONDS:-60}

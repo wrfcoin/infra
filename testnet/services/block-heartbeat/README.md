@@ -223,7 +223,7 @@ Env (all three seated producers run their own heartbeat against their own node):
 
 | Variable | Meaning |
 |---|---|
-| `BLOCK_HEARTBEAT_ROTATION` | Must be exactly `n5-node-a,producer-standby,mango-mini` (fixed roster order) |
+| `BLOCK_HEARTBEAT_ROTATION` | Must be exactly `mango-mini,n5-node-a,producer-standby`: sorted by producer_id, the order consensus turn order (core4 `producer_turn_order_v1`) uses. The heartbeat refuses to start on any other order |
 | `BLOCK_HEARTBEAT_SELF` | This host's roster id |
 | `BLOCK_HEARTBEAT_FALLBACK_STEP_SECONDS` | Fallback step per rank, default 60 (1-600) |
 | `BLOCK_HEARTBEAT_MAX_SKEW_SECONDS` | Refuse to mine if the tip timestamp is further than this in the future of the local clock, default 5 |
@@ -252,6 +252,10 @@ heartbeat logs (with a running `count`):
 - `parent_mismatch` when it is there and its parent is not the decided tip.
 
 None of these stops the block, which is already made. Where the parent must be bound, run nodes with compare-and-mine.
+
+**Roster source (follow-up).** The roster is a static, sorted env value today, which is right while the producer set
+is the genesis three. Once a producer-set change is scheduled, the heartbeat should read the roster from the node's
+producer set at tip + 1 (sorted by producer_id), not from env, so it can never disagree with consensus turn order.
 
 **Self-streak identity.** The guard walks back from the exact tip hash the decision used, by parent hash, never by
 height alone. Identity comes from `GET /chain/producers?limit=N`, a fixed-size entry per block (height, hash, parent,

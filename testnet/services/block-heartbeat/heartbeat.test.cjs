@@ -91,7 +91,7 @@ test('healthcheck requires recent successful production and rejects missing/corr
 
 // ---- Rotation mode (#1327) ----
 const rot = (self, extra = {}) => ({ ...fixture, WRFCOIN_MINER_ADDRESS: PINNED_ADDRESSES[self],
-    BLOCK_HEARTBEAT_ROTATION: 'n5-node-a,producer-standby,mango-mini', BLOCK_HEARTBEAT_SELF: self, ...extra });
+    BLOCK_HEARTBEAT_ROTATION: 'mango-mini,n5-node-a,producer-standby', BLOCK_HEARTBEAT_SELF: self, ...extra });
 
 test('legacy mode is unchanged when rotation env is unset', () => {
     assert.deepEqual(config(fixture), { intervalMs: 77000, host: 'wrfcoin-node', port: 8556,
@@ -109,7 +109,7 @@ test('rotation refuses payout mismatch and bad env', () => {
     assert.throws(() => config({ ...rot('n5-node-a'), WRFCOIN_MINER_ADDRESS: PINNED_ADDRESSES['mango-mini'] }), /pinned/);
     assert.throws(() => config({ ...rot('n5-node-a'), WRFCOIN_MINER_ADDRESS: fixture.WRFCOIN_MINER_ADDRESS }));
     assert.throws(() => config(rot('nobody')));
-    assert.throws(() => config({ ...rot('n5-node-a'), BLOCK_HEARTBEAT_ROTATION: 'mango-mini,n5-node-a,producer-standby' }));
+    assert.throws(() => config({ ...rot('n5-node-a'), BLOCK_HEARTBEAT_ROTATION: 'producer-standby,mango-mini,n5-node-a' }));
     assert.throws(() => config({ ...rot('n5-node-a'), BLOCK_HEARTBEAT_ROTATION: undefined }));
     assert.throws(() => config({ ...fixture, BLOCK_HEARTBEAT_SELF: 'n5-node-a' }));
     for (const bad of ['0', '601', 'x', '1.5']) {
@@ -122,33 +122,35 @@ test('rotation refuses payout mismatch and bad env', () => {
 const decideFor = (self, tip, ageS, tipMs = 1_000_000) => decide({ tip, tipMs, nowMs: tipMs + ageS * 1000,
     intervalMs: 77000, rotation: config(rot(self)).rotation });
 test('turn rule: owner of tip+1 mines at interval; non-owner waits', () => {
-    // tip 2 -> next 3 -> roster[0] = n5
-    assert.equal(decideFor('n5-node-a', 2, 76).action, 'wait');
-    assert.equal(decideFor('n5-node-a', 2, 77).action, 'mine');
+    // Sorted roster (consensus order): h % 3 == 0 -> mango-mini, 1 -> n5-node-a, 2 -> producer-standby.
+    // tip 2 -> next 3 -> roster[0] = mango
+    assert.equal(decideFor('mango-mini', 2, 76).action, 'wait');
+    assert.equal(decideFor('mango-mini', 2, 77).action, 'mine');
+    assert.equal(decideFor('n5-node-a', 2, 77).action, 'wait');
     assert.equal(decideFor('producer-standby', 2, 77).action, 'wait');
-    assert.equal(decideFor('mango-mini', 2, 77).action, 'wait');
-    // tip 3 -> next 4 -> roster[1] = ws
-    assert.equal(decideFor('producer-standby', 3, 77).action, 'mine');
-    assert.equal(decideFor('n5-node-a', 3, 77).action, 'wait');
-    // tip 4 -> next 5 -> roster[2] = mango
-    assert.equal(decideFor('mango-mini', 4, 77).action, 'mine');
+    // tip 3 -> next 4 -> roster[1] = n5
+    assert.equal(decideFor('n5-node-a', 3, 77).action, 'mine');
+    assert.equal(decideFor('producer-standby', 3, 77).action, 'wait');
+    // tip 4 -> next 5 -> roster[2] = ws
+    assert.equal(decideFor('producer-standby', 4, 77).action, 'mine');
+    assert.equal(decideFor('mango-mini', 4, 77).action, 'wait');
 });
 test('fallback ranks: rank 1 at +step, rank 2 at +2*step, never both within one step', () => {
-    // next 3 owned by n5; ws rank 1, mango rank 2
-    assert.equal(decideFor('producer-standby', 2, 136).action, 'wait');
-    assert.equal(decideFor('producer-standby', 2, 137).action, 'mine');
-    assert.equal(decideFor('mango-mini', 2, 137).action, 'wait');
-    assert.equal(decideFor('mango-mini', 2, 196).action, 'wait');
-    assert.equal(decideFor('mango-mini', 2, 197).action, 'mine');
-    assert.equal(decideFor('producer-standby', 2, 137).rank, 1);
-    assert.equal(decideFor('mango-mini', 2, 137).rank, 2);
-    // wrap-around: next 5 owned by mango; n5 rank 1, ws rank 2
-    assert.equal(decideFor('n5-node-a', 4, 137).action, 'mine');
-    assert.equal(decideFor('producer-standby', 4, 137).action, 'wait');
-    assert.equal(decideFor('producer-standby', 4, 197).action, 'mine');
+    // next 3 owned by mango; n5 rank 1, ws rank 2
+    assert.equal(decideFor('n5-node-a', 2, 136).action, 'wait');
+    assert.equal(decideFor('n5-node-a', 2, 137).action, 'mine');
+    assert.equal(decideFor('producer-standby', 2, 137).action, 'wait');
+    assert.equal(decideFor('producer-standby', 2, 196).action, 'wait');
+    assert.equal(decideFor('producer-standby', 2, 197).action, 'mine');
+    assert.equal(decideFor('n5-node-a', 2, 137).rank, 1);
+    assert.equal(decideFor('producer-standby', 2, 137).rank, 2);
+    // wrap-around: next 5 owned by ws (last); mango rank 1, n5 rank 2
+    assert.equal(decideFor('mango-mini', 4, 137).action, 'mine');
+    assert.equal(decideFor('n5-node-a', 4, 137).action, 'wait');
+    assert.equal(decideFor('n5-node-a', 4, 197).action, 'mine');
     // For every age, at most one non-owner is eligible within any single step window after the owner
     for (let age = 77; age < 400; age++) {
-        const ready = ['n5-node-a', 'producer-standby', 'mango-mini']
+        const ready = ['mango-mini', 'n5-node-a', 'producer-standby']
             .filter((id) => decideFor(id, 2, age).action === 'mine').length;
         if (age < 137) assert.equal(ready, 1);
         else if (age < 197) assert.equal(ready, 2); // owner (still mining) + rank 1 only
@@ -177,13 +179,13 @@ async function rotationRun({ self, tip, ageS, results = [{ status: 201, height: 
 }
 
 test('rotation loop: owner mines and logs only status/height; non-owner does not call mine', async () => {
-    const owner = await rotationRun({ self: 'n5-node-a', tip: 2, ageS: 80,
+    const owner = await rotationRun({ self: 'mango-mini', tip: 2, ageS: 80,
         results: [{ status: 201, height: 3, token: 'MUST-NOT-LOG' }] });
     assert.equal(owner.mined, 2); // two ticks, tip stays stale in this stub
     assert.deepEqual(owner.logs[0], { status: 201, height: 3 });
     // Logs carry only status, height and the audit's own fields; never anything from the response body.
     assert.ok(owner.logs.every((r) => !('token' in r) && Object.keys(r).every((k) => ['status', 'height', 'expected', 'count'].includes(k))));
-    const waiter = await rotationRun({ self: 'mango-mini', tip: 2, ageS: 80 });
+    const waiter = await rotationRun({ self: 'n5-node-a', tip: 2, ageS: 80 });
     assert.equal(waiter.mined, 0);
     assert.equal(waiter.logs.length, 0);
     assert.ok(waiter.touched > 0);
@@ -405,15 +407,15 @@ test('bounded reads: an oversized tip summary is dropped, and the summary must n
     assert.equal((await readHeaderEntry(at, 9)).producer, PINNED_PUBKEYS['mango-mini']);
 });
 test('fallback overlap (documented): with gossip delayed past the step, two producers can build on the same parent', async () => {
-    // next = 3 is n5's turn and n5 is down. At 400 s every rank is eligible: ws (rank 1) mines on P.
-    // If ws's block has not reached Mango yet, Mango (rank 2) still sees P and also builds on P: two children of
+    // next = 3 is Mango's turn and Mango is down. At 400 s every rank is eligible: n5 (rank 1) mines on P.
+    // If n5's block has not reached ws yet, ws (rank 2) still sees P and also builds on P: two children of
     // one parent. Compare-and-mine cannot stop it (both parents are real tips); fork choice (taller wins, first
-    // seen on a tie) keeps one and the other is dropped. With gossip inside the step, Mango sees the new tip.
-    const ws = await loop('producer-standby', { tips: [tipAt(2, 'p')] });
-    const mangoDelayed = await loop('mango-mini', { tips: [tipAt(2, 'p')] });
-    assert.deepEqual(ws.parents, mangoDelayed.parents);
-    const mangoInTime = await loop('mango-mini', { tips: [{ tip: 3, tipMs: 1_000_000 + 400_000, hash: 'w'.repeat(64) }] });
-    assert.deepEqual(mangoInTime.parents, []); // ws's block is fresh, and next = 4 is ws's own turn, not Mango's
+    // seen on a tie) keeps one and the other is dropped. With gossip inside the step, ws sees the new tip.
+    const n5 = await loop('n5-node-a', { tips: [tipAt(2, 'p')] });
+    const wsDelayed = await loop('producer-standby', { tips: [tipAt(2, 'p')] });
+    assert.deepEqual(n5.parents, wsDelayed.parents);
+    const wsInTime = await loop('producer-standby', { tips: [{ tip: 3, tipMs: 1_000_000 + 400_000, hash: 'w'.repeat(64) }] });
+    assert.deepEqual(wsInTime.parents, []); // n5's block is fresh, and next = 4 is n5's own turn, not ws's
 });
 test('health transition: after the third failed mine, health expires 3 intervals + 10 s after the last refresh', async (t) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'heartbeat-rot-health-'));
@@ -539,4 +541,15 @@ test('readProducerEntries reads the fixed-size, hash-bound /chain/producers shap
     assert.deepEqual(await readProducerEntries({ host: '127.0.0.1', port: server.address().port }, 2), [
         { height: 7, hash: 'cd'.repeat(32), prev: 'ef'.repeat(32), producer: '' },
         { height: 8, hash: 'ab'.repeat(32), prev: 'cd'.repeat(32), producer: PINNED_PUBKEYS['mango-mini'] }]);
+});
+
+test('the roster is the consensus order: sorted by producer_id; an unsorted roster refuses to start', () => {
+    assert.deepEqual(ROSTER, ['mango-mini', 'n5-node-a', 'producer-standby']);
+    assert.deepEqual(ROSTER, [...ROSTER].sort());
+    for (const order of ['n5-node-a,producer-standby,mango-mini', 'producer-standby,n5-node-a,mango-mini',
+        'mango-mini,producer-standby,n5-node-a']) {
+        assert.throws(() => config(rot('n5-node-a', { BLOCK_HEARTBEAT_ROTATION: order })), /sorted by producer_id/);
+    }
+    assert.throws(() => config(rot('n5-node-a', { BLOCK_HEARTBEAT_ROTATION: 'mango-mini,n5-node-a' })), /invalid rotation roster/);
+    assert.equal(config(rot('n5-node-a')).rotation.roster.join(','), 'mango-mini,n5-node-a,producer-standby');
 });

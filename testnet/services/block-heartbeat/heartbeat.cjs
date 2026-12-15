@@ -6,10 +6,13 @@ const { performance } = require('node:perf_hooks');
 
 const HEALTH_FILE = '/tmp/block-heartbeat-health.json';
 
-// Rotation roster: fixed order, mirrors core4 genesis_producer_pins.rs PAYOUT_ADDRESSES
-// (verified against origin/main). A host may only ever mine to its OWN pinned address;
-// anything else is WrongPayoutAddress and the block is refused by every node.
-const ROSTER = ['n5-node-a', 'producer-standby', 'mango-mini'];
+// Rotation roster, sorted by producer_id: the order consensus turn order (core4 producer_turn_order_v1) uses, because
+// the state root commits members in id order only. Height h belongs to ROSTER[h % 3]. Addresses and keys mirror core4
+// genesis_producer_pins.rs. A host may only ever mine to its OWN pinned address; anything else is
+// WrongPayoutAddress and the block is refused by every node.
+const ROSTER = ['mango-mini', 'n5-node-a', 'producer-standby'];
+const isSorted = (ids) => ids.every((id, i) => i === 0 || ids[i - 1] < id);
+if (!isSorted(ROSTER)) throw new Error('ROSTER must be sorted by producer_id');
 const PINNED_ADDRESSES = {
     'n5-node-a': '0x680d51f7543ca70029866956376306d47ce60ed0',
     'producer-standby': '0x39ee2e595a55c71256282fe5c42a398594985b1a',
@@ -50,6 +53,8 @@ function config(env = process.env) {
         'BLOCK_HEARTBEAT_MAX_SELF_STREAK'];
     const requested = rotationVars.some((name) => env[name] !== undefined && env[name] !== '');
     if (!requested) return settings; // legacy mode: byte-for-byte unchanged
+    const roster = (env.BLOCK_HEARTBEAT_ROTATION || '').split(',');
+    if (!isSorted(roster)) throw new Error('rotation roster must be sorted by producer_id (consensus turn order)');
     if (env.BLOCK_HEARTBEAT_ROTATION !== ROSTER.join(',')) throw new Error('invalid rotation roster');
     const self = env.BLOCK_HEARTBEAT_SELF;
     if (!ROSTER.includes(self)) throw new Error('invalid rotation self');

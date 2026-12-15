@@ -103,7 +103,7 @@ services:
       WRFCOIN_OPERATOR_TOKEN: ${WRFCOIN_OPERATOR_TOKEN:?WRFCOIN_OPERATOR_TOKEN must be set}
       WRFCOIN_MINER_ADDRESS: '0x39ee2e595a55c71256282fe5c42a398594985b1a'
       BLOCK_HEARTBEAT_INTERVAL_SECONDS: ${BLOCK_HEARTBEAT_INTERVAL_SECONDS:-77}
-      BLOCK_HEARTBEAT_ROTATION: n5-node-a,producer-standby,mango-mini
+      BLOCK_HEARTBEAT_ROTATION: mango-mini,n5-node-a,producer-standby
       BLOCK_HEARTBEAT_SELF: producer-standby
       BLOCK_HEARTBEAT_FALLBACK_STEP_SECONDS: ${BLOCK_HEARTBEAT_FALLBACK_STEP_SECONDS:-60}
       # Never extend a run of this host's own blocks: an isolated ws/Mango forks by at most one block.
@@ -148,7 +148,7 @@ services:
       WRFCOIN_OPERATOR_TOKEN: ${WRFCOIN_OPERATOR_TOKEN:?WRFCOIN_OPERATOR_TOKEN must be set}
       WRFCOIN_MINER_ADDRESS: '0xc536d2026661522cb8631b3c723d4af43784a990'
       BLOCK_HEARTBEAT_INTERVAL_SECONDS: ${BLOCK_HEARTBEAT_INTERVAL_SECONDS:-77}
-      BLOCK_HEARTBEAT_ROTATION: n5-node-a,producer-standby,mango-mini
+      BLOCK_HEARTBEAT_ROTATION: mango-mini,n5-node-a,producer-standby
       BLOCK_HEARTBEAT_SELF: mango-mini
       BLOCK_HEARTBEAT_FALLBACK_STEP_SECONDS: ${BLOCK_HEARTBEAT_FALLBACK_STEP_SECONDS:-60}
       # Never extend a run of this host's own blocks: an isolated ws/Mango forks by at most one block.
