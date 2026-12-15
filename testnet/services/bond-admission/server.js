@@ -30,6 +30,15 @@ const { createMemoryStore, createRedisStore } = require('./store');
 
 const MAX_BODY_BYTES = 48 * 1024;
 const HEX64 = /^[0-9a-f]{64}$/;
+const ENV_NAME = /^[A-Z_][A-Z0-9_]*$/;
+const DEFAULT_HSM_PIN_ENV = 'WRFCOIN_HSM_PIN';
+const FORBIDDEN_PIN_ENVS = new Set([
+  'BOND_ADMISSION_READER_TOKEN',
+  'WRFCOIN_READER_TOKEN',
+  'BOND_ADMISSION_IP_SALT',
+  'REDIS_URL',
+  'REDIS_PASSWORD',
+]);
 
 class AdmissionError extends Error {
   constructor(status, code, message, extra = {}) {
@@ -62,9 +71,14 @@ function loadConfig(env = process.env) {
     chainId: env.WRFCOIN_CHAIN_ID || '',
     networkId: env.WRFCOIN_NETWORK_ID || '',
     genesisHash: normalizeHex(env.BOND_ADMISSION_GENESIS_HASH || ''),
+    mainnetBlockOne: (env.BOND_ADMISSION_MAINNET_BLOCK_ONE || '').trim(),
     allowMainnet: env.BOND_ADMISSION_ALLOW_MAINNET === 'true',
     cli: env.BOND_ADMISSION_CLI || 'wrfcoin',
     keyFile: env.BOND_ADMISSION_KEY_FILE || '',
+    hsmModule: (env.BOND_ADMISSION_PKCS11_MODULE || '').trim(),
+    hsmTokenLabel: (env.BOND_ADMISSION_HSM_TOKEN_LABEL || '').trim(),
+    hsmKeyLabel: (env.BOND_ADMISSION_HSM_KEY_LABEL || '').trim(),
+    hsmPinEnv: (env.BOND_ADMISSION_HSM_PIN_ENV || DEFAULT_HSM_PIN_ENV).trim(),
     nodeUrl: (env.BOND_ADMISSION_NODE_URL || 'http://127.0.0.1:8556').replace(/\/+$/, ''),
     readerToken: env.BOND_ADMISSION_READER_TOKEN || '',
     ipSalt: env.BOND_ADMISSION_IP_SALT || '',
@@ -200,10 +214,19 @@ function addressHash(salt, address) {
   return crypto.createHmac('sha256', salt).update(address).digest('hex');
 }
 
-// The CLI gets PATH and HOME only: never this service's tokens or salt.
-function cliEnv(env = process.env) {
+function isValidPinEnvName(name) {
+  return typeof name === 'string' && ENV_NAME.test(name) && !FORBIDDEN_PIN_ENVS.has(name);
+}
+
+// The CLI gets PATH and HOME only (plus the named HSM PIN env var on mainnet):
+// never this service's tokens, salt, or Redis URL.
+function cliEnv(env = process.env, extraNames = []) {
   const out = {};
-  for (const name of ['PATH', 'HOME']) if (env[name]) out[name] = env[name];
+  const allow = ['PATH', 'HOME'];
+  for (const name of extraNames) {
+    if (isValidPinEnvName(name)) allow.push(name);
+  }
+  for (const name of allow) if (env[name]) out[name] = env[name];
   return out;
 }
 
@@ -219,9 +242,9 @@ function parseCliOutput(stdout) {
   return { ok: false, message: typeof message === 'string' ? message.slice(0, 300) : 'CLI refused' };
 }
 
-function createCliRunner(cli, { timeoutMs = 60000 } = {}) {
+function createCliRunner(cli, { timeoutMs = 60000, extraEnv = [] } = {}) {
   return (args) => new Promise((resolve) => {
-    execFile(cli, ['--json', ...args], { env: cliEnv(), timeout: timeoutMs, maxBuffer: 512 * 1024 }, (error, stdout) => {
+    execFile(cli, ['--json', ...args], { env: cliEnv(process.env, extraEnv), timeout: timeoutMs, maxBuffer: 512 * 1024 }, (error, stdout) => {
       const parsed = parseCliOutput(stdout || '');
       if (!error && parsed.ok) return resolve(parsed);
       resolve(parsed.ok ? { ok: false, message: 'CLI failed' } : parsed);
@@ -275,20 +298,44 @@ function createService({ config, store, runCli, readNode, now = () => new Date()
   let inFlight = 0;
 
   function configured() {
+    const isMainnet = config.networkId === 'mainnet';
     const networkAllowed = config.networkId === 'testnet'
-      || (config.networkId === 'mainnet' && config.allowMainnet);
-    const chainIdAllowed = config.networkId === 'mainnet'
+      || (isMainnet && config.allowMainnet);
+    const chainIdAllowed = isMainnet
       ? config.chainId === '111'
       : /^[0-9A-Za-z_-]{1,32}$/.test(config.chainId);
-    const genesisAllowed = config.networkId === 'mainnet'
-      ? HEX64.test(config.genesisHash)
-      : (config.genesisHash === '' || HEX64.test(config.genesisHash));
-    return Boolean(chainIdAllowed && networkAllowed && genesisAllowed
-      && config.keyFile && config.ipSalt.length >= 16);
+    const signerAllowed = isMainnet
+      ? Boolean(
+          HEX64.test(config.genesisHash)
+          && config.mainnetBlockOne
+          && config.hsmModule
+          && config.hsmTokenLabel
+          && config.hsmKeyLabel
+          && isValidPinEnvName(config.hsmPinEnv)
+        )
+      : Boolean(config.keyFile);
+    return Boolean(chainIdAllowed && networkAllowed && signerAllowed
+      && config.ipSalt.length >= 16);
   }
 
-  function genesisArgs() {
-    return config.genesisHash ? ['--genesis-hash', config.genesisHash] : [];
+  // core4 `node bond admit` pairs --mainnet-block-one and --genesis-hash via
+  // clap `requires`; pass both together on mainnet, and pass neither on testnet.
+  function mainnetAnchorArgs() {
+    return config.networkId === 'mainnet'
+      ? ['--mainnet-block-one', config.mainnetBlockOne, '--genesis-hash', config.genesisHash]
+      : [];
+  }
+
+  function signerArgs() {
+    if (config.networkId === 'mainnet') {
+      return [
+        '--pkcs11-module', config.hsmModule,
+        '--token-label', config.hsmTokenLabel,
+        '--key-label', config.hsmKeyLabel,
+        '--pin-env', config.hsmPinEnv,
+      ];
+    }
+    return ['--key-file', config.keyFile];
   }
 
   async function withPacketDir(fn) {
@@ -304,11 +351,11 @@ function createService({ config, store, runCli, readNode, now = () => new Date()
     const file = path.join(dir, 'request.json');
     fs.writeFileSync(file, JSON.stringify(transaction), { mode: 0o600 });
     const result = await runCli(['node', 'bond', 'admit', '--transaction-file', file,
-      '--chain-id', config.chainId, '--network-id', config.networkId, ...genesisArgs()]);
+      '--chain-id', config.chainId, '--network-id', config.networkId, ...mainnetAnchorArgs()]);
     if (!result.ok) throw new AdmissionError(422, 'ADMISSION_PACKET_REFUSED', result.message);
     const summary = result.data?.summary;
     const summaryGenesis = normalizeHex(summary?.genesis_hash || '');
-    const genesisMatches = !config.genesisHash || summaryGenesis === config.genesisHash;
+    const genesisMatches = config.networkId !== 'mainnet' || summaryGenesis === config.genesisHash;
     if (!summary || summary.chain_id !== config.chainId || summary.network_id !== config.networkId
       || !genesisMatches
       || !HEX64.test(summary.authorization_hash || '') || !HEX64.test(summary.server_key || '')
@@ -370,7 +417,9 @@ function createService({ config, store, runCli, readNode, now = () => new Date()
     if (!result.ok || info?.reachable !== true || info.peer_id !== peerId) {
       throw new AdmissionError(409, 'NODE_NOT_REACHABLE', 'The service could not reach the node at its announced address; check the port forward');
     }
-    const expectedGenesis = config.genesisHash || normalizeHex(summary.genesis_hash);
+    const expectedGenesis = config.networkId === 'mainnet'
+      ? config.genesisHash
+      : normalizeHex(summary.genesis_hash);
     if (info.chain_id !== config.chainId || info.network_id !== config.networkId
       || normalizeHex(info.genesis_hash) !== expectedGenesis) {
       throw new AdmissionError(409, 'NODE_WRONG_CHAIN', 'The node at that address is on another chain');
@@ -380,8 +429,8 @@ function createService({ config, store, runCli, readNode, now = () => new Date()
   async function sign(dir, file) {
     const out = path.join(dir, 'admitted.json');
     const result = await runCli(['node', 'bond', 'admit', '--transaction-file', file,
-      '--chain-id', config.chainId, '--network-id', config.networkId, ...genesisArgs(),
-      '--key-file', config.keyFile, '--out', out]);
+      '--chain-id', config.chainId, '--network-id', config.networkId, ...mainnetAnchorArgs(),
+      ...signerArgs(), '--out', out]);
     if (!result.ok || result.data?.signed !== true) return null;
     try {
       return JSON.parse(fs.readFileSync(out, 'utf8'));
@@ -538,11 +587,16 @@ function startupNotes(config) {
 }
 
 function validateStartupConfig(config) {
-  if (config.genesisHash !== '' && !HEX64.test(config.genesisHash)) {
-    throw new Error('BOND_ADMISSION_GENESIS_HASH must be 64 hex characters');
-  }
-  if ((config.networkId === 'mainnet' || config.chainId === '111') && !HEX64.test(config.genesisHash)) {
-    throw new Error('BOND_ADMISSION_GENESIS_HASH is required on mainnet (chain 111)');
+  if (config.networkId === 'mainnet' || config.chainId === '111') {
+    if (!HEX64.test(config.genesisHash)) {
+      throw new Error('BOND_ADMISSION_GENESIS_HASH (64 hex) is required on mainnet (chain 111)');
+    }
+    if (!config.mainnetBlockOne) {
+      throw new Error('BOND_ADMISSION_MAINNET_BLOCK_ONE is required on mainnet (chain 111)');
+    }
+    if (!config.hsmModule || !config.hsmTokenLabel || !config.hsmKeyLabel || !isValidPinEnvName(config.hsmPinEnv)) {
+      throw new Error('BOND_ADMISSION_PKCS11_MODULE, BOND_ADMISSION_HSM_TOKEN_LABEL, BOND_ADMISSION_HSM_KEY_LABEL and a valid BOND_ADMISSION_HSM_PIN_ENV are required on mainnet (chain 111)');
+    }
   }
 }
 
@@ -560,10 +614,11 @@ async function main() {
     if (config.enabled) throw new Error('REDIS_URL is required when BOND_ADMISSION_ENABLED=true');
     store = createMemoryStore(config);
   }
+  const extraEnv = config.networkId === 'mainnet' ? [config.hsmPinEnv] : [];
   const service = createService({
     config,
     store,
-    runCli: createCliRunner(config.cli),
+    runCli: createCliRunner(config.cli, { extraEnv }),
     readNode: createNodeReader(config),
     log: console.log,
   });
