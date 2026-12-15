@@ -1,0 +1,113 @@
+# promtool rule unit tests for the dns_canary group (2026-12).
+# Run: promtool test rules testnet/alert-rules-dns-canary.test.yml
+# The canary runs every 15 min; series here are sampled per minute as node-exporter
+# would show the textfile between runs.
+rule_files:
+  - alert-rules.yml
+
+evaluation_interval: 1m
+
+tests:
+  # One failed run (a transient blip) does not page; the second failed run in a row
+  # does; the next successful run clears it.
+  - interval: 1m
+    input_series:
+      - series: 'wrfcoin_dns_canary_consecutive_failures{job="node-exporter", container="wrfcoin-alert-receiver", needs_outside="true"}'
+        values: '0x14 1x15 2x15 0x15'
+      - series: 'wrfcoin_dns_canary_consecutive_failures{job="node-exporter", container="wrfcoin-testnet-weather-earnings", needs_outside="false"}'
+        values: '2x60'
+      - series: 'wrfcoin_dns_canary_last_run_timestamp_seconds{job="node-exporter"}'
+        values: '0+60x60'
+      - series: 'wrfcoin_dns_canary_run_complete{job="node-exporter"}'
+        values: '1x60'
+    alert_rule_test:
+      - {eval_time: 20m, alertname: ContainerDnsBroken, exp_alerts: []}
+      - eval_time: 31m
+        alertname: ContainerDnsBroken
+        exp_alerts:
+          - exp_labels: {severity: critical, service: container-dns, job: node-exporter, container: wrfcoin-alert-receiver, needs_outside: "true"}
+            exp_annotations:
+              summary: "Container wrfcoin-alert-receiver cannot resolve outside names (2 canary runs in a row)"
+              description: "Its Docker DNS upstream is dead (often a resolver taken at its last start). Check the host /etc/resolv.conf, then docker restart wrfcoin-alert-receiver. Runbook: stale DNS."
+      - {eval_time: 48m, alertname: ContainerDnsBroken, exp_alerts: []}
+      - eval_time: 10m
+        alertname: ContainerDnsBrokenNonPaging
+        exp_alerts:
+          - exp_labels: {severity: warning, service: container-dns, job: node-exporter, container: wrfcoin-testnet-weather-earnings, needs_outside: "false"}
+            exp_annotations:
+              summary: "Container wrfcoin-testnet-weather-earnings cannot resolve outside names (2 canary runs in a row)"
+              description: "It does not need outside names today, so this does not page; restart it at a quiet moment after checking the host /etc/resolv.conf."
+      - {eval_time: 60m, alertname: DnsCanaryStale, exp_alerts: []}
+      - {eval_time: 60m, alertname: DnsCanaryIncomplete, exp_alerts: []}
+
+  # The canary stops running (cron removed, or a run stuck on the lock): the last-run
+  # timestamp stops at t=0 and pages after 45 min + 5 min hold.
+  - interval: 1m
+    input_series:
+      - series: 'wrfcoin_dns_canary_last_run_timestamp_seconds{job="node-exporter"}'
+        values: '0x70'
+      - series: 'wrfcoin_dns_canary_run_complete{job="node-exporter"}'
+        values: '0x70'
+    alert_rule_test:
+      - {eval_time: 49m, alertname: DnsCanaryStale, exp_alerts: []}
+      - eval_time: 51m
+        alertname: DnsCanaryStale
+        exp_alerts:
+          - exp_labels: {severity: critical, service: container-dns, job: node-exporter}
+            exp_annotations:
+              summary: "The container DNS canary has not completed a run for 51m 0s"
+              description: "Its cron entry is gone or a run is stuck holding the lock (a missing or unreadable textfile is DnsCanaryMissing). ContainerDnsBroken is blind while this fires."
+      - eval_time: 61m
+        alertname: DnsCanaryIncomplete
+        exp_alerts:
+          - exp_labels: {severity: warning, service: container-dns, job: node-exporter}
+            exp_annotations:
+              summary: "The container DNS canary keeps running out of time"
+              description: "Some containers were not checked in its last runs (DNS_CANARY_RUN_TIMEOUT). Hung lookups are counted as failures; check the canary log."
+
+  # The main textfile disappears at t=20m (deleted/unreadable) while the marker stays:
+  # the series drops out after the 5m lookback (t=25m), DnsCanaryStale has nothing to
+  # compare, and DnsCanaryMissing pages after its 10m hold (t=35m),
+  # and clears when the textfile is back at t=50m.
+  - interval: 1m
+    input_series:
+      - series: 'wrfcoin_dns_canary_expected{job="node-exporter", instance="ct101:9100"}'
+        values: '1x70'
+      - series: 'wrfcoin_dns_canary_last_run_timestamp_seconds{job="node-exporter", instance="ct101:9100"}'
+        values: '0+60x19 _x30 3000+60x20'
+    alert_rule_test:
+      - {eval_time: 33m, alertname: DnsCanaryMissing, exp_alerts: []}
+      - eval_time: 36m
+        alertname: DnsCanaryMissing
+        exp_alerts:
+          - exp_labels: {severity: critical, service: container-dns, job: node-exporter, instance: "ct101:9100"}
+            exp_annotations:
+              summary: "The container DNS canary's run timestamp is missing on ct101:9100"
+              description: "The textfile wrfcoin_dns_canary.prom was deleted or cannot be read by node-exporter, so ContainerDnsBroken and DnsCanaryStale are blind. Check the textfile directory and the cron entry."
+      - {eval_time: 36m, alertname: DnsCanaryStale, exp_alerts: []}
+      - {eval_time: 52m, alertname: DnsCanaryMissing, exp_alerts: []}
+
+  # Both files vanish (marker lost too): the timestamp's 7-day history still marks the
+  # host as expected, so it pages.
+  - interval: 1m
+    input_series:
+      - series: 'wrfcoin_dns_canary_last_run_timestamp_seconds{job="node-exporter", instance="ct101:9100"}'
+        values: '0+60x19 _x40'
+    alert_rule_test:
+      - eval_time: 36m
+        alertname: DnsCanaryMissing
+        exp_alerts:
+          - exp_labels: {severity: critical, service: container-dns, job: node-exporter, instance: "ct101:9100"}
+            exp_annotations:
+              summary: "The container DNS canary's run timestamp is missing on ct101:9100"
+              description: "The textfile wrfcoin_dns_canary.prom was deleted or cannot be read by node-exporter, so ContainerDnsBroken and DnsCanaryStale are blind. Check the textfile directory and the cron entry."
+
+  # A host without the canary: no series, nothing fires.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="node-exporter"}'
+        values: '1x70'
+    alert_rule_test:
+      - {eval_time: 70m, alertname: DnsCanaryStale, exp_alerts: []}
+      - {eval_time: 70m, alertname: ContainerDnsBroken, exp_alerts: []}
+      - {eval_time: 70m, alertname: DnsCanaryMissing, exp_alerts: []}

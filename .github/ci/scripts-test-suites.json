@@ -290,6 +290,10 @@
         "reason": "Portable source/fixture regression; no owner credentials or live host required."
       },
       {
+        "path": "scripts/tests/test-dns-canary.sh",
+        "reason": "Portable source/fixture regression; fake docker/curl on PATH, no daemon, network or live host."
+      },
+      {
         "path": "scripts/tests/test-dockerfile-core-arch-derivation.sh",
         "reason": "Portable source/fixture regression; no owner credentials or live host required."
       },
