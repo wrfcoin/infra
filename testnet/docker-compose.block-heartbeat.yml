@@ -1,7 +1,7 @@
 # N5/CT101 only. Add after the testnet, override, and cut-miner files.
 # Requires the companion core4 collector pipeline before disabling mining.
-# Producer rotation (infra#1327, opt-in, DEPLOYMENT HELD until after the first node-share payout;
-# requires core4#3590 gossip deployed first). Rotation is OFF by default.
+# Producer rotation (infra#1327, opt-in; deployment is a separate owner-approved step, see the heartbeat README;
+# core4#3590 gossip is in every node build). Rotation is OFF by default.
 # N5 rotation env lives in docker-compose.block-heartbeat-rotation.n5.yml (add it to the file set to enable;
 # the N5 service here is deliberately unchanged so its default render never drifts).
 # BEFORE enabling rotation on N5, COLLECTOR_MINE (and WEATHER_COLLECTOR_MINE /
