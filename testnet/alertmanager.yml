@@ -118,5 +118,16 @@ inhibit_rules:
   - source_matchers:
       - alertname=~"ChainStalled|ChainTipStale"
     target_matchers:
-      - alertname=~"StationReadingsStale|StationOnChainReadingStale|NoStationReadings|ProducerMissedTurns"
+      - alertname=~"StationReadingsStale|StationOnChainReadingStale|NoStationReadings|ProducerMissedTurns|RegistrarHealthProbeFailed"
+    equal: ['chain']
+
+  # station-registrar /health answers 503 when the node is unreachable past
+  # the staleness window (#234). Suppress RegistrarHealthProbeFailed on the
+  # same chain while the node itself is down; never restart the registrar
+  # during a node outage (it recovers automatically once the node returns).
+  - source_matchers:
+      - alertname="ServiceDown"
+      - job=~"wrfcoin-node.*"
+    target_matchers:
+      - alertname="RegistrarHealthProbeFailed"
     equal: ['chain']

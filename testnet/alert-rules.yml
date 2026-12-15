@@ -547,7 +547,9 @@ groups:
           description: "Three probes in a row through public DNS, Cloudflare and the tunnel failed, or the page did not carry its marker. Runbook: website down (tunnel container, edge, frontend, backend in that order)."
 
       # The station registrar (profile station-registrar) has no /metrics; its
-      # /health answers 200 while it serves.
+      # /health tracks the last healthy release tick and answers 503 when stale
+      # or when the node is unreachable past the staleness window (#234).
+      # Alertmanager inhibits this per chain while the node or chain is down.
       - alert: RegistrarHealthProbeFailed
         expr: probe_success{job="wrfcoin-registrar-health"} == 0
         for: 2m
@@ -556,7 +558,7 @@ groups:
           service: station-registrar
         annotations:
           summary: "Station registrar health probe failing: {{ $labels.instance }}"
-          description: "New stations cannot register. Runbook: registrar down."
+          description: "New stations cannot register. Check GET /health (lastTickReason=chain means the node is unreachable — do not restart the registrar during a node outage; it recovers once the node returns). Runbook: registrar down."
 
   # The pager watching itself, with two independent outside checks:
   # - Watchdog always fires and goes every 5 minutes to heartbeat-relay /ping/watchdog:

@@ -172,6 +172,7 @@ nothing (fail closed).
 | `STATION_REGISTRAR_SOFT_CEILING` | `128` (1–128) |
 | `STATION_REGISTRAR_CONFIRM_BLOCKS` | `6` |
 | `STATION_REGISTRAR_TICK_SECONDS` | `30` |
+| `STATION_REGISTRAR_HEALTH_MAX_TICK_AGE_SECONDS` | `0` (derives `max(tickSeconds * 3, 90)`) |
 | `STATION_REGISTRAR_RETENTION_SECONDS` | `2592000` (30 days) |
 | `STATION_REGISTRAR_ALERTMANAGER_URL` | compose: `http://alertmanager:9093`; empty sends no alert |
 | `PORT` | `8095` |
@@ -271,6 +272,23 @@ State lives in the named volume `station-registrar-state`
 `/var/lib/station-registrar/STOP`:
 `docker exec wrfcoin-testnet-station-registrar touch /var/lib/station-registrar/STOP`.
 The container runs read-only, no capabilities, `/tmp` tmpfs only.
+
+## Health and restarts
+
+`GET /health` tracks the last healthy release tick (`lastTickAt`, `lastOkTickAt`,
+`lastTickAgeSeconds`, `lastTickOk`, `lastTickAction`, `lastTickReason`) and answers
+HTTP `503` (`ok: false, stale: true`) once an enabled, configured, unpaused registrar
+goes longer than `maxTickAgeSeconds` without a healthy tick. A stop file (`stopped: true`)
+still answers `200` because it is a chosen pause, not an outage.
+
+- **Do not restart the registrar during a node outage.** When the node is down or
+  unreachable, `/health` reports `lastTickOk: false, lastTickReason: "chain"` and flips
+  to `503` after `maxTickAgeSeconds` (`RegistrarHealthProbeFailed` is inhibited per
+  chain in Alertmanager while `ServiceDown{job=~"wrfcoin-node.*"}` or
+  `ChainStalled|ChainTipStale` fires). Fix the node first; the registrar recovers to
+  `200` automatically on the next release tick.
+- Restart the registrar only when the node is healthy and the registrar container is
+  wedged or its ticks remain stale (`lastTickReason != "chain"`).
 
 ## Not in this change
 
