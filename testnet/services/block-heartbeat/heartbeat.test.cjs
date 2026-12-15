@@ -10,17 +10,22 @@ const { config, mine, run, runRotation, decide, readTip, readSummaries, readProd
 const fixture = { WRFCOIN_CHAIN_ID: '777', WRFCOIN_NETWORK_ID: 'testnet',
     WRFCOIN_MINER_ADDRESS: `0x${'1'.repeat(40)}`, WRFCOIN_OPERATOR_TOKEN: 'test-only' };
 
+test('chain id "1" stays refused: a guard kept unchanged from the first heartbeat (no recorded rationale; not a numeric rule)', () => {
+    assert.throws(() => config({ ...fixture, WRFCOIN_CHAIN_ID: '1' }), /invalid network/);
+    assert.ok(config({ ...fixture, WRFCOIN_CHAIN_ID: '01' })); // only the exact string "1"
+});
 test('interval validation and network refusal', () => {
     assert.equal(config(fixture).intervalMs, 77000);
     for (const interval of ['30', '600']) assert.ok(config({ ...fixture, BLOCK_HEARTBEAT_INTERVAL_SECONDS: interval }));
     for (const interval of ['', '29', '601', '77x', '77.5', '-1']) {
         assert.throws(() => config({ ...fixture, BLOCK_HEARTBEAT_INTERVAL_SECONDS: interval }));
     }
-    // Chain id is an opaque string: 888 as before, and a leading-zero id such as "001" is its own valid id.
-    for (const id of ['888', '777', '001', '0', 'wrfcoin-main', 'a'.repeat(64)]) {
+    // Chain id is an opaque string: 888 as before, mainnet "111", and a leading-zero id such as "001" is its own id
+    // (never parsed as the number 1).
+    for (const id of ['888', '111', '777', '001', '0', 'wrfcoin-main', 'a'.repeat(64)]) {
         assert.equal(config({ ...fixture, WRFCOIN_CHAIN_ID: id }).intervalMs, 77000, id);
     }
-    for (const id of ['1', '', ' 888', '888 ', '8\n88', '-888', '.888', '888;rm', '88/8', 'a'.repeat(65), undefined]) {
+    for (const id of ['', ' 888', '888 ', '8\n88', '-888', '.888', '888;rm', '88/8', 'a'.repeat(65), undefined]) {
         assert.throws(() => config({ ...fixture, WRFCOIN_CHAIN_ID: id }), /invalid network/, JSON.stringify(id));
     }
     assert.throws(() => config({ ...fixture, WRFCOIN_NETWORK_ID: 'mainnet' }));

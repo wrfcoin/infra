@@ -7,4 +7,8 @@ services:
     environment:
       BLOCK_HEARTBEAT_ROTATION: mango-mini,n5-node-a,producer-standby
       BLOCK_HEARTBEAT_SELF: n5-node-a
+      # Chain 888 pays n5-node-a here (testnet/cut-pins.env producer set). The base service's literal is the pre-888
+      # address, kept only so the default N5 render (golden fixture) never changes; rotation refuses any address but
+      # this one.
+      WRFCOIN_MINER_ADDRESS: '0x19147ee4e2057669db0d9ff98559266ebbff8cf9'
       BLOCK_HEARTBEAT_FALLBACK_STEP_SECONDS: ${BLOCK_HEARTBEAT_FALLBACK_STEP_SECONDS:-60}
