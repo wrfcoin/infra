@@ -156,9 +156,11 @@ nothing (fail closed).
 |---|---|
 | `STATION_REGISTRAR_ENABLED` | `false` |
 | `STATION_REGISTRAR_STOP_FILE` | unset (a path; while that file exists, nothing is accepted or signed) |
-| `WRFCOIN_CHAIN_ID`, `WRFCOIN_NETWORK_ID` | required; network must be `testnet` |
-| `STATION_REGISTRAR_GENESIS_HASH` | required, the chain's block-1 hash |
-| `STATION_REGISTRAR_KEY_FILE` | required (path only) |
+| `WRFCOIN_CHAIN_ID`, `WRFCOIN_NETWORK_ID` | required; network must be `testnet` (or `mainnet` with `STATION_REGISTRAR_ALLOW_MAINNET=true` and chain id `111`) |
+| `STATION_REGISTRAR_GENESIS_HASH` | required, the chain's published block-1 hash (64 hex) |
+| `STATION_REGISTRAR_MAINNET_BLOCK_ONE` | **required on `mainnet` / chain `111`** (path to public full block-one JSON, verified against `STATION_REGISTRAR_GENESIS_HASH`); ignored on `testnet` |
+| `STATION_REGISTRAR_KEY_FILE` | required on `testnet` (path only; never used on `mainnet`) |
+| `STATION_REGISTRAR_PKCS11_MODULE`, `STATION_REGISTRAR_HSM_TOKEN_LABEL`, `STATION_REGISTRAR_HSM_KEY_LABEL`, `STATION_REGISTRAR_HSM_PIN_ENV` | **required on `mainnet` / chain `111`** for PKCS#11 HSM signing (`--pkcs11-module`, `--token-label`, `--key-label`, `--pin-env`; default PIN env name `WRFCOIN_HSM_PIN`; PIN value is forwarded only via that named env var and never logged); ignored on `testnet` |
 | `STATION_REGISTRAR_STATE_FILE` | required when enabled |
 | `STATION_REGISTRAR_NODE_URL` | `http://127.0.0.1:8556` |
 | `STATION_REGISTRAR_NODE_TOKEN` | the node bearer. Compose sets it from `WRFCOIN_REGISTRAR_TOKEN`, the scoped registrar token (see below); only while that is unset (no line) does it fall back to the env-file line `STATION_REGISTRAR_NODE_TOKEN` (the old copy of the operator token, migration only) |

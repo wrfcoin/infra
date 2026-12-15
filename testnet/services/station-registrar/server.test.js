@@ -10,13 +10,88 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
+const { spawnSync } = require('node:child_process');
 const path = require('node:path');
 const policy = require('./policy');
 const { createFileStore } = require('./store');
-const { cliEnv, clientAddress, createAlertSender, createNodeClient, createService, ipLimitKey, loadConfig } = require('./server');
+const { cliEnv, clientAddress, createAlertSender, createNodeClient, createService, ipLimitKey, loadConfig, validateStartupConfig } = require('./server');
 
 const T0 = 1_800_000_000;
 const KEY_FILE = '/run/secrets/test-only-placeholder.key';
+const MAINNET_BLOCK_ONE = '/run/station-registrar/mainnet-block-one.json';
+const HSM_MODULE = '/usr/lib/softhsm/libsofthsm2.so';
+const MAINNET_HSM_ENV = {
+  WRFCOIN_CHAIN_ID: '111',
+  WRFCOIN_NETWORK_ID: 'mainnet',
+  STATION_REGISTRAR_ALLOW_MAINNET: 'true',
+  STATION_REGISTRAR_MAINNET_BLOCK_ONE: MAINNET_BLOCK_ONE,
+  STATION_REGISTRAR_PKCS11_MODULE: HSM_MODULE,
+  STATION_REGISTRAR_HSM_TOKEN_LABEL: 'wrfcoin-registrar-mainnet',
+  STATION_REGISTRAR_HSM_KEY_LABEL: 'station-registrar-111',
+  STATION_REGISTRAR_HSM_PIN_ENV: 'REGISTRAR_HSM_PIN',
+  STATION_REGISTRAR_KEY_FILE: '',
+};
+
+// Mirrors core4 tools/cli/WrfcoinCLI/src/commands/station.rs (RegistrarSign)
+// and hsm_args.rs (Pkcs11SignerArgs) clap rules verbatim.
+function validateRegistrarSignClapArgs(args) {
+  assert.deepEqual(args.slice(0, 2), ['station', 'registrar-sign']);
+  const VALUE_FLAGS = new Set([
+    '--row-file', '--chain-id', '--network-id', '--genesis-hash', '--expected-nonce',
+    '--key-file', '--mainnet-block-one',
+    '--pkcs11-module', '--token-label', '--key-label', '--pin-env',
+    '--submitted-at', '--out',
+  ]);
+  const BOOL_FLAGS = new Set(['--check', '--web']);
+  const seen = new Map();
+  for (let i = 2; i < args.length; ) {
+    const flag = args[i];
+    if (BOOL_FLAGS.has(flag)) {
+      assert.ok(!seen.has(flag), `duplicate flag: ${flag}`);
+      seen.set(flag, true);
+      i += 1;
+      continue;
+    }
+    assert.ok(VALUE_FLAGS.has(flag), `unknown station registrar-sign clap flag: ${flag}`);
+    const value = args[i + 1];
+    assert.ok(typeof value === 'string' && value.length > 0, `missing value for ${flag}`);
+    assert.ok(!seen.has(flag), `duplicate flag: ${flag}`);
+    seen.set(flag, value);
+    i += 2;
+  }
+  for (const req of ['--row-file', '--chain-id', '--network-id', '--genesis-hash', '--expected-nonce']) {
+    assert.ok(seen.has(req), `clap requires ${req}`);
+  }
+  const HSM_FLAGS = ['--pkcs11-module', '--token-label', '--key-label', '--pin-env'];
+  if (seen.has('--check')) {
+    for (const conflict of ['--key-file', ...HSM_FLAGS, '--submitted-at', '--out']) {
+      assert.ok(!seen.has(conflict), `clap error: --check conflicts with ${conflict}`);
+    }
+  } else {
+    assert.ok(seen.has('--submitted-at'), 'clap requires --submitted-at unless --check');
+    assert.ok(seen.has('--out'), 'clap requires --out unless --check');
+  }
+  if (seen.has('--key-file')) {
+    for (const hsmFlag of HSM_FLAGS) {
+      assert.ok(!seen.has(hsmFlag), `clap error: --key-file conflicts with ${hsmFlag}`);
+    }
+  }
+  if (seen.get('--network-id') === 'mainnet') {
+    assert.ok(!seen.has('--key-file'), 'core4 refuses --key-file on mainnet');
+    assert.ok(seen.has('--mainnet-block-one'), 'core4 requires --mainnet-block-one on mainnet');
+    if (!seen.has('--check')) {
+      for (const f of HSM_FLAGS) {
+        assert.ok(seen.has(f), `core4 mainnet registrar-sign requires ${f}`);
+      }
+    }
+  } else {
+    assert.ok(!seen.has('--mainnet-block-one'), 'testnet registrar-sign must not pass --mainnet-block-one');
+    for (const f of HSM_FLAGS) {
+      assert.ok(!seen.has(f), `testnet registrar-sign must not pass ${f}`);
+    }
+  }
+  return seen;
+}
 
 // Every test owner is a real ed25519 key, so rows carry an owner proof that
 // verifies over the chain-888 testnet ownership message (as the app signs it).
@@ -216,26 +291,19 @@ test('not configured is refused', async () => {
   });
   const m = setup({ WRFCOIN_NETWORK_ID: 'mainnet' });
   assert.equal(m.service.configured(), false);
-  const mOptIn = setup({
-    WRFCOIN_CHAIN_ID: '111',
-    WRFCOIN_NETWORK_ID: 'mainnet',
-    STATION_REGISTRAR_ALLOW_MAINNET: 'true',
-  });
+  const mOptIn = setup(MAINNET_HSM_ENV);
   assert.equal(mOptIn.service.configured(), true);
   assert.equal(mOptIn.config.chainId, '111');
   assert.equal(mOptIn.config.networkId, 'mainnet');
+  assert.equal(mOptIn.config.mainnetBlockOne, MAINNET_BLOCK_ONE);
   // String-safety check: leading-zero opaque chain ids remain accepted on testnet without numeric coercion.
   const leadingZero = setup({ WRFCOIN_CHAIN_ID: '007', WRFCOIN_NETWORK_ID: 'testnet' });
   assert.equal(leadingZero.service.configured(), true);
   assert.equal(leadingZero.config.chainId, '007');
 });
 
-test('mainnet opt-in preserves opaque chain id 111 end-to-end through owner proof and signing', async () => {
-  const s = setup({
-    WRFCOIN_CHAIN_ID: '111',
-    WRFCOIN_NETWORK_ID: 'mainnet',
-    STATION_REGISTRAR_ALLOW_MAINNET: 'true',
-  });
+test('mainnet opt-in preserves opaque chain id 111 end-to-end through owner proof and HSM signing', async () => {
+  const s = setup(MAINNET_HSM_ENV);
   const { chain, node } = fakeNode();
   chain.chainId = '111';
   const origGet = node.get;
@@ -248,16 +316,16 @@ test('mainnet opt-in preserves opaque chain id 111 end-to-end through owner proo
   const cliCalls = [];
   const mainnetCli = async (args) => {
     cliCalls.push(args);
-    const rowFile = args[args.indexOf('--row-file') + 1];
-    const r = JSON.parse(fs.readFileSync(rowFile, 'utf8'));
-    if (args.includes('--check')) {
+    const parsed = validateRegistrarSignClapArgs(args);
+    const r = JSON.parse(fs.readFileSync(parsed.get('--row-file'), 'utf8'));
+    if (parsed.has('--check')) {
       return { ok: true, data: { station_id: r.station_id, owner_proof: 'valid' } };
     }
-    const out = args[args.indexOf('--out') + 1];
+    const out = parsed.get('--out');
     const txid = crypto.createHash('sha256').update(`mainnet-${r.station_id}`).digest();
     fs.writeFileSync(out, JSON.stringify({
       chain_id: '111', network_id: 'mainnet',
-      transactions: [{ id: [...txid], station_id: r.station_id, submitted_at: Number(args[args.indexOf('--submitted-at') + 1]) }],
+      transactions: [{ id: [...txid], station_id: r.station_id, submitted_at: Number(parsed.get('--submitted-at')) }],
     }));
     return { ok: true, data: { signed: true, self_verified: true, station_id: r.station_id, transaction_id: txid.toString('hex') } };
   };
@@ -288,25 +356,31 @@ test('mainnet opt-in preserves opaque chain id 111 end-to-end through owner proo
   s.clock.now += (policy.DAY_SECONDS + 1) * 1000;
   const tickRes = await svc.tick();
   assert.equal(tickRes.action, 'submitted');
+  // Call 0 (--check): --mainnet-block-one present, NO --key-file, NO HSM flags (conflicts_with_all).
   assert.equal(cliCalls[0][cliCalls[0].indexOf('--chain-id') + 1], '111');
   assert.equal(cliCalls[0][cliCalls[0].indexOf('--network-id') + 1], 'mainnet');
+  assert.equal(cliCalls[0][cliCalls[0].indexOf('--mainnet-block-one') + 1], MAINNET_BLOCK_ONE);
+  assert.equal(cliCalls[0].includes('--pkcs11-module'), false);
+  assert.equal(cliCalls[0].includes('--key-file'), false);
+  // Call 1 (sign): --mainnet-block-one + PKCS#11 HSM flags present, NO --key-file.
+  assert.equal(cliCalls[1][cliCalls[1].indexOf('--mainnet-block-one') + 1], MAINNET_BLOCK_ONE);
+  assert.equal(cliCalls[1][cliCalls[1].indexOf('--pkcs11-module') + 1], HSM_MODULE);
+  assert.equal(cliCalls[1][cliCalls[1].indexOf('--token-label') + 1], 'wrfcoin-registrar-mainnet');
+  assert.equal(cliCalls[1][cliCalls[1].indexOf('--key-label') + 1], 'station-registrar-111');
+  assert.equal(cliCalls[1][cliCalls[1].indexOf('--pin-env') + 1], 'REGISTRAR_HSM_PIN');
+  assert.equal(cliCalls[1].includes('--key-file'), false);
 });
 
 test('mainnet opt-in requires chain id strictly "111" and a present network_id from the node', async () => {
   for (const badChainId of ['001', '1', '888', '002', '']) {
     const bad = setup({
-      WRFCOIN_NETWORK_ID: 'mainnet',
+      ...MAINNET_HSM_ENV,
       WRFCOIN_CHAIN_ID: badChainId,
-      STATION_REGISTRAR_ALLOW_MAINNET: 'true',
     });
     assert.equal(bad.service.configured(), false, `expected chain_id=${badChainId} refused on mainnet`);
   }
   // On mainnet, a node omitting network_id in /network/info must fail closed with REGISTRAR_WRONG_CHAIN.
-  const s = setup({
-    WRFCOIN_NETWORK_ID: 'mainnet',
-    WRFCOIN_CHAIN_ID: '111',
-    STATION_REGISTRAR_ALLOW_MAINNET: 'true',
-  });
+  const s = setup(MAINNET_HSM_ENV);
   assert.equal(s.service.configured(), true);
   const { node } = fakeNode({ chain_id: '111', network_id: undefined });
   const svc = createService({
@@ -1769,4 +1843,86 @@ test('GET /health still answers 200 when paused by stop file or disabled, and ho
     assert.equal(h.body.enabled, false);
     assert.equal(h.body.stale, false);
   });
+});
+
+test('mainnet requires block-one + PKCS#11 HSM config, forwards PIN env safely, and matches core4 clap contract', async () => {
+  // 1. Missing block-one or HSM config on mainnet fails both validateStartupConfig and configured().
+  for (const [override, pattern] of [
+    [{ STATION_REGISTRAR_MAINNET_BLOCK_ONE: '' }, /STATION_REGISTRAR_MAINNET_BLOCK_ONE/],
+    [{ STATION_REGISTRAR_PKCS11_MODULE: '' }, /STATION_REGISTRAR_PKCS11_MODULE/],
+    [{ STATION_REGISTRAR_HSM_TOKEN_LABEL: '' }, /STATION_REGISTRAR_HSM_TOKEN_LABEL/],
+    [{ STATION_REGISTRAR_HSM_KEY_LABEL: '' }, /STATION_REGISTRAR_HSM_KEY_LABEL/],
+    [{ STATION_REGISTRAR_HSM_PIN_ENV: 'STATION_REGISTRAR_NODE_TOKEN' }, /STATION_REGISTRAR_HSM_PIN_ENV/],
+    [{ STATION_REGISTRAR_HSM_PIN_ENV: 'bad-name' }, /STATION_REGISTRAR_HSM_PIN_ENV/],
+  ]) {
+    const bad = setup({ ...MAINNET_HSM_ENV, ...override });
+    assert.equal(bad.service.configured(), false);
+    assert.throws(() => validateStartupConfig(bad.config), pattern);
+  }
+
+  // Real process startup check: spawning server.js on mainnet 111 without block-one / HSM exits non-zero.
+  const proc = spawnSync(process.execPath, [path.join(__dirname, 'server.js')], {
+    encoding: 'utf8',
+    timeout: 5000,
+    env: {
+      PATH: process.env.PATH,
+      HOME: process.env.HOME,
+      WRFCOIN_CHAIN_ID: '111',
+      WRFCOIN_NETWORK_ID: 'mainnet',
+      STATION_REGISTRAR_ALLOW_MAINNET: 'true',
+      STATION_REGISTRAR_GENESIS_HASH: 'ab'.repeat(32),
+      STATION_REGISTRAR_ENABLED: 'false',
+    },
+  });
+  assert.notEqual(proc.status, 0);
+  assert.match(proc.stderr, /STATION_REGISTRAR_MAINNET_BLOCK_ONE/);
+
+  // 2. Testnet stays unchanged: validateStartupConfig passes without block-one/HSM, CLI omits them and uses --key-file.
+  const t = setup();
+  assert.doesNotThrow(() => validateStartupConfig(t.config));
+  await withServer(t.service, async (base) => {
+    const res = await post(base, row());
+    assert.equal(res.status, 202, JSON.stringify(res.body));
+  });
+  t.clock.now += (policy.DAY_SECONDS + 1) * 1000;
+  assert.equal((await t.service.tick()).action, 'submitted');
+  assert.equal(t.cli.calls.length, 2);
+  for (const args of t.cli.calls) validateRegistrarSignClapArgs(args);
+  assert.equal(t.cli.calls[0].includes('--mainnet-block-one'), false);
+  assert.equal(t.cli.calls[1].includes('--key-file'), true);
+  assert.equal(t.cli.calls[1].includes('--pkcs11-module'), false);
+
+  // 3. cliEnv forwards ONLY PATH, HOME and the named PIN env var (never service secrets or forbidden names).
+  const envOut = cliEnv(
+    {
+      PATH: '/bin', HOME: '/h', REGISTRAR_HSM_PIN: 'super-secret-pin',
+      STATION_REGISTRAR_NODE_TOKEN: 'tok', STATION_REGISTRAR_IP_SALT: 'salt', STATION_REGISTRAR_WEB_SHARED_SECRET: 'web',
+    },
+    ['REGISTRAR_HSM_PIN', 'STATION_REGISTRAR_NODE_TOKEN', 'STATION_REGISTRAR_WEB_SHARED_SECRET'],
+  );
+  assert.deepEqual(envOut, { PATH: '/bin', HOME: '/h', REGISTRAR_HSM_PIN: 'super-secret-pin' });
+
+  // 4. Clap conflict guard: passing --pkcs11-module with --check fails the real clap rule.
+  assert.throws(
+    () => validateRegistrarSignClapArgs([
+      'station', 'registrar-sign', '--row-file', '/tmp/r.json', '--chain-id', '111', '--network-id', 'mainnet',
+      '--genesis-hash', 'ab'.repeat(32), '--expected-nonce', '0', '--mainnet-block-one', MAINNET_BLOCK_ONE,
+      '--pkcs11-module', HSM_MODULE, '--check',
+    ]),
+    /--check conflicts with --pkcs11-module/,
+  );
+
+  // If a sibling core4 checkout is present, verify clap attributes in station.rs + hsm_args.rs match verbatim.
+  const core4Dir = process.env.CORE4_DIR || path.resolve(__dirname, '../../../../core4');
+  const stationRs = path.join(core4Dir, 'tools/cli/WrfcoinCLI/src/commands/station.rs');
+  const hsmRs = path.join(core4Dir, 'tools/cli/WrfcoinCLI/src/commands/hsm_args.rs');
+  if (fs.existsSync(stationRs) && fs.existsSync(hsmRs)) {
+    const stationSrc = fs.readFileSync(stationRs, 'utf8');
+    const hsmSrc = fs.readFileSync(hsmRs, 'utf8');
+    assert.match(stationSrc, /mainnet_block_one:\s*Option<PathBuf>/);
+    assert.match(stationSrc, /conflicts_with_all\s*=\s*\[\s*"key_file",\s*"pkcs11_module",\s*"token_label",\s*"key_label",\s*"pin_env"/);
+    for (const field of ['pub pkcs11_module', 'pub token_label', 'pub key_label', 'pub pin_env']) {
+      assert.ok(hsmSrc.includes(field), `core4 hsm_args.rs missing ${field}`);
+    }
+  }
 });
