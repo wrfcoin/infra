@@ -106,6 +106,8 @@ services:
       BLOCK_HEARTBEAT_ROTATION: n5-node-a,producer-standby,mango-mini
       BLOCK_HEARTBEAT_SELF: producer-standby
       BLOCK_HEARTBEAT_FALLBACK_STEP_SECONDS: ${BLOCK_HEARTBEAT_FALLBACK_STEP_SECONDS:-60}
+      # Never extend a run of this host's own blocks: an isolated ws/Mango forks by at most one block.
+      BLOCK_HEARTBEAT_MAX_SELF_STREAK: ${BLOCK_HEARTBEAT_MAX_SELF_STREAK:-1}
   block-heartbeat-mango:
     profiles: ["block-heartbeat-mango"]
     image: node:20-alpine
@@ -149,3 +151,5 @@ services:
       BLOCK_HEARTBEAT_ROTATION: n5-node-a,producer-standby,mango-mini
       BLOCK_HEARTBEAT_SELF: mango-mini
       BLOCK_HEARTBEAT_FALLBACK_STEP_SECONDS: ${BLOCK_HEARTBEAT_FALLBACK_STEP_SECONDS:-60}
+      # Never extend a run of this host's own blocks: an isolated ws/Mango forks by at most one block.
+      BLOCK_HEARTBEAT_MAX_SELF_STREAK: ${BLOCK_HEARTBEAT_MAX_SELF_STREAK:-1}

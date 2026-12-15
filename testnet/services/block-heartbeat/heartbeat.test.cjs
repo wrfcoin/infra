@@ -5,7 +5,8 @@ const http = require('node:http');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { config, mine, run, runRotation, decide, readTip, healthy, PINNED_ADDRESSES } = require('./heartbeat.cjs');
+const { config, mine, run, runRotation, decide, readTip, producerHex, healthy, ROSTER, PINNED_ADDRESSES, PINNED_PUBKEYS,
+    MAX_FAILED_MINES_HEALTHY } = require('./heartbeat.cjs');
 const fixture = { WRFCOIN_CHAIN_ID: '777', WRFCOIN_NETWORK_ID: 'testnet',
     WRFCOIN_MINER_ADDRESS: `0x${'1'.repeat(40)}`, WRFCOIN_OPERATOR_TOKEN: 'test-only' };
 
@@ -202,5 +203,92 @@ test('rotation reads real API shapes: bare /network/upgrade and enveloped /chain
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     t.after(() => server.close());
     assert.deepEqual(await readTip({ host: '127.0.0.1', port: server.address().port }),
-        { tip: 44370, tipMs: Date.parse('2026-10-18T07:05:00Z') });
+        { tip: 44370, tipMs: Date.parse('2026-10-18T07:05:00Z'), producer: null });
+});
+
+// ---- Self-streak guard and failed-mine health (rotation only) ----
+const bytes = (hex) => hex.match(/../g).map((h) => parseInt(h, 16));
+test('pinned pubkeys cover exactly the roster; producer_pubkey parses from the API byte array or hex', () => {
+    assert.deepEqual(Object.keys(PINNED_PUBKEYS).sort(), [...ROSTER].sort());
+    const ws = PINNED_PUBKEYS['producer-standby'];
+    assert.equal(producerHex(bytes(ws)), ws);
+    assert.equal(producerHex(ws.toUpperCase()), ws);
+    assert.equal(producerHex(new Array(32).fill(0)), null); // unsigned block
+    for (const bad of [undefined, null, [1, 2], 'zz', bytes(ws).slice(1), [...bytes(ws).slice(1), 256]]) {
+        assert.equal(producerHex(bad), null);
+    }
+});
+test('max self streak: default off, 0-10 accepted, anything else refused; alone it does not enable rotation', () => {
+    assert.equal(config(rot('producer-standby')).rotation.maxSelfStreak, 0);
+    assert.equal(config(rot('producer-standby', { BLOCK_HEARTBEAT_MAX_SELF_STREAK: '1' })).rotation.maxSelfStreak, 1);
+    assert.equal(config(rot('mango-mini')).rotation.pubkey, PINNED_PUBKEYS['mango-mini']);
+    for (const bad of ['11', '-1', 'x', '1.5', ' 1']) {
+        assert.throws(() => config(rot('producer-standby', { BLOCK_HEARTBEAT_MAX_SELF_STREAK: bad })), /self streak/);
+    }
+    assert.throws(() => config({ ...fixture, BLOCK_HEARTBEAT_MAX_SELF_STREAK: '1' }), /roster/);
+});
+
+// Chain stub: producers[h] is the producer id of block h (undefined = unreadable).
+async function streakRun({ self, streak, producers, ageS = 400, results = [] }) {
+    const tip = producers.length - 1;
+    const tipMs = 1_000_000;
+    const env = streak === undefined ? rot(self) : rot(self, { BLOCK_HEARTBEAT_MAX_SELF_STREAK: String(streak) });
+    const logs = []; let mined = 0; let loops = 0; let touched = 0; const reads = [];
+    const pk = (h) => (producers[h] ? PINNED_PUBKEYS[producers[h]] : null);
+    await runRotation(config(env), {
+        wallNow: () => tipMs + ageS * 1000,
+        read: async () => ({ tip, tipMs, producer: pk(tip) }),
+        readAt: async (h) => { reads.push(h); return producers[h] === undefined ? null : { tipMs, producer: pk(h) }; },
+        mine: async () => results[mined++] || { status: 201 },
+        touch: () => { touched++; },
+        record: (r) => logs.push(r),
+        sleep: async () => { loops++; },
+        stopped: () => loops >= 3,
+    });
+    return { logs, mined, reads, touched };
+}
+test('self streak 1: never mines on top of its own block, logs self_streak once', async () => {
+    // ws produced the tip; the chain is stale (age 400 s, every rank eligible): an isolated ws.
+    const r = await streakRun({ self: 'producer-standby', streak: 1, producers: ['n5-node-a', 'producer-standby'] });
+    assert.equal(r.mined, 0);
+    assert.deepEqual(r.logs, [{ status: 'self_streak' }]);
+    assert.deepEqual(r.reads, []); // streak 1 needs only the tip it already read
+    assert.ok(r.touched > 0); // a guarded wait is healthy, not a failure
+    // On top of another producer's block it mines as before.
+    const other = await streakRun({ self: 'producer-standby', streak: 1, producers: ['producer-standby', 'n5-node-a'] });
+    assert.equal(other.mined, 3);
+});
+test('self streak 2: mines on one own block, refuses on two; an unreadable block counts as not own', async () => {
+    const one = await streakRun({ self: 'mango-mini', streak: 2, producers: ['n5-node-a', 'mango-mini'] });
+    assert.equal(one.mined, 3);
+    const two = await streakRun({ self: 'mango-mini', streak: 2, producers: ['n5-node-a', 'mango-mini', 'mango-mini'] });
+    assert.equal(two.mined, 0);
+    assert.deepEqual(two.logs, [{ status: 'self_streak' }]);
+    const gap = await streakRun({ self: 'mango-mini', streak: 2, producers: [undefined, 'mango-mini'] });
+    assert.equal(gap.mined, 3);
+    const genesis = await streakRun({ self: 'mango-mini', streak: 2, producers: ['mango-mini'] });
+    assert.equal(genesis.mined, 3); // no block below 0 to complete the streak
+});
+test('self streak off (default) keeps the previous behaviour: mines on its own block', async () => {
+    const r = await streakRun({ self: 'n5-node-a', streak: undefined, producers: ['producer-standby', 'n5-node-a'] });
+    assert.equal(r.mined, 3);
+    assert.deepEqual(r.reads, []);
+});
+test('failed mines: after MAX_FAILED_MINES_HEALTHY refusals health stops refreshing; a 201 restores it', async () => {
+    const fails = Array(MAX_FAILED_MINES_HEALTHY).fill({ status: 500 });
+    let touched = 0; let mined = 0; let loops = 0;
+    const touchedAt = [];
+    await runRotation(config(rot('producer-standby')), {
+        wallNow: () => 1_000_000 + 400_000,
+        read: async () => ({ tip: 3, tipMs: 1_000_000, producer: null }),
+        mine: async () => ([...fails, { status: 201 }][mined++] || { status: 201 }),
+        touch: () => { touched++; touchedAt.push(loops); },
+        record: () => {},
+        sleep: async () => { loops++; },
+        stopped: () => loops >= MAX_FAILED_MINES_HEALTHY + 3,
+    });
+    // Loops 0..2 touch (0, 1, 2 failures so far); loop 3 sees 3 failures: no touch, mines (201);
+    // loop 4 touches again.
+    assert.deepEqual(touchedAt, [0, 1, 2, 4, 5]);
+    assert.equal(touched, 5);
 });

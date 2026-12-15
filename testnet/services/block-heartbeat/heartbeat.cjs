@@ -15,6 +15,16 @@ const PINNED_ADDRESSES = {
     'producer-standby': '0x39ee2e595a55c71256282fe5c42a398594985b1a',
     'mango-mini': '0xc536d2026661522cb8631b3c723d4af43784a990',
 };
+// Producer public keys from the same pinned roster (consensus-visible; GET /chain/block/{h} returns
+// them as `producer_pubkey`). Used only to recognise this host's own blocks for the self-streak guard.
+const PINNED_PUBKEYS = {
+    'n5-node-a': '1e5180e7add06bbe07cf2698ec9d4882ae1cfb54b13de67bae92a4e625ceec1a',
+    'producer-standby': 'cd77a1f439ec6896727f585e81228795c8008c8f8db7763bb9c42afa8d119aaa',
+    'mango-mini': '1f7a4ec7699e361390cb89297a2b4441e676b17c95b122063eda25b1f64e0f1e',
+};
+// After this many consecutive refused/failed mines the health file is no longer refreshed, so the
+// container turns unhealthy (for example, a detached hardware key on an otherwise reachable node).
+const MAX_FAILED_MINES_HEALTHY = 3;
 const POLL_MS = 5000;
 const RETRY_MS = 15000;
 
@@ -36,7 +46,8 @@ function config(env = process.env) {
         miner: env.WRFCOIN_MINER_ADDRESS, token: env.WRFCOIN_OPERATOR_TOKEN,
     };
     const rotationVars = ['BLOCK_HEARTBEAT_ROTATION', 'BLOCK_HEARTBEAT_SELF',
-        'BLOCK_HEARTBEAT_FALLBACK_STEP_SECONDS', 'BLOCK_HEARTBEAT_MAX_SKEW_SECONDS'];
+        'BLOCK_HEARTBEAT_FALLBACK_STEP_SECONDS', 'BLOCK_HEARTBEAT_MAX_SKEW_SECONDS',
+        'BLOCK_HEARTBEAT_MAX_SELF_STREAK'];
     const requested = rotationVars.some((name) => env[name] !== undefined && env[name] !== '');
     if (!requested) return settings; // legacy mode: byte-for-byte unchanged
     if (env.BLOCK_HEARTBEAT_ROTATION !== ROSTER.join(',')) throw new Error('invalid rotation roster');
@@ -49,9 +60,14 @@ function config(env = process.env) {
     if (!/^\d+$/.test(step) || Number(step) < 1 || Number(step) > 600) throw new Error('invalid fallback step');
     const skew = env.BLOCK_HEARTBEAT_MAX_SKEW_SECONDS ?? '5';
     if (!/^\d+$/.test(skew) || Number(skew) > 60) throw new Error('invalid max skew');
+    // 0 = off (default). N = never mine on top of N consecutive blocks this host produced itself,
+    // so an isolated host can extend its own fork by at most N blocks.
+    const streak = env.BLOCK_HEARTBEAT_MAX_SELF_STREAK ?? '0';
+    if (!/^\d+$/.test(streak) || Number(streak) > 10) throw new Error('invalid max self streak');
     return {
         ...settings, miner: PINNED_ADDRESSES[self],
-        rotation: { roster: ROSTER, self, stepMs: Number(step) * 1000, maxSkewMs: Number(skew) * 1000 },
+        rotation: { roster: ROSTER, self, stepMs: Number(step) * 1000, maxSkewMs: Number(skew) * 1000,
+            maxSelfStreak: Number(streak), pubkey: PINNED_PUBKEYS[self] },
     };
 }
 
@@ -90,15 +106,50 @@ function getJson(settings, path) {
     });
 }
 
+// producer_pubkey is serialized as a 32-byte array (serde default for [u8; 32]); accept a hex string too.
+// Anything else (missing, all-zero unsigned block, malformed) is null: "not known to be this host".
+function producerHex(value) {
+    let hex = null;
+    if (Array.isArray(value) && value.length === 32
+        && value.every((b) => Number.isInteger(b) && b >= 0 && b <= 255)) {
+        hex = value.map((b) => b.toString(16).padStart(2, '0')).join('');
+    } else if (typeof value === 'string' && /^[0-9a-fA-F]{64}$/.test(value)) {
+        hex = value.toLowerCase();
+    }
+    return hex && !/^0+$/.test(hex) ? hex : null;
+}
+
+async function readBlock(settings, height) {
+    const block = await getJson(settings, `/chain/block/${height}`);
+    const data = block && block.data;
+    const tipMs = Date.parse(data && data.timestamp);
+    if (!Number.isFinite(tipMs) || data.height !== height) return null;
+    return { tipMs, producer: producerHex(data.producer_pubkey) };
+}
+
 // GET /network/upgrade -> bare { tip_height }; GET /chain/block/{h} -> envelope { data: { timestamp } }.
 async function readTip(settings) {
     const upgrade = await getJson(settings, '/network/upgrade');
     const tip = upgrade && upgrade.tip_height;
     if (!Number.isSafeInteger(tip) || tip < 0) return null;
-    const block = await getJson(settings, `/chain/block/${tip}`);
-    const tipMs = Date.parse(block && block.data && block.data.timestamp);
-    if (!Number.isFinite(tipMs)) return null;
-    return { tip, tipMs };
+    const block = await readBlock(settings, tip);
+    if (!block) return null;
+    return { tip, tipMs: block.tipMs, producer: block.producer };
+}
+
+// True when the newest `count` blocks (tip, tip-1, ...) were all produced by `pubkey`. A block that
+// cannot be read counts as "not mine", so a read failure never blocks production (fail open on the
+// guard, fail closed on nothing else); the tip's producer is already in `state`.
+async function selfStreak(settings, state, count, pubkey, readAt) {
+    if (count < 1 || state.producer !== pubkey) return false;
+    for (let i = 1; i < count; i++) {
+        const height = state.tip - i;
+        if (height < 0) return false;
+        let block = null;
+        try { block = await readAt(height); } catch { block = null; }
+        if (!block || block.producer !== pubkey) return false;
+    }
+    return true;
 }
 
 function mine(settings) {
@@ -140,6 +191,7 @@ async function runRotation(settings, dependencies = {}) {
     const sleep = dependencies.sleep || ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     const wall = dependencies.wallNow || (() => Date.now());
     const read = dependencies.read || (() => readTip(settings));
+    const readAt = dependencies.readAt || ((height) => readBlock(settings, height));
     const request = dependencies.mine || (() => mine(settings));
     const touch = dependencies.touch || (() => {
         fs.writeFileSync(HEALTH_FILE, JSON.stringify({ at: Date.now(), intervalMs: settings.intervalMs }));
@@ -147,6 +199,8 @@ async function runRotation(settings, dependencies = {}) {
     const record = dependencies.record || ((result) => console.log(JSON.stringify(result)));
     const stopped = dependencies.stopped || (() => false);
     let lastSkew = false;
+    let lastStreak = false;
+    let failedMines = 0;
     while (!stopped()) {
         let pause = POLL_MS;
         let state = null;
@@ -159,13 +213,31 @@ async function runRotation(settings, dependencies = {}) {
                 lastSkew = true;
             } else {
                 lastSkew = false;
-                if (typeof touch === 'function') { try { touch(); } catch { /* health is best effort */ } }
-                if (verdict.action === 'mine') {
+                if (failedMines < MAX_FAILED_MINES_HEALTHY && typeof touch === 'function') {
+                    try { touch(); } catch { /* health is best effort */ }
+                }
+                const { maxSelfStreak, pubkey } = settings.rotation;
+                let streak = false;
+                if (verdict.action === 'mine' && maxSelfStreak > 0) {
+                    streak = await selfStreak(settings, state, maxSelfStreak, pubkey, readAt);
+                }
+                if (streak) {
+                    if (!lastStreak) record({ status: 'self_streak' });
+                    lastStreak = true;
+                } else if (verdict.action === 'mine') {
+                    lastStreak = false;
                     let result;
                     try { result = await request(); } catch { result = { status: 'network_error' }; }
                     record({ status: result.status,
                         ...(Number.isSafeInteger(result.height) && result.height >= 0 ? { height: result.height } : {}) });
-                    if (result.status !== 201) pause = RETRY_MS;
+                    if (result.status !== 201) {
+                        pause = RETRY_MS;
+                        failedMines = Math.min(failedMines + 1, MAX_FAILED_MINES_HEALTHY);
+                    } else {
+                        failedMines = 0;
+                    }
+                } else {
+                    lastStreak = false;
                 }
             }
         }
@@ -224,4 +296,5 @@ if (require.main === module) {
     run(settings).catch(() => { console.log(JSON.stringify({ status: 'fatal' })); process.exit(1); });
 }
 
-module.exports = { config, mine, run, runRotation, decide, readTip, healthy, ROSTER, PINNED_ADDRESSES };
+module.exports = { config, mine, run, runRotation, decide, readTip, readBlock, producerHex, selfStreak, healthy,
+    ROSTER, PINNED_ADDRESSES, PINNED_PUBKEYS, MAX_FAILED_MINES_HEALTHY };

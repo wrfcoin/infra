@@ -227,6 +227,7 @@ Env (all three seated producers run their own heartbeat against their own node):
 | `BLOCK_HEARTBEAT_SELF` | This host's roster id |
 | `BLOCK_HEARTBEAT_FALLBACK_STEP_SECONDS` | Fallback step per rank, default 60 (1-600) |
 | `BLOCK_HEARTBEAT_MAX_SKEW_SECONDS` | Refuse to mine if the tip timestamp is further than this in the future of the local clock, default 5 |
+| `BLOCK_HEARTBEAT_MAX_SELF_STREAK` | 0 = off (default). N = never mine on top of N consecutive blocks this host produced itself (read from `producer_pubkey` in `GET /chain/block/{h}`). The ws and Mango profiles set 1, so a host that is cut off from the others (it sees a stale tip and would otherwise mine every fallback slot) extends its own fork by at most one block. Leave it off on N5 to keep today's "N5 alone keeps the chain going" behaviour, or set it to require two live producers |
 
 Rule: each tick reads `GET /network/upgrade` (`tip_height`) and `GET /chain/block/{tip}`
 (`data.timestamp`). The owner of `next = tip+1` is `ROSTER[next % 3]` and mines once
@@ -236,7 +237,9 @@ Rule: each tick reads `GET /network/upgrade` (`tip_height`) and `GET /chain/bloc
 `genesis_producer_pins.rs`); startup refuses if `WRFCOIN_MINER_ADDRESS` differs. A skewed clock logs
 `{"status":"clock_skew"}` once and does not mine. Logs carry only status/height.
 
-**N5 enable step:** add `testnet/docker-compose.block-heartbeat-rotation.n5.yml` to the compose file set (after `docker-compose.block-heartbeat.yml`). The base N5 service is unchanged, so its default render never drifts. Rotation runtime: 5 s poll, 15 s retry after a failed mine; the health file is refreshed on every successful tip read.
+**N5 enable step:** add `testnet/docker-compose.block-heartbeat-rotation.n5.yml` to the compose file set (after `docker-compose.block-heartbeat.yml`). The base N5 service is unchanged, so its default render never drifts. Rotation runtime: 5 s poll, 15 s retry after a failed mine; the health file is refreshed on every successful tip read
+until 3 mines in a row have failed (for example a detached hardware key), so the container then turns unhealthy until a
+mine succeeds again.
 
 Compose: profiles `block-heartbeat-ws` and `block-heartbeat-mango` (run on their own hosts).
 **N5's `COLLECTOR_MINE` (and `WEATHER_COLLECTOR_MINE` / `WEATHER_COLLECTOR_MULTI_MINE`) must be
