@@ -1,69 +1,90 @@
 #!/usr/bin/env bash
-# testnet/scripts/dns-canary.sh: offline, with fake docker/curl on PATH. No daemon, no network.
+# testnet/scripts/dns-canary.sh: offline, with a fake docker on PATH. No daemon, no network.
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 SCRIPT=$ROOT/testnet/scripts/dns-canary.sh
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
-mkdir -p "$W/bin"
-# Fake containers:
-#   good-alpine   getent resolves
-#   dead-collector (name matches weather-collector): getent exits 2 (lookup failed)
-#   py-only       no getent (127), python3 resolves
-#   node-dead     no getent, no python3, node exits 2
-#   distroless    no tool at all
-#   skipped-one   would fail, but DNS_CANARY_SKIP covers it
-cat > "$W/bin/docker" <<'EOF'
+mkdir -p "$W/bin" "$W/tf"
+# Fake world, driven by $W/world (one "name behaviour" per line):
+#   ok          getent resolves
+#   fail        getent exits 2 (lookup failed)
+#   py          no getent (127), python3 resolves
+#   nodefail    no getent, no python3, node exits 2
+#   hang        getent hangs (killed by the per-lookup timeout); no other tool
+#   none        no lookup tool at all
+#   gone        disappears during the run (exec 125, inspect says not running)
+cat > "$W/bin/docker" <<EOF
 #!/usr/bin/env bash
-if [ "$1" = ps ]; then printf '%s\n' good-alpine wrfcoin-testnet-weather-collector py-only node-dead distroless skipped-one; exit 0; fi
-[ "$1" = exec ] || exit 99
-c=$2 tool=$3
-case "$c:$tool" in
-  good-alpine:getent) exit 0 ;;
-  wrfcoin-testnet-weather-collector:getent) exit 2 ;;
-  py-only:python3) exit 0 ;;
-  node-dead:node) exit 2 ;;
-  skipped-one:*) exit 2 ;;
+world="$W/world"
+if [ "\$1" = ps ]; then cut -d' ' -f1 "\$world"; exit 0; fi
+if [ "\$1" = inspect ]; then c=\${@: -1}; b=\$(awk -v c="\$c" '\$1==c{print \$2}' "\$world"); [ "\$b" = gone ] && echo false || echo true; exit 0; fi
+[ "\$1" = exec ] || exit 99
+c=\$2 tool=\$3; b=\$(awk -v c="\$c" '\$1==c{print \$2}' "\$world")
+echo "\$c \$tool" >> "$W/execs"
+case "\$b:\$tool" in
+  ok:getent) exit 0 ;;  fail:getent) exit 2 ;;  py:python3) exit 0 ;;  nodefail:node) exit 2 ;;
+  hang:getent) sleep 5; exit 0 ;;
+  gone:*) exit 125 ;;
   *) exit 127 ;;
 esac
 EOF
-cat > "$W/bin/curl" <<EOF
-#!/usr/bin/env bash
-for a in "\$@"; do last=\$a; done
-prev=""; for a in "\$@"; do [ "\$prev" = --data-binary ] && printf '%s\n' "\$a" >> "$W/posts"; prev=\$a; done
-echo "\$last" >> "$W/urls"
-EOF
-chmod +x "$W/bin/"*
+chmod +x "$W/bin/docker"
 P=0; F=0
 ok() { echo "PASS $1"; P=$((P+1)); }
 bad() { echo "FAIL $1: $2"; F=$((F+1)); }
+run() { OUT=$(PATH="$W/bin:$PATH" DNS_CANARY_STATE_DIR="$W/state" DNS_CANARY_EXEC_TIMEOUT=1 "$@" bash "$SCRIPT" --textfile "$W/tf" 2>&1); RC=$?; }
+metric() { grep -E "^$1 " "$W/tf/wrfcoin_dns_canary.prom" | awk '{print $NF}'; }
 
-out=$(PATH="$W/bin:$PATH" DNS_CANARY_SKIP='^skipped-' bash "$SCRIPT" 2>&1); rc=$?
-grep -qx 'DNS_OK good-alpine' <<<"$out" && ok getent_ok || bad getent_ok "$out"
-grep -qx 'DNS_FAIL wrfcoin-testnet-weather-collector' <<<"$out" && ok getent_lookup_failure_is_fail || bad getent_lookup_failure_is_fail "$out"
-grep -qx 'DNS_OK py-only' <<<"$out" && ok python_fallback || bad python_fallback "$out"
-grep -qx 'DNS_FAIL node-dead' <<<"$out" && ok node_fallback_failure || bad node_fallback_failure "$out"
-grep -qx 'DNS_UNTESTABLE distroless' <<<"$out" && ok no_tool_untestable || bad no_tool_untestable "$out"
-grep -q skipped-one <<<"$out" && bad skip_regex "$out" || ok skip_regex
-[ $rc = 1 ] && grep -q 'DNS_CANARY FAIL 2' <<<"$out" && ok exit_1_on_failures || bad exit_1_on_failures "rc=$rc"
-[ ! -e "$W/posts" ] && ok no_post_without_flag || bad no_post_without_flag "posted"
+printf '%s\n' "good ok" "wrfcoin-testnet-weather-collector fail" "py-only py" "node-dead nodefail" \
+  "hung-one hang" "distroless none" "leaving gone" "skipped-one fail" > "$W/world"
+run env DNS_CANARY_SKIP='^skipped-'
+grep -qx 'DNS_OK good' <<<"$OUT" && ok getent_ok || bad getent_ok "$OUT"
+grep -qx 'DNS_FAIL wrfcoin-testnet-weather-collector' <<<"$OUT" && ok lookup_failure_is_fail || bad lookup_failure_is_fail "$OUT"
+grep -qx 'DNS_OK py-only' <<<"$OUT" && ok python_fallback_only_when_getent_absent || bad python_fallback_only_when_getent_absent "$OUT"
+grep -qx 'DNS_FAIL node-dead' <<<"$OUT" && ok node_fallback_failure || bad node_fallback_failure "$OUT"
+grep -qx 'DNS_FAIL hung-one' <<<"$OUT" && ok timeout_is_fail_not_untestable || bad timeout_is_fail_not_untestable "$OUT"
+[ "$(grep -c '^hung-one ' "$W/execs")" = 1 ] && ok timeout_does_not_fall_through || bad timeout_does_not_fall_through "$(grep hung-one "$W/execs")"
+grep -qx 'DNS_UNTESTABLE distroless' <<<"$OUT" && ok no_tool_untestable || bad no_tool_untestable "$OUT"
+grep -qx 'DNS_GONE leaving' <<<"$OUT" && ok vanished_container_is_gone_not_fail || bad vanished_container_is_gone_not_fail "$OUT"
+grep -q skipped-one <<<"$OUT" && bad skip_regex "$OUT" || ok skip_regex
+[ $RC = 1 ] && grep -q 'DNS_CANARY FAIL 3 name=example.com complete=1' <<<"$OUT" && ok exit_1_and_summary || bad exit_1_and_summary "rc=$RC $(tail -1 <<<"$OUT")"
+[ "$(metric 'wrfcoin_dns_canary_consecutive_failures\{container="wrfcoin-testnet-weather-collector",needs_outside="true"\}')" = 1 ] \
+  && [ "$(metric 'wrfcoin_dns_canary_consecutive_failures\{container="node-dead",needs_outside="false"\}')" = 1 ] \
+  && ok first_failure_counts_one_with_needs_label || bad first_failure_counts_one_with_needs_label "$(cat "$W/tf/wrfcoin_dns_canary.prom")"
+[ "$(metric wrfcoin_dns_canary_run_complete)" = 1 ] && [ -n "$(metric wrfcoin_dns_canary_last_run_timestamp_seconds)" ] && ok freshness_metrics || bad freshness_metrics ""
+grep -q 'container="leaving"' "$W/tf/wrfcoin_dns_canary.prom" && bad gone_not_exported "" || ok gone_not_exported
+if command -v promtool >/dev/null 2>&1; then
+  promtool check metrics < "$W/tf/wrfcoin_dns_canary.prom" >/dev/null 2>&1 && ok textfile_is_valid_exposition || bad textfile_is_valid_exposition "$(promtool check metrics < "$W/tf/wrfcoin_dns_canary.prom" 2>&1)"
+fi
 
-out=$(PATH="$W/bin:$PATH" DNS_CANARY_SKIP='^skipped-' ALERTMANAGER_URL=http://am.invalid:9093 bash "$SCRIPT" --post 2>&1)
-n=$(wc -l < "$W/posts" 2>/dev/null || echo 0)
-[ "$n" = 2 ] && ok one_post_per_failure || bad one_post_per_failure "posts=$n"
-python3 - "$W/posts" <<'PY' && ok posts_are_valid_alerts || bad posts_are_valid_alerts "see above"
-import json, sys
-rows = [json.loads(l) for l in open(sys.argv[1])]
-sev = {r[0]["labels"]["container"]: r[0]["labels"]["severity"] for r in rows}
-assert sev == {"wrfcoin-testnet-weather-collector": "critical", "node-dead": "warning"}, sev
-assert all(r[0]["labels"]["alertname"] == "ContainerDnsBroken" and r[0]["endsAt"] > r[0]["startsAt"] for r in rows)
-PY
-grep -qx 'http://am.invalid:9093/api/v2/alerts' "$W/urls" && ok posts_to_alertmanager_api || bad posts_to_alertmanager_api "$(cat "$W/urls")"
+# second run: still failing -> 2 in a row; then recovery -> 0
+run env DNS_CANARY_SKIP='^skipped-'
+[ "$(metric 'wrfcoin_dns_canary_consecutive_failures\{container="wrfcoin-testnet-weather-collector",needs_outside="true"\}')" = 2 ] \
+  && ok consecutive_failures_accumulate || bad consecutive_failures_accumulate "$(cat "$W/tf/wrfcoin_dns_canary.prom")"
+sed -i 's/^wrfcoin-testnet-weather-collector fail/wrfcoin-testnet-weather-collector ok/' "$W/world"
+run env DNS_CANARY_SKIP='^skipped-'
+[ "$(metric 'wrfcoin_dns_canary_consecutive_failures\{container="wrfcoin-testnet-weather-collector",needs_outside="true"\}')" = 0 ] \
+  && [ "$(metric 'wrfcoin_dns_canary_lookup_ok\{container="wrfcoin-testnet-weather-collector",needs_outside="true"\}')" = 1 ] \
+  && ok recovery_resets_to_zero || bad recovery_resets_to_zero "$(cat "$W/tf/wrfcoin_dns_canary.prom")"
 
-printf '#!/bin/sh\necho good-alpine\n[ "$1" = ps ] && exit 0\nexit 0\n' > "$W/bin/docker"
-out=$(PATH="$W/bin:$PATH" bash "$SCRIPT" 2>&1); rc=$?
-[ $rc = 0 ] && grep -q 'DNS_CANARY PASS' <<<"$out" && ok all_ok_exit_0 || bad all_ok_exit_0 "rc=$rc $out"
-out=$(DNS_CANARY_NAME='bad name;x' bash "$SCRIPT" 2>&1); rc=$?
+# overlap: a held lock makes a second run skip without touching state or metrics
+before=$(stat -c %Y "$W/tf/wrfcoin_dns_canary.prom")
+( exec 9>"$W/state/lock"; flock 9; sleep 3 ) & holder=$!; sleep 0.5
+run env
+wait $holder
+[ $RC = 0 ] && grep -q 'DNS_CANARY SKIPPED already running' <<<"$OUT" && [ "$(stat -c %Y "$W/tf/wrfcoin_dns_canary.prom")" = "$before" ] \
+  && ok overlapping_run_skips || bad overlapping_run_skips "rc=$RC $OUT"
+
+# whole-run bound: two hanging containers with a 1 s run budget -> the second is not checked, run_complete 0
+printf '%s\n' "h1 hang" "h2 hang" > "$W/world"
+run env DNS_CANARY_RUN_TIMEOUT=1
+grep -q 'DNS_NOT_CHECKED h2 (run timeout)' <<<"$OUT" && [ "$(metric wrfcoin_dns_canary_run_complete)" = 0 ] \
+  && ok run_timeout_bounds_and_reports || bad run_timeout_bounds_and_reports "$OUT"
+
+DNS_CANARY_NAME='bad name;x' bash "$SCRIPT" >/dev/null 2>&1; rc=$?
 [ $rc = 2 ] && ok rejects_unsafe_name || bad rejects_unsafe_name "rc=$rc"
+bash "$SCRIPT" --textfile "$W/does-not-exist" >/dev/null 2>&1; rc=$?
+[ $rc = 2 ] && ok rejects_missing_textfile_dir || bad rejects_missing_textfile_dir "rc=$rc"
 
 echo "dns-canary tests: $P passed, $F failed"
 [ $F = 0 ]

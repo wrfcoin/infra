@@ -450,3 +450,49 @@ groups:
         annotations:
           summary: "No Postgres base backup result has been recorded"
           description: "Node-exporter has shown no base backup result for 26+ hours, so the other backup alerts are blind. Check the cron entry, /var/lib/node_exporter/textfile_collector on the host and node-exporter's --collector.textfile.directory flag (POSTGRES_PITR_RUNBOOK.md section 3)."
+
+  # Container DNS canary (testnet/scripts/dns-canary.sh --textfile, from host cron every
+  # 15 minutes, via node-exporter's textfile collector). A container whose Docker DNS
+  # upstream died keeps resolving compose names but not outside ones. Two failed runs
+  # in a row (~30 min) page for containers that need outside names; others are a
+  # warning. A canary that stops running is itself a page (DnsCanaryStale). Hosts
+  # without the canary have no series, so nothing here fires there.
+  - name: dns_canary
+    rules:
+      - alert: ContainerDnsBroken
+        expr: wrfcoin_dns_canary_consecutive_failures{needs_outside="true"} >= 2
+        labels:
+          severity: critical
+          service: container-dns
+        annotations:
+          summary: "Container {{ $labels.container }} cannot resolve outside names ({{ $value }} canary runs in a row)"
+          description: "Its Docker DNS upstream is dead (often a resolver taken at its last start). Check the host /etc/resolv.conf, then docker restart {{ $labels.container }}. Runbook: stale DNS."
+
+      - alert: ContainerDnsBrokenNonPaging
+        expr: wrfcoin_dns_canary_consecutive_failures{needs_outside="false"} >= 2
+        labels:
+          severity: warning
+          service: container-dns
+        annotations:
+          summary: "Container {{ $labels.container }} cannot resolve outside names ({{ $value }} canary runs in a row)"
+          description: "It does not need outside names today, so this does not page; restart it at a quiet moment after checking the host /etc/resolv.conf."
+
+      - alert: DnsCanaryStale
+        expr: time() - wrfcoin_dns_canary_last_run_timestamp_seconds > 2700
+        for: 5m
+        labels:
+          severity: critical
+          service: container-dns
+        annotations:
+          summary: "The container DNS canary has not completed a run for {{ $value | humanizeDuration }}"
+          description: "Its cron entry is gone, a run is stuck holding the lock, or node-exporter cannot read the textfile. ContainerDnsBroken is blind while this fires."
+
+      - alert: DnsCanaryIncomplete
+        expr: wrfcoin_dns_canary_run_complete == 0
+        for: 1h
+        labels:
+          severity: warning
+          service: container-dns
+        annotations:
+          summary: "The container DNS canary keeps running out of time"
+          description: "Some containers were not checked in its last runs (DNS_CANARY_RUN_TIMEOUT). Hung lookups are counted as failures; check the canary log."
