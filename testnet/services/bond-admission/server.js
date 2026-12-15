@@ -277,7 +277,7 @@ function createService({ config, store, runCli, readNode, now = () => new Date()
     const networkAllowed = config.networkId === 'testnet'
       || (config.networkId === 'mainnet' && config.allowMainnet);
     const chainIdAllowed = config.networkId === 'mainnet'
-      ? config.chainId === '001'
+      ? config.chainId === '111'
       : /^[0-9A-Za-z_-]{1,32}$/.test(config.chainId);
     return Boolean(chainIdAllowed && networkAllowed
       && config.keyFile && config.ipSalt.length >= 16);

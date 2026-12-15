@@ -276,7 +276,7 @@ function createService({
     const networkAllowed = config.networkId === 'testnet'
       || (config.networkId === 'mainnet' && config.allowMainnet);
     const chainIdAllowed = config.networkId === 'mainnet'
-      ? config.chainId === '001'
+      ? config.chainId === '111'
       : /^[0-9A-Za-z_-]{1,32}$/.test(config.chainId);
     return Boolean(chainIdAllowed && networkAllowed && HEX64.test(config.genesisHash)
       && config.keyFile && config.stateFile && config.nodeToken && config.ipSalt.length >= 16
