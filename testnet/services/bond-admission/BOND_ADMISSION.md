@@ -144,8 +144,10 @@ One line per request: `decision=ADMITTED action=… deployment=<first 8 hex> epo
 | Variable | Default |
 |---|---|
 | `BOND_ADMISSION_ENABLED` | `false` (the stop switch) |
-| `WRFCOIN_CHAIN_ID`, `WRFCOIN_NETWORK_ID` | required; network must be `testnet` |
-| `BOND_ADMISSION_KEY_FILE` | required (path only) |
+| `WRFCOIN_CHAIN_ID`, `WRFCOIN_NETWORK_ID` | required; network must be `testnet` (or `mainnet` with `BOND_ADMISSION_ALLOW_MAINNET=true` and chain id `111`) |
+| `BOND_ADMISSION_GENESIS_HASH`, `BOND_ADMISSION_MAINNET_BLOCK_ONE` | **required together on `mainnet` / chain `111`** (published 64-hex block-1 hash, never derived from the file, plus public block-one JSON path) — service refuses to start without both; passed together as `--mainnet-block-one <file> --genesis-hash <hash>` to `wrfcoin node bond admit`; neither is passed on `testnet` |
+| `BOND_ADMISSION_KEY_FILE` | required on `testnet` (path only; never used on `mainnet`) |
+| `BOND_ADMISSION_PKCS11_MODULE`, `BOND_ADMISSION_HSM_TOKEN_LABEL`, `BOND_ADMISSION_HSM_KEY_LABEL`, `BOND_ADMISSION_HSM_PIN_ENV` | **required on `mainnet` / chain `111`** for PKCS#11 HSM co-signing (`--pkcs11-module`, `--token-label`, `--key-label`, `--pin-env`; default PIN env name `WRFCOIN_HSM_PIN`; PIN value is forwarded only via that named env var and never logged); ignored on `testnet` |
 | `BOND_ADMISSION_IP_SALT` | required, ≥ 16 chars |
 | `BOND_ADMISSION_CLI` | `wrfcoin` |
 | `BOND_ADMISSION_NODE_URL` | `http://127.0.0.1:8556` |
