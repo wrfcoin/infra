@@ -5,7 +5,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { config, mine, run, runRotation, decide, readTip, readSummaries, readProducer, producerHex, healthy, ROSTER, PINNED_ADDRESSES, PINNED_PUBKEYS,
+const { config, mine, run, runRotation, decide, readTip, readSummaries, readProducerEntries, readHeaderEntry, producerHex, producerId, selfStreak, audit, healthy, ROSTER, PINNED_ADDRESSES, PINNED_PUBKEYS,
     MAX_FAILED_MINES_HEALTHY } = require('./heartbeat.cjs');
 const fixture = { WRFCOIN_CHAIN_ID: '777', WRFCOIN_NETWORK_ID: 'testnet',
     WRFCOIN_MINER_ADDRESS: `0x${'1'.repeat(40)}`, WRFCOIN_OPERATOR_TOKEN: 'test-only' };
@@ -181,7 +181,8 @@ test('rotation loop: owner mines and logs only status/height; non-owner does not
         results: [{ status: 201, height: 3, token: 'MUST-NOT-LOG' }] });
     assert.equal(owner.mined, 2); // two ticks, tip stays stale in this stub
     assert.deepEqual(owner.logs[0], { status: 201, height: 3 });
-    assert.ok(owner.logs.every((r) => Object.keys(r).every((k) => ['status', 'height'].includes(k))));
+    // Logs carry only status, height and the audit's own fields; never anything from the response body.
+    assert.ok(owner.logs.every((r) => !('token' in r) && Object.keys(r).every((k) => ['status', 'height', 'expected', 'count'].includes(k))));
     const waiter = await rotationRun({ self: 'mango-mini', tip: 2, ageS: 80 });
     assert.equal(waiter.mined, 0);
     assert.equal(waiter.logs.length, 0);
@@ -206,15 +207,17 @@ test('rotation reads bounded API shapes: /chain/blocks summary for the tip, /cha
                     timestamp: '2026-10-18T07:05:00.123456789+00:00', tx_count: 3 }] } }));
         }
         assert.equal(request.url, '/chain/header/44370');
-        response.end(JSON.stringify({ ok: true, data: { header: { height: 44370, producer_pubkey: bytes(ws) },
-            da_commitment_source: 'served' } }));
+        response.end(JSON.stringify({ ok: true, data: { header: { height: 44370, producer_pubkey: bytes(ws),
+            declared_hash: { hash_type: 'Sha3', bytes: bytes('ab'.repeat(32)) },
+            prev_block_hash: { hash_type: 'Sha3', bytes: bytes('cd'.repeat(32)) } }, da_commitment_source: 'served' } }));
     });
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     t.after(() => server.close());
     const at = { host: '127.0.0.1', port: server.address().port };
     assert.deepEqual(await readTip(at),
         { tip: 44370, tipMs: Date.parse('2026-10-18T07:05:00.123Z'), hash: 'ab'.repeat(32) });
-    assert.equal(await readProducer(at, 44370), ws);
+    assert.deepEqual(await readHeaderEntry(at, 44370),
+        { height: 44370, hash: 'ab'.repeat(32), prev: 'cd'.repeat(32), producer: ws });
     assert.deepEqual(seen, ['/chain/blocks?limit=1', '/chain/header/44370']); // never the full block detail
 });
 
@@ -241,16 +244,31 @@ test('max self streak: default off, 0-10 accepted, anything else refused; alone 
 });
 
 // Chain stub: producers[h] is the producer id of block h (undefined = unreadable).
-async function streakRun({ self, streak, producers, ageS = 400, results = [] }) {
+const H = (h) => h.toString(16).padStart(64, '0');
+// Chain model: producers[h] = producer id of block h (undefined = identity unreadable), block h has hash H(h) and
+// parent H(h-1). `listed` = whether the node has GET /chain/producers (else only the header fallback answers).
+function chainReads(producers, { listed = true, header = true } = {}) {
+    const reads = [];
+    const entry = (h) => ({ height: h, hash: H(h), prev: h > 0 ? H(h - 1) : H(0),
+        producer: producers[h] === undefined ? null : PINNED_PUBKEYS[producers[h]] });
+    return { reads, streakReads: {
+        entries: async (limit) => { reads.push(`entries:${limit}`); if (!listed) return null;
+            const tip = producers.length - 1; const out = [];
+            for (let h = Math.max(0, tip - limit + 1); h <= tip; h++) out.push(entry(h));
+            return out; },
+        header: async (h) => { reads.push(`header:${h}`); return header ? entry(h) : null; },
+    } };
+}
+async function streakRun({ self, streak, producers, ageS = 400, results = [], listed = true, header = true, tipHash }) {
     const tip = producers.length - 1;
     const tipMs = 1_000_000;
     const env = streak === undefined ? rot(self) : rot(self, { BLOCK_HEARTBEAT_MAX_SELF_STREAK: String(streak) });
-    const logs = []; let mined = 0; let loops = 0; let touched = 0; const reads = [];
-    const pk = (h) => (producers[h] ? PINNED_PUBKEYS[producers[h]] : null);
+    const logs = []; let mined = 0; let loops = 0; let touched = 0;
+    const { reads, streakReads } = chainReads(producers, { listed, header });
     await runRotation(config(env), {
         wallNow: () => tipMs + ageS * 1000,
-        read: async () => ({ tip, tipMs, hash: 'a'.repeat(64) }),
-        producerAt: async (h) => { reads.push(h); return producers[h] === undefined ? null : pk(h); },
+        read: async () => ({ tip, tipMs, hash: tipHash || H(tip) }),
+        streakReads,
         summaries: async () => null,
         mine: async () => results[mined++] || { status: 201 },
         touch: () => { touched++; },
@@ -258,34 +276,36 @@ async function streakRun({ self, streak, producers, ageS = 400, results = [] }) 
         sleep: async () => { loops++; },
         stopped: () => loops >= 3,
     });
-    return { logs, mined, reads, touched };
+    return { logs: logs.filter((r) => r.status !== 'parent_unverified' && r.status !== 'unexpected_height'), mined, reads, touched };
 }
 test('self streak 1: never mines on top of its own block, logs self_streak once', async () => {
     // ws produced the tip; the chain is stale (age 400 s, every rank eligible): an isolated ws.
     const r = await streakRun({ self: 'producer-standby', streak: 1, producers: ['n5-node-a', 'producer-standby'] });
     assert.equal(r.mined, 0);
     assert.deepEqual(r.logs, [{ status: 'self_streak' }]);
-    assert.deepEqual(r.reads, [1, 1, 1]); // one header read of the tip per tick, only when about to mine
+    assert.deepEqual(r.reads, ['entries:1', 'entries:1', 'entries:1']); // one bounded read per tick, only when about to mine
     assert.ok(r.touched > 0); // a guarded wait is healthy, not a failure
     // On top of another producer's block it mines as before.
     const other = await streakRun({ self: 'producer-standby', streak: 1, producers: ['producer-standby', 'n5-node-a'] });
     assert.equal(other.mined, 3);
 });
-test('self streak 2: mines on one own block, refuses on two; an unreadable block counts as not own', async () => {
+test('self streak 2: mines on one own block, refuses on two; an unreadable identity is held, not mined on', async () => {
     const one = await streakRun({ self: 'mango-mini', streak: 2, producers: ['n5-node-a', 'mango-mini'] });
     assert.equal(one.mined, 3);
     const two = await streakRun({ self: 'mango-mini', streak: 2, producers: ['n5-node-a', 'mango-mini', 'mango-mini'] });
     assert.equal(two.mined, 0);
     assert.deepEqual(two.logs, [{ status: 'self_streak' }]);
+    // An unreadable identity below its own tip is UNKNOWN: it must not let the host extend its own run.
     const gap = await streakRun({ self: 'mango-mini', streak: 2, producers: [undefined, 'mango-mini'] });
-    assert.equal(gap.mined, 3);
+    assert.equal(gap.mined, 0);
+    assert.deepEqual(gap.logs, [{ status: 'streak_unknown' }]);
     const genesis = await streakRun({ self: 'mango-mini', streak: 2, producers: ['mango-mini'] });
     assert.equal(genesis.mined, 3); // no block below 0 to complete the streak
 });
 test('self streak off (default) keeps the previous behaviour: mines on its own block', async () => {
     const r = await streakRun({ self: 'n5-node-a', streak: undefined, producers: ['producer-standby', 'n5-node-a'] });
     assert.equal(r.mined, 3);
-    assert.deepEqual(r.reads, []); // no header reads at all when the guard is off
+    assert.deepEqual(r.reads, []); // no producer reads at all when the guard is off
 });
 test('failed mines: after MAX_FAILED_MINES_HEALTHY refusals health stops refreshing; a 201 restores it', async () => {
     const fails = Array(MAX_FAILED_MINES_HEALTHY).fill({ status: 500 });
@@ -332,7 +352,6 @@ async function loop(self, { tips, results = [], view = null, ageS = 400, maxLoop
         read: async () => tips[Math.min(i, tips.length - 1)],
         mine: async (parent) => { parents.push(parent); return results[i++] || { status: 201, height: parent.height + 1 }; },
         summaries: async () => view,
-        producerAt: async () => null,
         touch: () => { touched++; },
         record: (r) => logs.push(r),
         sleep: async (ms) => { pauses.push(ms); loops++; },
@@ -347,16 +366,16 @@ test('the mine request carries exactly the tip the decision was made on', async 
     assert.deepEqual(r.parents, [{ hash: 'a'.repeat(64), height: 3 }]);
 });
 test('parent check: an older node that built on another parent is logged and counted; the right parent is silent', async () => {
-    const wrong = await loop('producer-standby', { tips: [tipAt(3, 'a')], results: [{ status: 201, height: 4 }],
+    const wrong = await loop('producer-standby', { tips: [tipAt(3, 'a')], results: [{ status: 201, height: 4, hash: 'f'.repeat(64) }],
         view: { chainHeight: 4, blocks: [{ height: 4, hash: 'f'.repeat(64), prev: 'b'.repeat(64), tipMs: 1 }] } });
     assert.deepEqual(wrong.logs, [{ status: 201, height: 4 }, { status: 'parent_mismatch', height: 4, count: 1 }]);
-    const right = await loop('producer-standby', { tips: [tipAt(3, 'a')], results: [{ status: 201, height: 4 }],
+    const right = await loop('producer-standby', { tips: [tipAt(3, 'a')], results: [{ status: 201, height: 4, hash: 'f'.repeat(64) }],
         view: { chainHeight: 4, blocks: [{ height: 4, hash: 'f'.repeat(64), prev: 'a'.repeat(64), tipMs: 1 }] } });
     assert.deepEqual(right.logs, [{ status: 201, height: 4 }]);
 });
-test('409 (tip moved under compare-and-mine) re-decides at the poll interval and never counts toward unhealthy', async () => {
+test('409 CONFLICT (stale tip) re-decides at the poll interval and never counts toward unhealthy', async () => {
     const r = await loop('producer-standby', { tips: [tipAt(3, 'a')], maxLoops: 6,
-        results: Array(6).fill({ status: 409 }) });
+        results: Array(6).fill({ status: 409, code: 'CONFLICT' }) });
     assert.equal(r.parents.length, 6);
     assert.equal(r.touched, 6); // all six ticks refresh health
     assert.ok(r.pauses.every((ms) => ms === 5000));
@@ -382,8 +401,8 @@ test('bounded reads: an oversized tip summary is dropped, and the summary must n
     mode = 'lagging';
     assert.equal(await readTip(at), null);
     assert.equal((await readSummaries(at, 1)).blocks[0].height, 5);
-    assert.equal(await readProducer(at, 8), null); // a header for another height is not this block's producer
-    assert.equal(await readProducer(at, 9), PINNED_PUBKEYS['mango-mini']);
+    assert.equal(await readHeaderEntry(at, 8), null); // a header for another height is not this block's entry
+    assert.equal((await readHeaderEntry(at, 9)).producer, PINNED_PUBKEYS['mango-mini']);
 });
 test('fallback overlap (documented): with gossip delayed past the step, two producers can build on the same parent', async () => {
     // next = 3 is n5's turn and n5 is down. At 400 s every rank is eligible: ws (rank 1) mines on P.
@@ -417,4 +436,107 @@ test('health transition: after the third failed mine, health expires 3 intervals
     assert.equal(healthy(last + 3 * 77_000 + 10_000, file), true);
     assert.equal(healthy(last + 3 * 77_000 + 10_001, file), false); // 241 s at 77 s; Docker then needs 3 failed 30 s probes
     assert.equal(n, 8);
+});
+
+// ---- Review round 2: producer refusals, legacy audit, hash-bound streak identity ----
+test('409 PRODUCER_NOT_AUTHORIZED is a failed mine: retried at 15 s and turns health stale after 3', async () => {
+    const r = await loop('producer-standby', { tips: [tipAt(3, 'a')], maxLoops: 5,
+        results: Array(5).fill({ status: 409, code: 'PRODUCER_NOT_AUTHORIZED' }) });
+    assert.equal(r.touched, 3); // refreshed before failures 1-3 only
+    assert.ok(r.pauses.every((ms) => ms === 15000));
+    assert.deepEqual(r.logs[0], { status: 409, code: 'PRODUCER_NOT_AUTHORIZED' });
+    const unknown = await loop('producer-standby', { tips: [tipAt(3, 'a')], maxLoops: 4, results: Array(4).fill({ status: 409 }) });
+    assert.equal(unknown.touched, 3); // a 409 without the stale-tip code is not exempt either
+});
+test('mine() returns the block hash and the error code, never other body fields', async (t) => {
+    const replies = [[201, { height: 9, hash: 'AB'.repeat(32), transaction_count: 1 }],
+        [409, { ok: false, error: { code: 'PRODUCER_NOT_AUTHORIZED', message: 'MUST-NOT-LOG' } }],
+        [409, { error: { code: 'lower case or <script>' } }]];
+    let i = 0;
+    const server = http.createServer((request, response) => {
+        request.resume();
+        request.on('end', () => { const [st, b] = replies[i++]; response.writeHead(st); response.end(JSON.stringify(b)); });
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => server.close());
+    const at = { ...config(rot('producer-standby')), host: '127.0.0.1', port: server.address().port };
+    assert.deepEqual(await mine(at, { hash: 'a'.repeat(64), height: 8 }), { status: 201, height: 9, hash: 'ab'.repeat(32) });
+    assert.deepEqual(await mine(at, { hash: 'a'.repeat(64), height: 8 }), { status: 409, code: 'PRODUCER_NOT_AUTHORIZED' });
+    assert.deepEqual(await mine(at, { hash: 'a'.repeat(64), height: 8 }), { status: 409 });
+});
+test('legacy audit: unexpected height is flagged at once; the block is matched by height AND hash; no match is unverified', async () => {
+    const state = { tip: 3, hash: 'a'.repeat(64) };
+    let reads = 0;
+    const view = (blocks) => async () => { reads++; return { chainHeight: 5, blocks }; };
+    // tip advanced before an old node handled the request: it built at tip+2. No read needed to flag that.
+    assert.deepEqual(await audit({ status: 201, height: 5, hash: 'f'.repeat(64) }, state, view([])),
+        { status: 'unexpected_height', height: 5, expected: 4 });
+    assert.equal(reads, 0);
+    assert.deepEqual(await audit({ status: 201, hash: 'f'.repeat(64) }, state, view([])),
+        { status: 'unexpected_height', height: null, expected: 4 });
+    const at4 = (hash, prev) => ({ height: 4, hash: hash.repeat(64), prev: prev.repeat(64), tipMs: 1 });
+    // Same height, different block (a reorg replaced ours): unverified, not "fine".
+    assert.deepEqual(await audit({ status: 201, height: 4, hash: 'f'.repeat(64) }, state, view([at4('e', 'a')])),
+        { status: 'parent_unverified', height: 4 });
+    assert.deepEqual(await audit({ status: 201, height: 4 }, state, view([at4('f', 'a')])),
+        { status: 'parent_unverified', height: 4 }); // no hash returned: cannot be matched
+    assert.deepEqual(await audit({ status: 201, height: 4, hash: 'f'.repeat(64) }, state, async () => null),
+        { status: 'parent_unverified', height: 4 }); // read failed
+    assert.deepEqual(await audit({ status: 201, height: 4, hash: 'f'.repeat(64) }, state, view([at4('f', 'b')])),
+        { status: 'parent_mismatch', height: 4 });
+    assert.equal(await audit({ status: 201, height: 4, hash: 'f'.repeat(64) }, state, view([at4('f', 'a')])), null);
+});
+test('audit findings are logged with a running count and never change health', async () => {
+    const r = await loop('producer-standby', { tips: [tipAt(3, 'a')], maxLoops: 2,
+        results: [{ status: 201, height: 5, hash: 'f'.repeat(64) }, { status: 201, height: 4, hash: 'f'.repeat(64) }], view: null });
+    assert.deepEqual(r.logs, [{ status: 201, height: 5 }, { status: 'unexpected_height', height: 5, expected: 4, count: 1 },
+        { status: 201, height: 4 }, { status: 'parent_unverified', height: 4, count: 2 }]);
+    assert.equal(r.touched, 2);
+});
+test('streak identity is bound to the decided tip hash and walked by parent hash, not by height', async () => {
+    const pub = PINNED_PUBKEYS['producer-standby'];
+    const reads = (entries, header) => ({ entries: async () => entries, header: async (h) => header(h) });
+    const e = (h, hash, prev, producer) => ({ height: h, hash: hash.repeat(64), prev: prev.repeat(64), producer });
+    const state = { tip: 5, hash: 'a'.repeat(64) };
+    // The listed tip at height 5 is a DIFFERENT block (same height, other hash): its "other producer" must not count.
+    // With no header either, the identity of the decided tip is unknown.
+    assert.equal(await selfStreak(state, 1, pub, reads([e(5, 'b', 'c', PINNED_PUBKEYS['n5-node-a'])], () => null)), 'unknown');
+    // The header for the decided hash confirms it is ours.
+    assert.equal(await selfStreak(state, 1, pub, reads([e(5, 'b', 'c', '')], () => e(5, 'a', 'c', pub))), 'streak');
+    // A header whose declared hash is another block is ignored too.
+    assert.equal(await selfStreak(state, 1, pub, reads(null, () => e(5, 'b', 'c', PINNED_PUBKEYS['n5-node-a']))), 'unknown');
+    // Walk by parent: tip is ours, its parent (hash c) is listed as someone else's -> clear.
+    assert.equal(await selfStreak(state, 2, pub, reads([e(4, 'c', 'd', PINNED_PUBKEYS['mango-mini']), e(5, 'a', 'c', pub)], () => null)), 'clear');
+    // Height 4 listed under another hash than the tip's parent: unknown, not clear.
+    assert.equal(await selfStreak(state, 2, pub, reads([e(4, 'x', 'd', PINNED_PUBKEYS['mango-mini']), e(5, 'a', 'c', pub)], () => null)), 'unknown');
+    // An unsigned block (all-zero key) is confirmed not ours; a malformed key is unknown.
+    assert.equal(await selfStreak(state, 1, pub, reads([e(5, 'a', 'c', '')], () => null)), 'clear');
+    assert.equal(await selfStreak(state, 1, pub, reads([e(5, 'a', 'c', null)], () => null)), 'unknown');
+    assert.equal(producerId(new Array(32).fill(0)), '');
+    assert.equal(producerId('zz'), null);
+});
+test('streak on an older node (no /chain/producers): header fallback; an over-cap or missing header is held', async () => {
+    const own = await streakRun({ self: 'producer-standby', streak: 1, producers: ['n5-node-a', 'producer-standby'], listed: false });
+    assert.equal(own.mined, 0);
+    assert.deepEqual(own.logs, [{ status: 'self_streak' }]);
+    assert.ok(own.reads.includes('header:1'));
+    const other = await streakRun({ self: 'producer-standby', streak: 1, producers: ['producer-standby', 'n5-node-a'], listed: false });
+    assert.equal(other.mined, 3);
+    const blind = await streakRun({ self: 'producer-standby', streak: 1, producers: ['n5-node-a', 'n5-node-a'], listed: false, header: false });
+    assert.equal(blind.mined, 0); // cannot confirm the tip's producer: held, even though it is someone else's
+    assert.deepEqual(blind.logs, [{ status: 'streak_unknown' }]);
+});
+test('readProducerEntries reads the fixed-size, hash-bound /chain/producers shape', async (t) => {
+    const server = http.createServer((request, response) => {
+        assert.equal(request.url, '/chain/producers?limit=2');
+        response.writeHead(200);
+        response.end(JSON.stringify({ data: { chain_height: 8, returned: 2, blocks: [
+            { height: 7, hash: 'cd'.repeat(32), prev_block_hash: 'ef'.repeat(32), producer_pubkey: '00'.repeat(32) },
+            { height: 8, hash: 'AB'.repeat(32), prev_block_hash: 'cd'.repeat(32), producer_pubkey: PINNED_PUBKEYS['mango-mini'] }] } }));
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => server.close());
+    assert.deepEqual(await readProducerEntries({ host: '127.0.0.1', port: server.address().port }, 2), [
+        { height: 7, hash: 'cd'.repeat(32), prev: 'ef'.repeat(32), producer: '' },
+        { height: 8, hash: 'ab'.repeat(32), prev: 'cd'.repeat(32), producer: PINNED_PUBKEYS['mango-mini'] }]);
 });

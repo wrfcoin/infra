@@ -239,11 +239,28 @@ transactions), so a large tip block cannot make every producer discard it (respo
 
 **N5 enable step:** add `testnet/docker-compose.block-heartbeat-rotation.n5.yml` to the compose file set (after `docker-compose.block-heartbeat.yml`). The base N5 service is unchanged, so its default render never drifts. **Compare-and-mine.** The mine request carries `expected_parent` (the tip hash the decision was made on) and
 `expected_parent_height`. A node with core4 compare-and-mine builds only on exactly that block, checked under its
-production lock and held to commit; otherwise it answers 409 and nothing is built. The heartbeat re-reads and decides
-again on the next poll; a 409 is not a failed mine. A node without that core4 change ignores the two fields, so after
-every 201 the heartbeat reads the bounded summary again and logs `{"status":"parent_mismatch"}` (with a running count)
-if the new block's parent is not the one it decided on. The producer of a block (self-streak guard only) comes from
-`GET /chain/header/{h}`, read only when the guard is on and the host is about to mine.
+production lock and held to commit; otherwise it answers 409 `CONFLICT` (stale tip) and nothing is built. The
+heartbeat re-reads and decides again on the next poll. **Only that stale-tip 409 is exempt** from the failure count;
+any other 409 (for example `PRODUCER_NOT_AUTHORIZED`) is a failed mine (15 s retry, counts toward unhealthy).
+
+**Legacy audit (detection only).** A node without compare-and-mine ignores the two fields. After every 201 the
+heartbeat logs (with a running `count`):
+- `unexpected_height` when the returned height is not tip + 1 (the node was not on the decided tip). This needs no
+  read.
+- `parent_unverified` when the returned block, matched by **both** its height and the returned hash, is not in a
+  bounded read of the newest blocks (a reorg replaced it, no hash came back, or the read failed).
+- `parent_mismatch` when it is there and its parent is not the decided tip.
+
+None of these stops the block, which is already made. Where the parent must be bound, run nodes with compare-and-mine.
+
+**Self-streak identity.** The guard walks back from the exact tip hash the decision used, by parent hash, never by
+height alone. Identity comes from `GET /chain/producers?limit=N`, a fixed-size entry per block (height, hash, parent,
+producer key) whatever the block's size. On a node without that route it falls back to `GET /chain/header/{h}`
+(1 MiB cap) and checks the header's declared hash. Results:
+- `clear`: a block is confirmed to be another producer's (an unsigned, all-zero key counts as another producer).
+- `streak`: all N blocks are confirmed to be this host's.
+- **unknown**: missing, over the cap, a different hash, or a malformed key. Unknown is held like a streak (logged
+  `streak_unknown`), so an unconfirmed identity never lets a host extend its own run.
 
 **Fallback overlap (by design).** Ranks set when each producer becomes *eligible*; they do not stop an eligible
 producer. Once rank 2 opens (interval + 2 x step after the tip), the owner and both fallbacks are all eligible. If a

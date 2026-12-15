@@ -155,26 +155,67 @@ async function readTip(settings) {
     return { tip: tip.height, tipMs: tip.tipMs, hash: tip.hash };
 }
 
-// GET /chain/header/{h} -> { data: { header: { height, producer_pubkey, ... } } }: the producer key of one block.
-async function readProducer(settings, height) {
+// A block hash as the API writes it: 64 hex, or (inside the light header) serde's { hash_type, bytes: [32] }.
+function anyHashHex(value) {
+    if (value && typeof value === 'object' && !Array.isArray(value)) return producerHexAny(value.bytes);
+    return hashHex(value);
+}
+// 32 bytes as hex (array or hex string), zeros kept: used for hashes.
+function producerHexAny(value) {
+    if (Array.isArray(value) && value.length === 32 && value.every((b) => Number.isInteger(b) && b >= 0 && b <= 255)) {
+        return value.map((b) => b.toString(16).padStart(2, '0')).join('');
+    }
+    return hashHex(value);
+}
+// Producer identity of a block: its 64-hex key, '' for an unsigned (all-zero) block, which is confirmed NOT any
+// seated producer, or null when malformed (unknown).
+function producerId(value) {
+    const hex = producerHexAny(value);
+    if (!hex) return null;
+    return /^0+$/.test(hex) ? '' : hex;
+}
+
+// Hash-bound producer entries: { height, hash, prev, producer } per block. Nodes with GET /chain/producers return
+// fixed-size entries for the newest N blocks in one bounded read; older nodes have only the light header, whose
+// size grows with the block (transaction hashes, metadata), so it is read under its own cap and an over-cap or
+// unreadable header is UNKNOWN, never "someone else".
+async function readProducerEntries(settings, limit) {
+    const body = await getJson(settings, `/chain/producers?limit=${limit}`, TIP_CAP);
+    const data = body && body.data;
+    if (!data || !Array.isArray(data.blocks)) return null;
+    return data.blocks.map((b) => ({ height: b && b.height, hash: hashHex(b && b.hash),
+        prev: hashHex(b && b.prev_block_hash), producer: producerId(b && b.producer_pubkey) }));
+}
+async function readHeaderEntry(settings, height) {
     const body = await getJson(settings, `/chain/header/${height}`, HEADER_CAP);
     const header = body && body.data && body.data.header;
     if (!header || header.height !== height) return null;
-    return producerHex(header.producer_pubkey);
+    return { height, hash: anyHashHex(header.declared_hash), prev: anyHashHex(header.prev_block_hash),
+        producer: producerId(header.producer_pubkey) };
 }
 
-// True when the newest `count` blocks (tip, tip-1, ...) were all produced by `pubkey`. A block whose producer
-// cannot be read counts as "not mine", so a read failure never blocks production (the guard fails open).
-async function selfStreak(state, count, pubkey, producerAt) {
-    if (count < 1) return false;
+// Did this host produce each of the newest `count` blocks, walking back from the exact tip the decision was made
+// on (state.hash) by parent hash? 'streak' = all `count` are confirmed ours; 'clear' = one is confirmed someone
+// else's (or the chain is shorter); 'unknown' = some identity could not be confirmed. 'unknown' must not let a host
+// extend its own run, so the caller treats it like 'streak' (does not mine) but logs it separately.
+async function selfStreak(state, count, pubkey, reads) {
+    if (count < 1) return 'clear';
+    let listed = null;
+    try { listed = await reads.entries(count); } catch { listed = null; }
+    let expected = state.hash;
     for (let i = 0; i < count; i++) {
         const height = state.tip - i;
-        if (height < 0) return false;
-        let producer = null;
-        try { producer = await producerAt(height); } catch { producer = null; }
-        if (producer !== pubkey) return false;
+        if (height < 0) return 'clear';
+        let entry = listed && listed.find((e) => e.height === height && e.hash === expected);
+        if (!entry) {
+            try { entry = await reads.header(height); } catch { entry = null; }
+            if (entry && entry.hash !== expected) entry = null;
+        }
+        if (!entry || entry.producer === null || !entry.prev) return 'unknown';
+        if (entry.producer !== pubkey) return 'clear';
+        expected = entry.prev;
     }
-    return true;
+    return 'streak';
 }
 
 // `parent` (rotation only): { hash, height } of the tip the decision was made on. A node with compare-and-mine
@@ -202,10 +243,15 @@ function mine(settings, parent) {
             });
             response.on('error', () => done({ status: 'network_error' }));
             response.on('end', () => {
-                let height;
-                try { height = JSON.parse(data).height; } catch { /* never log response bodies */ }
+                let parsed = {};
+                try { parsed = JSON.parse(data) || {}; } catch { /* never log response bodies */ }
+                const { height } = parsed;
+                const hash = hashHex(parsed.hash);
+                const code = parsed.error && parsed.error.code;
                 done({ status: response.statusCode,
-                    ...(Number.isSafeInteger(height) && height >= 0 ? { height } : {}) });
+                    ...(Number.isSafeInteger(height) && height >= 0 ? { height } : {}),
+                    ...(hash ? { hash } : {}),
+                    ...(typeof code === 'string' && /^[A-Z_]{1,40}$/.test(code) ? { code } : {}) });
             });
         });
         // Absolute timeout bounds the entire request, including a trickling body.
@@ -216,11 +262,29 @@ function mine(settings, parent) {
     });
 }
 
+// One finding or null. unexpected_height: the node built at a height other than tip+1 (it was not on the decided
+// tip). parent_unverified: the returned block (height + hash) is not in a bounded read of the chain (a reorg, a
+// missing hash, or the read failed): nothing can be said about its parent. parent_mismatch: it is there and its
+// parent is not the decided tip.
+async function audit(result, state, summaries) {
+    const height = Number.isSafeInteger(result.height) ? result.height : null;
+    if (height !== state.tip + 1) return { status: 'unexpected_height', height, expected: state.tip + 1 };
+    let view = null;
+    try { view = await summaries(6); } catch { view = null; }
+    const mined = view && result.hash && view.blocks.find((b) => b.height === height && b.hash === result.hash);
+    if (!mined) return { status: 'parent_unverified', height };
+    if (mined.prev !== state.hash) return { status: 'parent_mismatch', height };
+    return null;
+}
+
 async function runRotation(settings, dependencies = {}) {
     const sleep = dependencies.sleep || ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     const wall = dependencies.wallNow || (() => Date.now());
     const read = dependencies.read || (() => readTip(settings));
-    const producerAt = dependencies.producerAt || ((height) => readProducer(settings, height));
+    const streakReads = dependencies.streakReads || {
+        entries: (limit) => readProducerEntries(settings, limit),
+        header: (height) => readHeaderEntry(settings, height),
+    };
     const summaries = dependencies.summaries || ((limit) => readSummaries(settings, limit));
     const request = dependencies.mine || ((parent) => mine(settings, parent));
     const touch = dependencies.touch || (() => {
@@ -229,9 +293,9 @@ async function runRotation(settings, dependencies = {}) {
     const record = dependencies.record || ((result) => console.log(JSON.stringify(result)));
     const stopped = dependencies.stopped || (() => false);
     let lastSkew = false;
-    let lastStreak = false;
+    let lastStreak = null;
     let failedMines = 0;
-    let parentMismatches = 0;
+    let auditFindings = 0;
     while (!stopped()) {
         let pause = POLL_MS;
         let state = null;
@@ -248,33 +312,34 @@ async function runRotation(settings, dependencies = {}) {
                     try { touch(); } catch { /* health is best effort */ }
                 }
                 const { maxSelfStreak, pubkey } = settings.rotation;
-                let streak = false;
+                let streak = 'clear';
                 if (verdict.action === 'mine' && maxSelfStreak > 0) {
-                    streak = await selfStreak(state, maxSelfStreak, pubkey, producerAt);
+                    streak = await selfStreak(state, maxSelfStreak, pubkey, streakReads);
                 }
-                if (streak) {
-                    if (!lastStreak) record({ status: 'self_streak' });
-                    lastStreak = true;
+                if (streak !== 'clear') {
+                    // 'unknown' is held like a streak: an unconfirmed identity never extends this host's own run.
+                    const status = streak === 'streak' ? 'self_streak' : 'streak_unknown';
+                    if (lastStreak !== status) record({ status });
+                    lastStreak = status;
                 } else if (verdict.action === 'mine') {
-                    lastStreak = false;
+                    lastStreak = null;
                     let result;
                     try { result = await request({ hash: state.hash, height: state.tip }); } catch { result = { status: 'network_error' }; }
                     record({ status: result.status,
-                        ...(Number.isSafeInteger(result.height) && result.height >= 0 ? { height: result.height } : {}) });
+                        ...(Number.isSafeInteger(result.height) && result.height >= 0 ? { height: result.height } : {}),
+                        ...(result.status !== 201 && result.code ? { code: result.code } : {}) });
                     if (result.status === 201) {
                         failedMines = 0;
-                        // A node without compare-and-mine ignores expected_parent: check what it actually built on.
-                        if (result.height === state.tip + 1) {
-                            let view = null;
-                            try { view = await summaries(4); } catch { view = null; }
-                            const mined = view && view.blocks.find((b) => b.height === result.height);
-                            if (mined && mined.prev !== state.hash) {
-                                parentMismatches += 1;
-                                record({ status: 'parent_mismatch', height: result.height, count: parentMismatches });
-                            }
+                        // Audit (detection only): a node without compare-and-mine ignores expected_parent, so check
+                        // the block it actually returned, matched by BOTH its height and its hash.
+                        const finding = await audit(result, state, summaries);
+                        if (finding) {
+                            auditFindings += 1;
+                            record({ ...finding, count: auditFindings });
                         }
-                    } else if (result.status === 409) {
-                        // The tip moved (compare-and-mine refused, or a stale-tip race): decide again on the next poll.
+                    } else if (result.status === 409 && result.code === 'CONFLICT') {
+                        // Stale tip only (compare-and-mine refused, or a build race): decide again on the next poll.
+                        // Any other 409 (PRODUCER_NOT_AUTHORIZED) is a real failure, below.
                     } else {
                         pause = RETRY_MS;
                         failedMines = Math.min(failedMines + 1, MAX_FAILED_MINES_HEALTHY);
@@ -339,5 +404,6 @@ if (require.main === module) {
     run(settings).catch(() => { console.log(JSON.stringify({ status: 'fatal' })); process.exit(1); });
 }
 
-module.exports = { config, mine, run, runRotation, decide, readTip, readSummaries, readProducer, producerHex, selfStreak, healthy,
+module.exports = { config, mine, run, runRotation, decide, readTip, readSummaries, readProducerEntries, readHeaderEntry,
+    producerHex, producerId, selfStreak, audit, healthy,
     ROSTER, PINNED_ADDRESSES, PINNED_PUBKEYS, MAX_FAILED_MINES_HEALTHY };
