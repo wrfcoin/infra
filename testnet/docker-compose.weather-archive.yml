@@ -16,6 +16,7 @@ services:
       DATABASE_URL: postgresql://wrfcoin:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/wrfcoin?sslmode=disable
       WRFCOIN_WEATHER_ARCHIVE_ENABLED: "true"
       WRFCOIN_WEATHER_ARCHIVE_DIR: /app/weather-archive
+      WRFCOIN_WEATHER_ARCHIVE_METRICS_PORT: "9196"
       WRFCOIN_STORAGE_NODE_URL: http://storage-node:7001
       DISABLE_FILE_LOG_TRANSPORTS: "true"
     depends_on:
@@ -29,7 +30,7 @@ services:
       - weather-ipfs-receipts:/app/weather-archive
     networks:
       - wrfcoin-testnet
-    # The worker serves no HTTP; do not inherit the API image's curl check.
+    # Internal /metrics only (no /health route, no host port); do not inherit the API image's curl check.
     healthcheck:
       disable: true
     security_opt:

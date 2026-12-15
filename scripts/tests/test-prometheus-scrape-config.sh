@@ -35,6 +35,15 @@ import yaml
 
 root, prom_path, rules_path, backend_dir = sys.argv[1:5]
 compose = yaml.safe_load(open(f"{root}/testnet/docker-compose.testnet.yml", encoding="utf-8"))["services"]
+# Optional profile overlays (e.g. weather-archive) define services that only
+# optional scrape jobs may target.
+optional_compose = dict(compose)
+for overlay in ("docker-compose.weather-archive.yml",):
+    overlay_path = f"{root}/testnet/{overlay}"
+    if os.path.exists(overlay_path):
+        for svc_name, svc_cfg in (yaml.safe_load(open(overlay_path, encoding="utf-8")).get("services") or {}).items():
+            if svc_name not in optional_compose:
+                optional_compose[svc_name] = svc_cfg
 prom = yaml.safe_load(open(prom_path, encoding="utf-8"))
 rules = yaml.safe_load(open(rules_path, encoding="utf-8"))
 compose_text = open(f"{root}/testnet/docker-compose.testnet.yml", encoding="utf-8").read()
@@ -60,6 +69,7 @@ METRICS_SOURCES = {
     "wrfcoin-public-web": ("external", "prom/blackbox-exporter /probe", None),
     "wrfcoin-public-web-api": ("external", "prom/blackbox-exporter /probe", None),
     "wrfcoin-registrar-health": ("external", "prom/blackbox-exporter /probe", None),
+    "wrfcoin-weather-archive": ("external", "backend server/weather-ipfs-archive-worker.ts /metrics (opt-in via WRFCOIN_WEATHER_ARCHIVE_METRICS_PORT)", None),
 }
 # Blackbox jobs that deliberately probe the public site from outside the
 # compose network: their targets are public https URLs on these hosts only.
@@ -113,12 +123,12 @@ prom_vols = [str(v) for v in compose["prometheus"].get("volumes") or []]
 if not any(v.startswith("./prometheus-scrape.d:/etc/prometheus/scrape.d") for v in prom_vols):
     problems.append("prometheus must mount ./prometheus-scrape.d at /etc/prometheus/scrape.d")
 
-def service_ports(svc):
+def service_ports(svc, services=compose):
     """The ports the service itself listens on: the container side of `ports`,
     `expose`, PORT-named environment values, `--*listen*`/`--*port*` command
     flags, and localhost/127.0.0.1 URLs in its own healthcheck. URLs of OTHER
     services in its environment are deliberately not counted."""
-    block = compose[svc]
+    block = services[svc]
     ports = set()
     for p in block.get("ports", []) or []:
         spec = str(p.get("target") if isinstance(p, dict) else p).split("/")[0]
@@ -154,14 +164,15 @@ for name, (job, targets) in sorted({**jobs, **optional_jobs}.items()):
         # blackbox: the probed URL is the target; the scrape goes to the exporter.
         address = re.sub(r"^https?://", "", target).split("/")[0]
         host, _, port = address.partition(":")
-        if host not in compose:
+        svc_catalog = optional_compose if name in optional_jobs else compose
+        if host not in svc_catalog:
             problems.append(f"{name}: target {target}: {host} is not a service in docker-compose.testnet.yml")
             continue
-        profiles = compose[host].get("profiles") or []
+        profiles = svc_catalog[host].get("profiles") or []
         if profiles and host not in PROFILED_TARGETS_ALLOWED and name not in optional_jobs:
             problems.append(f"{name}: target {host} only runs under profile(s) {profiles}; scraping it pages whenever they are off")
-        if port and port not in service_ports(host):
-            problems.append(f"{name}: target port {port} is not a port {host} uses ({sorted(service_ports(host))})")
+        if port and port not in service_ports(host, svc_catalog):
+            problems.append(f"{name}: target port {port} is not a port {host} uses ({sorted(service_ports(host, svc_catalog))})")
     for relabel in job.get("relabel_configs", []) or []:
         replacement = relabel.get("replacement", "")
         if relabel.get("target_label") == "__address__":

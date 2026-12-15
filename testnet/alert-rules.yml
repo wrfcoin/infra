@@ -782,3 +782,70 @@ groups:
         annotations:
           summary: "The container DNS canary keeps running out of time"
           description: "Some containers were not checked in its last runs (DNS_CANARY_RUN_TIMEOUT). Hung lookups are counted as failures; check the canary log."
+
+  # Optional weather-ipfs-archive freshness and sweep health (warning only;
+  # archive never affects consensus or rewards). Scraped only when a host opts
+  # in via testnet/prometheus-scrape.optional/weather-archive.yml, so hosts
+  # without the weather-archive profile carry no series and stay quiet.
+  - name: weather_archive
+    rules:
+      # 129600s = 36h: one 24h UTC day + 2h PUBLISH_GRACE_SECONDS + 10h slack.
+      # When the table is empty (latest == 0), require a clean sweep (ok == 1)
+      # so a database outage on startup raises WeatherArchiveSweepFailing
+      # instead of falsely reporting an empty release table.
+      - alert: WeatherDailyReleaseStale
+        expr: |
+          (
+            (
+              wrfcoin_weather_daily_release_latest_timestamp_seconds == 0
+              and on (job, instance) wrfcoin_weather_archive_last_sweep_ok == 1
+            )
+            or
+            (
+              wrfcoin_weather_daily_release_latest_timestamp_seconds > 0
+              and
+              (time() - wrfcoin_weather_daily_release_latest_timestamp_seconds) > 129600
+            )
+          )
+          and on (job, instance) (wrfcoin_weather_archive_last_sweep_timestamp_seconds > 0)
+        for: 15m
+        labels:
+          severity: warning
+          service: weather-ipfs-archive
+        annotations:
+          summary: "No weather daily release has landed for 36+ hours"
+          description: "weather_temperature_daily_release has no non-null row newer than 36h (129600s). Check daily release generation and whether qualifying >=5-contributor cells exist. Consensus rewards are unaffected."
+
+      - alert: WeatherArchiveSweepStale
+        expr: |
+          (time() - wrfcoin_weather_archive_last_sweep_timestamp_seconds) > 7200
+          and on (job, instance) (wrfcoin_weather_archive_last_sweep_timestamp_seconds > 0)
+        for: 15m
+        labels:
+          severity: warning
+          service: weather-ipfs-archive
+        annotations:
+          summary: "weather-ipfs-archive has not completed a sweep for 2+ hours"
+          description: "The hourly archive worker loop has not completed a sweep for 2+ hours, so WeatherDailyReleaseStale may be blind. Check docker logs for weather-ipfs-archive."
+
+      - alert: WeatherArchiveSweepFailing
+        expr: |
+          wrfcoin_weather_archive_last_sweep_ok == 0
+          and on (job, instance) (wrfcoin_weather_archive_last_sweep_timestamp_seconds > 0)
+        for: 2h
+        labels:
+          severity: warning
+          service: weather-ipfs-archive
+        annotations:
+          summary: "weather-ipfs-archive sweeps have failed for 2+ hours"
+          description: "The hourly archive worker reported unavailable sweeps (database or storage-node failure) for 2+ hours. Check Postgres and storage-node health."
+
+      - alert: WeatherArchiveScrapeDown
+        expr: up{job="wrfcoin-weather-archive"} == 0
+        for: 15m
+        labels:
+          severity: warning
+          service: weather-ipfs-archive
+        annotations:
+          summary: "weather-ipfs-archive metrics scrape is failing"
+          description: "Prometheus cannot scrape weather-ipfs-archive:9196/metrics for 15+ minutes. Fires only where prometheus-scrape.optional/weather-archive.yml is enabled."
