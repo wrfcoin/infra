@@ -759,3 +759,33 @@ test('mainnet roster file: the same public key under two producer ids is refused
     const sha = crypto.createHash('sha256').update(raw).digest('hex');
     assert.throws(() => config({ ...mainnetEnv, BLOCK_HEARTBEAT_ROSTER_SHA256: sha }, () => raw), /invalid roster member/);
 });
+
+// Codex review becaf5b0: (1) an unreadable /network/info must not stop a testnet (888) heartbeat with no genesis pin,
+// as before this PR; it is fail-closed on mainnet and whenever a genesis is pinned. A read that SUCCEEDS with another
+// chain still refuses. (2) A positive tip with an identity read at height 0 is a mismatch, never block one.
+test('identity read fails: testnet without a pin still mines (logged); pinned testnet and mainnet do not', async () => {
+    await serveJson({}, async (s) => assert.equal(await readIdentity(s), null));   // non-200 -> unreadable
+    const rot888 = await identityRun(config(rot('producer-standby')), null);
+    assert.ok(rot888.mined > 0);
+    assert.deepEqual(rot888.logs.filter((l) => l.status === 'identity_unreadable'), [{ status: 'identity_unreadable' }]);
+    const legacy888 = await identityRun(config({ ...fixture, WRFCOIN_CHAIN_ID: '888' }), null);
+    assert.ok(legacy888.mined > 0);
+    assert.equal(legacy888.logs[0].status, 'identity_unreadable');
+    const pinned888 = await identityRun(config({ ...rot('producer-standby'), WRFCOIN_GENESIS_HASH: 'cd'.repeat(32) }), null);
+    assert.equal(pinned888.mined, 0);
+    assert.equal((await identityRun(mainnetRot('producer-standby'), null)).mined, 0);
+    assert.equal((await identityRun(config({ ...mainnetEnv, WRFCOIN_GENESIS_HASH: 'ab'.repeat(32) }, readMainnet), null)).mined, 0);
+    // a successful read of the wrong chain still refuses on testnet without a pin
+    assert.equal((await identityRun(config(rot('producer-standby')), NODE_111)).mined, 0);
+});
+
+test('identity height 0 under a positive tip is a mismatch, not block one', async () => {
+    const r = await identityRun(mainnetRot('producer-standby'), { ...NODE_111, height: 0, genesis: null });
+    assert.equal(r.mined, 0);
+    assert.deepEqual(r.logs[0], { status: 'identity_mismatch', field: 'chain_height' });
+    const t = await identityRun(config(rot('producer-standby')), { ...NODE_888, height: 0, genesis: null },
+        async () => ({ tip: 59000, tipMs: 1_000_000, hash: 'a'.repeat(64) }));
+    assert.equal(t.mined, 0);
+    assert.deepEqual(identityProblem({ chainId: '111', networkId: 'mainnet', genesis: null },
+        { ...NODE_111, height: 0, genesis: null }, 40), { status: 'identity_mismatch', field: 'chain_height' });
+});

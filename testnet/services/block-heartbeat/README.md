@@ -327,7 +327,11 @@ own producer authority and payout check is what ties that payout to its signer.
 Before each mine the heartbeat reads `GET /network/info` from the node at its configured address. It mines only if
 that node reports exactly the configured `chain_id` and `network_id` (string comparison; a JSON number or another
 spelling is a different chain) and, once the node has block one, a `genesis_hash` equal to `WRFCOIN_GENESIS_HASH`.
-On mainnet an unset pin past height zero is `genesis_unpinned`. Any mismatch logs `identity_mismatch` with the
+On mainnet an unset pin past height zero is `genesis_unpinned`. A node that reports height zero while the heartbeat
+decided on a positive tip is `identity_mismatch` (`chain_height`), not block one. If `/network/info` cannot be read
+(for example a 503), mainnet and any pinned heartbeat do not mine; a testnet heartbeat with no pin logs
+`identity_unreadable` and mines as it did before, so a flaky read cannot stop a testnet chain. A read that succeeds
+with another chain refuses on every network. Any mismatch logs `identity_mismatch` with the
 field name (never a value), skips the mine, and counts as a failed mine, so the container turns unhealthy after three.
 This catches a heartbeat pointed at the wrong node when testnet and mainnet run side by side.
 

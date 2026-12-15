@@ -297,10 +297,18 @@ async function readIdentity(settings) {
 // Pure: null when the node is the configured chain, else { status, field } (field names only, never values).
 // Chain id and network id are compared as exact strings: a node answering chain_id 111 (a JSON number), "0111" or
 // the testnet's "888" is a different chain. The genesis pin, when set, must match once the node has block one.
-function identityProblem(identity, info) {
-    if (!info) return { status: 'identity_unreadable' };
+// `tip` (rotation): the height the decision was made on. A node reporting height 0 under a positive tip is not the
+// node that served the tip: a mismatch, never "block one".
+// An UNREADABLE identity is fail-closed on mainnet and whenever a genesis is pinned. A testnet heartbeat with no pin
+// keeps the earlier behaviour (log it, still mine): a flaky /network/info must not stop chain 888.
+function identityProblem(identity, info, tip) {
+    if (!info) {
+        return identity.networkId === 'testnet' && !identity.genesis
+            ? { status: 'identity_unreadable', proceed: true } : { status: 'identity_unreadable' };
+    }
     if (typeof info.chainId !== 'string' || info.chainId !== identity.chainId) return { status: 'identity_mismatch', field: 'chain_id' };
     if (typeof info.networkId !== 'string' || info.networkId !== identity.networkId) return { status: 'identity_mismatch', field: 'network_id' };
+    if (Number.isSafeInteger(tip) && tip > 0 && info.height === 0) return { status: 'identity_mismatch', field: 'chain_height' };
     if (info.height >= 1) {
         if (identity.genesis && info.genesis !== identity.genesis) return { status: 'identity_mismatch', field: 'genesis_hash' };
         if (!identity.genesis && identity.networkId === 'mainnet') return { status: 'genesis_unpinned' };
@@ -424,7 +432,12 @@ async function runRotation(settings, dependencies = {}) {
                     lastStreak = null;
                     let info = null;
                     try { info = await identify(); } catch { info = null; }
-                    const problem = identityProblem(settings.identity, info);
+                    let problem = identityProblem(settings.identity, info, state.tip);
+                    if (problem && problem.proceed) {
+                        if (lastIdentity !== 'unreadable_proceed') record({ status: problem.status });
+                        lastIdentity = 'unreadable_proceed';
+                        problem = null;
+                    }
                     if (problem) {
                         // Wrong or unproven chain behind the configured address: never mine; unhealthy after 3.
                         const key = JSON.stringify(problem);
@@ -436,7 +449,7 @@ async function runRotation(settings, dependencies = {}) {
                         await sleep(pause);
                         continue;
                     }
-                    lastIdentity = null;
+                    if (lastIdentity !== 'unreadable_proceed') lastIdentity = null;
                     let result;
                     try { result = await request({ hash: state.hash, height: state.tip }); } catch { result = { status: 'network_error' }; }
                     record({ status: result.status,
@@ -489,12 +502,13 @@ async function run(settings, dependencies = {}) {
         if (stopped()) break;
         let info = null;
         try { info = await identify(); } catch { info = null; }
-        const problem = identityProblem(settings.identity, info);
+        let problem = identityProblem(settings.identity, info);
+        if (problem && problem.proceed) { record({ status: problem.status }); problem = null; }   // testnet, no pin
         let result;
         if (problem) {
             result = problem;                       // never mine on an unproven chain; counted as a failure
             record(problem);
-        } else if (info.height === 0 && settings.identity.networkId === 'mainnet') {
+        } else if (info && info.height === 0 && settings.identity.networkId === 'mainnet') {
             result = { status: 'awaiting_block_one' };   // block one is the operator's cut (README "Block one")
             record(result);
         } else {
