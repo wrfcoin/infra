@@ -144,7 +144,8 @@ One line per request: `decision=ADMITTED action=… deployment=<first 8 hex> epo
 | Variable | Default |
 |---|---|
 | `BOND_ADMISSION_ENABLED` | `false` (the stop switch) |
-| `WRFCOIN_CHAIN_ID`, `WRFCOIN_NETWORK_ID` | required; network must be `testnet` |
+| `WRFCOIN_CHAIN_ID`, `WRFCOIN_NETWORK_ID` | required; network must be `testnet` (or `mainnet` with `BOND_ADMISSION_ALLOW_MAINNET=true` and chain id `111`) |
+| `BOND_ADMISSION_GENESIS_HASH` | optional on `testnet`; **required** (published 64-hex block-1 hash, never derived from the block-one file) on `mainnet` / chain `111` — service refuses to start without it; passed to `wrfcoin node bond admit` as `--genesis-hash` |
 | `BOND_ADMISSION_KEY_FILE` | required (path only) |
 | `BOND_ADMISSION_IP_SALT` | required, ≥ 16 chars |
 | `BOND_ADMISSION_CLI` | `wrfcoin` |

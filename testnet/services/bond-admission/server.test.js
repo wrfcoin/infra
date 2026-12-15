@@ -12,9 +12,11 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
+const { spawnSync } = require('node:child_process');
+const path = require('node:path');
 const { admissionPeerMessage, verifyAdmissionPeerSignature } = require('./peer');
 const { createMemoryStore, createRedisStore } = require('./store');
-const { addressGroup, addressHash, createNodeReader, createService, loadConfig, normalizeAddress, parseCliOutput, cliEnv, parseRequest, startupNotes } = require('./server');
+const { addressGroup, addressHash, createNodeReader, createService, loadConfig, normalizeAddress, parseCliOutput, cliEnv, parseRequest, startupNotes, validateStartupConfig } = require('./server');
 
 const PKCS8 = Buffer.from('302e020100300506032b657004220420', 'hex');
 const PEER_PREFIX = Buffer.from('002408011220', 'hex');
@@ -164,11 +166,13 @@ test('switched off, misconfigured, or off testnet: nothing runs', async () => {
     BOND_ADMISSION_ALLOW_MAINNET: 'true',
     WRFCOIN_CHAIN_ID: '111',
     WRFCOIN_NETWORK_ID: 'mainnet',
+    BOND_ADMISSION_GENESIS_HASH: `0x${GENESIS.toUpperCase()}`,
     BOND_ADMISSION_KEY_FILE: '/run/secrets/synthetic-admission.seed',
     BOND_ADMISSION_IP_SALT: 'synthetic-test-salt-0123456789',
   });
   assert.equal(mainnetAllowed.chainId, '111');
   assert.equal(mainnetAllowed.networkId, 'mainnet');
+  assert.equal(mainnetAllowed.genesisHash, GENESIS);
   assert.equal(mainnetAllowed.allowMainnet, true);
   const mh = await harness({ cfg: mainnetAllowed });
   try {
@@ -184,6 +188,8 @@ test('switched off, misconfigured, or off testnet: nothing runs', async () => {
     assert.equal(res.status, 200);
     assert.equal(mh.state.calls[0][mh.state.calls[0].indexOf('--chain-id') + 1], '111');
     assert.equal(mh.state.calls[0][mh.state.calls[0].indexOf('--network-id') + 1], 'mainnet');
+    assert.equal(mh.state.calls[0][mh.state.calls[0].indexOf('--genesis-hash') + 1], GENESIS);
+    assert.equal(mh.state.calls[2][mh.state.calls[2].indexOf('--genesis-hash') + 1], GENESIS);
   } finally {
     await mh.close();
   }
@@ -617,5 +623,129 @@ test('createNodeReader sends no Sec-Fetch-* headers so core4 OriginGuard admits 
     assert.equal(seenAuth, 'Bearer test-reader-token');
   } finally {
     await new Promise((resolve) => nodeServer.close(resolve));
+  }
+});
+
+test('BOND_ADMISSION_GENESIS_HASH is required on mainnet (refuses startup) and optional on testnet', async () => {
+  // 1. Testnet without BOND_ADMISSION_GENESIS_HASH stays unchanged: startup valid, CLI omits --genesis-hash.
+  const testnetNoHash = loadConfig({
+    BOND_ADMISSION_ENABLED: 'true',
+    WRFCOIN_CHAIN_ID: '888',
+    WRFCOIN_NETWORK_ID: 'testnet',
+    BOND_ADMISSION_KEY_FILE: '/run/secrets/synthetic-admission.seed',
+    BOND_ADMISSION_IP_SALT: 'synthetic-test-salt-0123456789',
+  });
+  assert.equal(testnetNoHash.genesisHash, '');
+  assert.doesNotThrow(() => validateStartupConfig(testnetNoHash));
+  const th = await harness({ cfg: testnetNoHash });
+  try {
+    const a = node(1);
+    th.state.peers = [visible(a.peerId)];
+    const res = await th.post(a.body);
+    assert.equal(res.status, 200);
+    assert.equal(th.state.calls[0].includes('--genesis-hash'), false);
+    assert.equal(th.state.calls[2].includes('--genesis-hash'), false);
+  } finally {
+    await th.close();
+  }
+
+  // 2. Testnet WITH valid BOND_ADMISSION_GENESIS_HASH forwards --genesis-hash to both admit calls.
+  const testnetWithHash = loadConfig({
+    BOND_ADMISSION_ENABLED: 'true',
+    WRFCOIN_CHAIN_ID: '888',
+    WRFCOIN_NETWORK_ID: 'testnet',
+    BOND_ADMISSION_GENESIS_HASH: GENESIS,
+    BOND_ADMISSION_KEY_FILE: '/run/secrets/synthetic-admission.seed',
+    BOND_ADMISSION_IP_SALT: 'synthetic-test-salt-0123456789',
+  });
+  assert.doesNotThrow(() => validateStartupConfig(testnetWithHash));
+  const twh = await harness({ cfg: testnetWithHash });
+  try {
+    const a = node(2);
+    twh.state.peers = [visible(a.peerId)];
+    const res = await twh.post(a.body);
+    assert.equal(res.status, 200);
+    assert.equal(twh.state.calls[0][twh.state.calls[0].indexOf('--genesis-hash') + 1], GENESIS);
+    assert.equal(twh.state.calls[2][twh.state.calls[2].indexOf('--genesis-hash') + 1], GENESIS);
+  } finally {
+    await twh.close();
+  }
+
+  // 3. Mainnet (111 / mainnet) without or with malformed BOND_ADMISSION_GENESIS_HASH refuses startup & HTTP.
+  for (const badHash of ['', 'not-hex', 'ab'.repeat(31), 'ab'.repeat(33)]) {
+    const mainnetBad = loadConfig({
+      BOND_ADMISSION_ENABLED: 'true',
+      BOND_ADMISSION_ALLOW_MAINNET: 'true',
+      WRFCOIN_CHAIN_ID: '111',
+      WRFCOIN_NETWORK_ID: 'mainnet',
+      BOND_ADMISSION_GENESIS_HASH: badHash,
+      BOND_ADMISSION_KEY_FILE: '/run/secrets/synthetic-admission.seed',
+      BOND_ADMISSION_IP_SALT: 'synthetic-test-salt-0123456789',
+    });
+    assert.throws(() => validateStartupConfig(mainnetBad), /BOND_ADMISSION_GENESIS_HASH/);
+    const bh = await harness({ cfg: mainnetBad });
+    try {
+      const res = await bh.post(node(1).body);
+      assert.equal(res.status, 503);
+      assert.equal(res.body.error.code, 'ADMISSION_UNAVAILABLE');
+      assert.equal(bh.state.calls.length, 0);
+    } finally {
+      await bh.close();
+    }
+  }
+
+  // Real process startup check: spawning server.js on mainnet 111 without BOND_ADMISSION_GENESIS_HASH exits non-zero.
+  const proc = spawnSync(process.execPath, [path.join(__dirname, 'server.js')], {
+    encoding: 'utf8',
+    timeout: 5000,
+    env: {
+      PATH: process.env.PATH,
+      HOME: process.env.HOME,
+      WRFCOIN_CHAIN_ID: '111',
+      WRFCOIN_NETWORK_ID: 'mainnet',
+      BOND_ADMISSION_ALLOW_MAINNET: 'true',
+      BOND_ADMISSION_ENABLED: 'false',
+    },
+  });
+  assert.notEqual(proc.status, 0);
+  assert.match(proc.stderr, /BOND_ADMISSION_GENESIS_HASH is required on mainnet/);
+
+  // 4. Malformed BOND_ADMISSION_GENESIS_HASH on testnet also fails closed.
+  const testnetMalformed = loadConfig({
+    BOND_ADMISSION_ENABLED: 'true',
+    WRFCOIN_CHAIN_ID: '888',
+    WRFCOIN_NETWORK_ID: 'testnet',
+    BOND_ADMISSION_GENESIS_HASH: 'zz'.repeat(32),
+    BOND_ADMISSION_KEY_FILE: '/run/secrets/synthetic-admission.seed',
+    BOND_ADMISSION_IP_SALT: 'synthetic-test-salt-0123456789',
+  });
+  assert.throws(() => validateStartupConfig(testnetMalformed), /64 hex/);
+
+  // 5. Mainnet refuses a CLI summary whose genesis_hash differs from BOND_ADMISSION_GENESIS_HASH.
+  const otherGenesis = 'cd'.repeat(32);
+  const mainnetMismatch = loadConfig({
+    BOND_ADMISSION_ENABLED: 'true',
+    BOND_ADMISSION_ALLOW_MAINNET: 'true',
+    WRFCOIN_CHAIN_ID: '111',
+    WRFCOIN_NETWORK_ID: 'mainnet',
+    BOND_ADMISSION_GENESIS_HASH: GENESIS,
+    BOND_ADMISSION_KEY_FILE: '/run/secrets/synthetic-admission.seed',
+    BOND_ADMISSION_IP_SALT: 'synthetic-test-salt-0123456789',
+  });
+  const mmh = await harness({ cfg: mainnetMismatch });
+  try {
+    const a = node(3);
+    a.summary.chain_id = '111';
+    a.summary.network_id = 'mainnet';
+    a.summary.genesis_hash = otherGenesis;
+    a.body.peerSignature = crypto.sign(null, admissionPeerMessage({
+      chainId: '111', networkId: 'mainnet', authorizationHash: a.summary.authorization_hash, multiaddr: a.body.multiaddr,
+    }), seedKey(3)).toString('hex');
+    mmh.state.peers = [visible(a.peerId)];
+    const res = await mmh.post(a.body);
+    assert.equal(res.status, 503);
+    assert.equal(res.body.error.code, 'ADMISSION_UNAVAILABLE');
+  } finally {
+    await mmh.close();
   }
 });
