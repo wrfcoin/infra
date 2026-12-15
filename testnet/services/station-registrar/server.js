@@ -30,6 +30,14 @@ const MAX_BODY_BYTES = 8 * 1024;
 // An Alertmanager POST is given up after this long, whatever the connection does.
 const ALERT_DEADLINE_MS = 5000;
 const HEX64 = /^[0-9a-f]{64}$/;
+const ENV_NAME = /^[A-Z_][A-Z0-9_]*$/;
+const DEFAULT_HSM_PIN_ENV = 'WRFCOIN_HSM_PIN';
+const FORBIDDEN_PIN_ENVS = new Set([
+  'STATION_REGISTRAR_NODE_TOKEN',
+  'WRFCOIN_REGISTRAR_TOKEN',
+  'STATION_REGISTRAR_IP_SALT',
+  'STATION_REGISTRAR_WEB_SHARED_SECRET',
+]);
 const STATION_ID = /^mob-[0-9a-f]{32}$/;
 const FEATURE = 'station_registrar_key';
 // Website stations (core4 `station_registrar_web_v1`), behind their own switch.
@@ -73,8 +81,13 @@ function loadConfig(env = process.env) {
     networkId: env.WRFCOIN_NETWORK_ID || '',
     allowMainnet: env.STATION_REGISTRAR_ALLOW_MAINNET === 'true',
     genesisHash: (env.STATION_REGISTRAR_GENESIS_HASH || '').toLowerCase(),
+    mainnetBlockOne: (env.STATION_REGISTRAR_MAINNET_BLOCK_ONE || '').trim(),
     cli: env.STATION_REGISTRAR_CLI || 'wrfcoin',
     keyFile: env.STATION_REGISTRAR_KEY_FILE || '',
+    hsmModule: (env.STATION_REGISTRAR_PKCS11_MODULE || '').trim(),
+    hsmTokenLabel: (env.STATION_REGISTRAR_HSM_TOKEN_LABEL || '').trim(),
+    hsmKeyLabel: (env.STATION_REGISTRAR_HSM_KEY_LABEL || '').trim(),
+    hsmPinEnv: (env.STATION_REGISTRAR_HSM_PIN_ENV || DEFAULT_HSM_PIN_ENV).trim(),
     stateFile: env.STATION_REGISTRAR_STATE_FILE || '',
     nodeUrl: (env.STATION_REGISTRAR_NODE_URL || 'http://127.0.0.1:8556').replace(/\/+$/, ''),
     nodeToken: env.STATION_REGISTRAR_NODE_TOKEN || '',
@@ -168,10 +181,19 @@ function ipHash(salt, address) {
 
 // --- the core4 CLI ---------------------------------------------------------
 
-// The CLI gets PATH and HOME only: never this service's token or salt.
-function cliEnv(env = process.env) {
+function isValidPinEnvName(name) {
+  return typeof name === 'string' && ENV_NAME.test(name) && !FORBIDDEN_PIN_ENVS.has(name);
+}
+
+// The CLI gets PATH and HOME only (plus the named HSM PIN env var on mainnet):
+// never this service's token, web shared secret or salt.
+function cliEnv(env = process.env, extraNames = []) {
   const out = {};
-  for (const name of ['PATH', 'HOME']) if (env[name]) out[name] = env[name];
+  const allow = ['PATH', 'HOME'];
+  for (const name of extraNames) {
+    if (isValidPinEnvName(name)) allow.push(name);
+  }
+  for (const name of allow) if (env[name]) out[name] = env[name];
   return out;
 }
 
@@ -187,9 +209,9 @@ function parseCliOutput(stdout) {
   return { ok: false, message: typeof message === 'string' ? message.slice(0, 300) : 'CLI refused' };
 }
 
-function createCliRunner(cli, { timeoutMs = 60000 } = {}) {
+function createCliRunner(cli, { timeoutMs = 60000, extraEnv = [] } = {}) {
   return (args) => new Promise((resolve) => {
-    execFile(cli, ['--json', ...args], { env: cliEnv(), timeout: timeoutMs, maxBuffer: 512 * 1024 }, (error, stdout) => {
+    execFile(cli, ['--json', ...args], { env: cliEnv(process.env, extraEnv), timeout: timeoutMs, maxBuffer: 512 * 1024 }, (error, stdout) => {
       const parsed = parseCliOutput(stdout || '');
       if (!error && parsed.ok) return resolve(parsed);
       resolve(parsed.ok ? { ok: false, message: 'CLI failed' } : parsed);
@@ -282,13 +304,23 @@ function createService({
   // proxy every request would be keyed on the proxy's own address, so the
   // per-address limit would become one shared limit for everyone: refuse instead.
   function configured() {
+    const isMainnet = config.networkId === 'mainnet';
     const networkAllowed = config.networkId === 'testnet'
-      || (config.networkId === 'mainnet' && config.allowMainnet);
-    const chainIdAllowed = config.networkId === 'mainnet'
+      || (isMainnet && config.allowMainnet);
+    const chainIdAllowed = isMainnet
       ? config.chainId === '111'
       : /^[0-9A-Za-z_-]{1,32}$/.test(config.chainId);
+    const signerAllowed = isMainnet
+      ? Boolean(
+          config.mainnetBlockOne
+          && config.hsmModule
+          && config.hsmTokenLabel
+          && config.hsmKeyLabel
+          && isValidPinEnvName(config.hsmPinEnv)
+        )
+      : Boolean(config.keyFile);
     return Boolean(chainIdAllowed && networkAllowed && HEX64.test(config.genesisHash)
-      && config.keyFile && config.stateFile && config.nodeToken && config.ipSalt.length >= 16
+      && signerAllowed && config.stateFile && config.nodeToken && config.ipSalt.length >= 16
       && config.trustedProxies.length > 0);
   }
 
@@ -502,7 +534,20 @@ function createService({
   function cliArgs(file, kind = 'phone') {
     const args = ['station', 'registrar-sign', '--row-file', file, '--chain-id', config.chainId,
       '--network-id', config.networkId, '--genesis-hash', config.genesisHash, '--expected-nonce', '0'];
+    if (config.networkId === 'mainnet') args.push('--mainnet-block-one', config.mainnetBlockOne);
     return kind === 'web' ? [...args, '--web'] : args;
+  }
+
+  function signerArgs() {
+    if (config.networkId === 'mainnet') {
+      return [
+        '--pkcs11-module', config.hsmModule,
+        '--token-label', config.hsmTokenLabel,
+        '--key-label', config.hsmKeyLabel,
+        '--pin-env', config.hsmPinEnv,
+      ];
+    }
+    return ['--key-file', config.keyFile];
   }
 
   // Keyless: the CLI checks the owner proof and the registrar shape exactly as
@@ -652,7 +697,7 @@ function createService({
       const file = path.join(dir, 'row.json');
       const out = path.join(dir, 'signed.json');
       fs.writeFileSync(file, JSON.stringify(record.row), { mode: 0o600 });
-      const result = await runCli([...cliArgs(file, policy.kindOf(record)), '--submitted-at', String(at), '--key-file', config.keyFile, '--out', out]);
+      const result = await runCli([...cliArgs(file, policy.kindOf(record)), '--submitted-at', String(at), ...signerArgs(), '--out', out]);
       // The CLI's answer names the signed tx: its id as 64 hex (the artifact
       // serializes the id as bytes) and the station it signed for.
       const transactionId = result.data?.transaction_id;
@@ -1041,15 +1086,31 @@ function readRawBody(req) {
   });
 }
 
+function validateStartupConfig(config) {
+  if (config.networkId === 'mainnet' || config.chainId === '111') {
+    if (!HEX64.test(config.genesisHash)) {
+      throw new Error('STATION_REGISTRAR_GENESIS_HASH (64 hex) is required on mainnet (chain 111)');
+    }
+    if (!config.mainnetBlockOne) {
+      throw new Error('STATION_REGISTRAR_MAINNET_BLOCK_ONE is required on mainnet (chain 111)');
+    }
+    if (!config.hsmModule || !config.hsmTokenLabel || !config.hsmKeyLabel || !isValidPinEnvName(config.hsmPinEnv)) {
+      throw new Error('STATION_REGISTRAR_PKCS11_MODULE, STATION_REGISTRAR_HSM_TOKEN_LABEL, STATION_REGISTRAR_HSM_KEY_LABEL and a valid STATION_REGISTRAR_HSM_PIN_ENV are required on mainnet (chain 111)');
+    }
+  }
+}
+
 async function main() {
   const config = loadConfig();
+  validateStartupConfig(config);
   if (config.enabled && !config.stateFile) throw new Error('STATION_REGISTRAR_STATE_FILE is required when enabled');
   const store = createFileStore(config.stateFile || path.join(os.tmpdir(), 'station-registrar-disabled.json'), config);
   if (config.stateFile) store.load();
+  const extraEnv = config.networkId === 'mainnet' ? [config.hsmPinEnv] : [];
   const service = createService({
     config,
     store,
-    runCli: createCliRunner(config.cli),
+    runCli: createCliRunner(config.cli, { extraEnv }),
     node: createNodeClient(config),
     alert: createAlertSender(config.alertmanagerUrl),
   });
@@ -1071,5 +1132,5 @@ if (require.main === module) {
 
 module.exports = {
   RegistrarError, clientAddress, cliEnv, createAlertSender, createCliRunner, createNodeClient, createService, ipHash, ipLimitKey,
-  loadConfig, normalizeIp, parseCliOutput,
+  loadConfig, normalizeIp, parseCliOutput, validateStartupConfig,
 };
