@@ -1,0 +1,190 @@
+# promtool rule unit tests for the weather_archive group.
+# Run: promtool test rules testnet/alert-rules-weather-archive.test.yml
+# (alert-rules-gate.yml and scripts/tests/test-prometheus-scrape-config.sh run it).
+rule_files:
+  - alert-rules.yml
+
+evaluation_interval: 1m
+
+tests:
+  # Default-off: hosts without prometheus-scrape.optional/weather-archive.yml
+  # emit no weather-archive series, so none of these alerts ever fire.
+  - interval: 1h
+    input_series:
+      - series: 'up{job="wrfcoin-backend",instance="wrfcoin-backend:4001"}'
+        values: '1x48'
+    alert_rule_test:
+      - eval_time: 40h
+        alertname: WeatherDailyReleaseStale
+        exp_alerts: []
+      - eval_time: 40h
+        alertname: WeatherArchiveSweepStale
+        exp_alerts: []
+      - eval_time: 40h
+        alertname: WeatherArchiveSweepFailing
+        exp_alerts: []
+      - eval_time: 40h
+        alertname: WeatherArchiveScrapeDown
+        exp_alerts: []
+
+  # Before the first sweep completes (last_sweep_timestamp_seconds == 0),
+  # freshness and sweep-stale alerts stay quiet.
+  - interval: 5m
+    input_series:
+      - series: 'wrfcoin_weather_daily_release_latest_timestamp_seconds{job="wrfcoin-weather-archive",instance="weather-ipfs-archive:9196"}'
+        values: '0x20'
+      - series: 'wrfcoin_weather_archive_last_sweep_timestamp_seconds{job="wrfcoin-weather-archive",instance="weather-ipfs-archive:9196"}'
+        values: '0x20'
+      - series: 'wrfcoin_weather_archive_last_sweep_ok{job="wrfcoin-weather-archive",instance="weather-ipfs-archive:9196"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: WeatherDailyReleaseStale
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: WeatherArchiveSweepStale
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: WeatherArchiveSweepFailing
+        exp_alerts: []
+
+  # Healthy: a release landed at t=1h and sweeps run hourly. Quiet at 35h and
+  # 36h55m (age <= 36h); fires WeatherDailyReleaseStale (warning) at 37h20m
+  # (age 36h20m > 36h + 15m for).
+  - interval: 5m
+    input_series:
+      - series: 'wrfcoin_weather_daily_release_latest_timestamp_seconds{job="wrfcoin-weather-archive",instance="weather-ipfs-archive:9196"}'
+        values: '3600x500'
+      - series: 'wrfcoin_weather_archive_last_sweep_timestamp_seconds{job="wrfcoin-weather-archive",instance="weather-ipfs-archive:9196"}'
+        values: '3600+300x500'
+      - series: 'wrfcoin_weather_archive_last_sweep_ok{job="wrfcoin-weather-archive",instance="weather-ipfs-archive:9196"}'
+        values: '1x500'
+    alert_rule_test:
+      - eval_time: 35h
+        alertname: WeatherDailyReleaseStale
+        exp_alerts: []
+      - eval_time: 37h10m
+        alertname: WeatherDailyReleaseStale
+        exp_alerts: []
+      - eval_time: 37h20m
+        alertname: WeatherDailyReleaseStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: weather-ipfs-archive
+              job: wrfcoin-weather-archive
+              instance: weather-ipfs-archive:9196
+            exp_annotations:
+              summary: "No weather daily release has landed for 36+ hours"
+              description: "weather_temperature_daily_release has no non-null row newer than 36h (129600s). Check daily release generation and whether qualifying >=5-contributor cells exist. Consensus rewards are unaffected."
+      - eval_time: 37h20m
+        alertname: WeatherArchiveSweepStale
+        exp_alerts: []
+      - eval_time: 37h20m
+        alertname: WeatherArchiveSweepFailing
+        exp_alerts: []
+
+  # Empty release table (latest == 0) after a clean sweep (ok == 1): quiet for
+  # 10m, fires WeatherDailyReleaseStale after 15m.
+  - interval: 1m
+    input_series:
+      - series: 'wrfcoin_weather_daily_release_latest_timestamp_seconds{job="wrfcoin-weather-archive",instance="weather-ipfs-archive:9196"}'
+        values: '0x30'
+      - series: 'wrfcoin_weather_archive_last_sweep_timestamp_seconds{job="wrfcoin-weather-archive",instance="weather-ipfs-archive:9196"}'
+        values: '60+60x30'
+      - series: 'wrfcoin_weather_archive_last_sweep_ok{job="wrfcoin-weather-archive",instance="weather-ipfs-archive:9196"}'
+        values: '1x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: WeatherDailyReleaseStale
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: WeatherDailyReleaseStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: weather-ipfs-archive
+              job: wrfcoin-weather-archive
+              instance: weather-ipfs-archive:9196
+            exp_annotations:
+              summary: "No weather daily release has landed for 36+ hours"
+              description: "weather_temperature_daily_release has no non-null row newer than 36h (129600s). Check daily release generation and whether qualifying >=5-contributor cells exist. Consensus rewards are unaffected."
+
+  # Database outage on startup (latest == 0, ok == 0): WeatherDailyReleaseStale
+  # stays quiet instead of blaming an empty table; WeatherArchiveSweepFailing
+  # fires after 2h.
+  - interval: 5m
+    input_series:
+      - series: 'wrfcoin_weather_daily_release_latest_timestamp_seconds{job="wrfcoin-weather-archive",instance="weather-ipfs-archive:9196"}'
+        values: '0x40'
+      - series: 'wrfcoin_weather_archive_last_sweep_timestamp_seconds{job="wrfcoin-weather-archive",instance="weather-ipfs-archive:9196"}'
+        values: '300+300x40'
+      - series: 'wrfcoin_weather_archive_last_sweep_ok{job="wrfcoin-weather-archive",instance="weather-ipfs-archive:9196"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 1h55m
+        alertname: WeatherDailyReleaseStale
+        exp_alerts: []
+      - eval_time: 1h55m
+        alertname: WeatherArchiveSweepFailing
+        exp_alerts: []
+      - eval_time: 2h05m
+        alertname: WeatherDailyReleaseStale
+        exp_alerts: []
+      - eval_time: 2h05m
+        alertname: WeatherArchiveSweepFailing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: weather-ipfs-archive
+              job: wrfcoin-weather-archive
+              instance: weather-ipfs-archive:9196
+            exp_annotations:
+              summary: "weather-ipfs-archive sweeps have failed for 2+ hours"
+              description: "The hourly archive worker reported unavailable sweeps (database or storage-node failure) for 2+ hours. Check Postgres and storage-node health."
+
+  # Stalled hourly loop: last_sweep_timestamp_seconds freezes at t=1h (3600s).
+  # Quiet at 3h10m (2h10m age < 2h + 15m), fires WeatherArchiveSweepStale at 3h20m.
+  - interval: 5m
+    input_series:
+      - series: 'wrfcoin_weather_archive_last_sweep_timestamp_seconds{job="wrfcoin-weather-archive",instance="weather-ipfs-archive:9196"}'
+        values: '3600x50'
+      - series: 'wrfcoin_weather_archive_last_sweep_ok{job="wrfcoin-weather-archive",instance="weather-ipfs-archive:9196"}'
+        values: '1x50'
+    alert_rule_test:
+      - eval_time: 3h10m
+        alertname: WeatherArchiveSweepStale
+        exp_alerts: []
+      - eval_time: 3h20m
+        alertname: WeatherArchiveSweepStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: weather-ipfs-archive
+              job: wrfcoin-weather-archive
+              instance: weather-ipfs-archive:9196
+            exp_annotations:
+              summary: "weather-ipfs-archive has not completed a sweep for 2+ hours"
+              description: "The hourly archive worker loop has not completed a sweep for 2+ hours, so WeatherDailyReleaseStale may be blind. Check docker logs for weather-ipfs-archive."
+
+  # Scrape target down when optional scrape job is enabled: quiet at 10m,
+  # fires WeatherArchiveScrapeDown (warning) at 20m.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="wrfcoin-weather-archive",instance="weather-ipfs-archive:9196"}'
+        values: '0x25'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: WeatherArchiveScrapeDown
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: WeatherArchiveScrapeDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: weather-ipfs-archive
+              job: wrfcoin-weather-archive
+              instance: weather-ipfs-archive:9196
+            exp_annotations:
+              summary: "weather-ipfs-archive metrics scrape is failing"
+              description: "Prometheus cannot scrape weather-ipfs-archive:9196/metrics for 15+ minutes. Fires only where prometheus-scrape.optional/weather-archive.yml is enabled."

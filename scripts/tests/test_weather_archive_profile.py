@@ -21,6 +21,7 @@ def test_worker_is_opt_in_and_records_cids_on_a_persistent_volume():
     assert service["environment"]["WRFCOIN_WEATHER_ARCHIVE_ENABLED"] == "true"
     assert service["environment"]["WRFCOIN_STORAGE_NODE_URL"] == "http://storage-node:7001"
     assert service["environment"]["WRFCOIN_WEATHER_ARCHIVE_DIR"] == "/app/weather-archive"
+    assert service["environment"]["WRFCOIN_WEATHER_ARCHIVE_METRICS_PORT"] == "9196"
     assert service["user"] == "1001:1001"
     assert service["healthcheck"]["disable"] is True
     assert service["depends_on"]["storage-node"]["condition"] == "service_started"
