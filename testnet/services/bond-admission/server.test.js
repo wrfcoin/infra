@@ -187,6 +187,42 @@ test('switched off, misconfigured, or off testnet: nothing runs', async () => {
   } finally {
     await mh.close();
   }
+  // Mainnet opt-in requires chain_id strictly "001" (rejects "1", "888", etc.).
+  for (const badChainId of ['1', '888', '002', '']) {
+    const badCfg = loadConfig({
+      BOND_ADMISSION_ENABLED: 'true',
+      BOND_ADMISSION_ALLOW_MAINNET: 'true',
+      WRFCOIN_CHAIN_ID: badChainId,
+      WRFCOIN_NETWORK_ID: 'mainnet',
+      BOND_ADMISSION_KEY_FILE: '/run/secrets/synthetic-admission.seed',
+      BOND_ADMISSION_IP_SALT: 'synthetic-test-salt-0123456789',
+    });
+    const bh = await harness({ cfg: badCfg });
+    try {
+      const res = await bh.post(node(1).body);
+      assert.equal(res.status, 503, `expected chain_id=${badChainId} refused on mainnet`);
+      assert.equal(res.body.error.code, 'ADMISSION_UNAVAILABLE');
+    } finally {
+      await bh.close();
+    }
+  }
+  // Mainnet probe missing network_id fails closed with NODE_WRONG_CHAIN.
+  const mhMissingNet = await harness({ cfg: mainnetAllowed });
+  try {
+    const a = node(1);
+    a.summary.chain_id = '001';
+    a.summary.network_id = 'mainnet';
+    a.body.peerSignature = crypto.sign(null, admissionPeerMessage({
+      chainId: '001', networkId: 'mainnet', authorizationHash: a.summary.authorization_hash, multiaddr: a.body.multiaddr,
+    }), seedKey(1)).toString('hex');
+    mhMissingNet.state.peers = [visible(a.peerId)];
+    mhMissingNet.state.probe = (addr) => ({ ok: true, data: { reachable: true, peer_id: addr.split('/p2p/')[1], chain_id: '001', genesis_hash: GENESIS } });
+    const res = await mhMissingNet.post(a.body);
+    assert.equal(res.status, 409);
+    assert.equal(res.body.error.code, 'NODE_WRONG_CHAIN');
+  } finally {
+    await mhMissingNet.close();
+  }
 });
 
 test('request shape, address and peer proof are checked before the node is asked', async () => {
