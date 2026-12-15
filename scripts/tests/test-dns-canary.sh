@@ -13,11 +13,21 @@ mkdir -p "$W/bin" "$W/tf"
 #   hang        getent hangs (killed by the per-lookup timeout); no other tool
 #   none        no lookup tool at all
 #   gone        disappears during the run (exec 125, inspect says not running)
+# An optional third field lists the container's networks (comma list, default "bridge"; "-" = none, like
+# network_mode host). Networks named int-* are internal (`docker network inspect` says true).
 cat > "$W/bin/docker" <<EOF
 #!/usr/bin/env bash
 world="$W/world"
 if [ "\$1" = ps ]; then cut -d' ' -f1 "\$world"; exit 0; fi
-if [ "\$1" = inspect ]; then c=\${@: -1}; b=\$(awk -v c="\$c" '\$1==c{print \$2}' "\$world"); [ "\$b" = gone ] && echo false || echo true; exit 0; fi
+if [ "\$1" = network ] && [ "\$2" = inspect ]; then case "\${@: -1}" in int-*) echo true ;; *) echo false ;; esac; exit 0; fi
+if [ "\$1" = inspect ]; then
+  c=\${@: -1}; b=\$(awk -v c="\$c" '\$1==c{print \$2}' "\$world")
+  case "\$*" in *NetworkSettings*)
+    n=\$(awk -v c="\$c" '\$1==c{print (\$3==""?"bridge":\$3)}' "\$world"); [ "\$n" = - ] && n=""
+    echo "\${n//,/ } "; exit 0 ;;
+  esac
+  [ "\$b" = gone ] && echo false || echo true; exit 0
+fi
 [ "\$1" = exec ] || exit 99
 c=\$2 tool=\$3; b=\$(awk -v c="\$c" '\$1==c{print \$2}' "\$world")
 echo "\$c \$tool" >> "$W/execs"
@@ -58,6 +68,22 @@ grep -qx 'wrfcoin_dns_canary_expected 1' "$W/tf/wrfcoin_dns_canary_expected.prom
 if command -v promtool >/dev/null 2>&1; then
   promtool check metrics < "$W/tf/wrfcoin_dns_canary.prom" >/dev/null 2>&1 && ok textfile_is_valid_exposition || bad textfile_is_valid_exposition "$(promtool check metrics < "$W/tf/wrfcoin_dns_canary.prom" 2>&1)"
 fi
+
+# internal-only networks: not applicable (never probed, never a failure); one internal + one normal network,
+# or no listed network (network_mode host/container:), is probed as usual
+printf '%s\n' "kubo fail int-ipfs" "proxy fail int-a,int-b" "cadvisor fail int-a,frontend" "preview fail -" \
+  "wrfcoin-testnet-oracle-reference fail" > "$W/world2"
+cp "$W/world" "$W/world.main"; cp "$W/world2" "$W/world"; : > "$W/execs"
+run env DNS_CANARY_STATE_DIR="$W/state2"
+grep -qx 'DNS_NOT_APPLICABLE kubo (internal networks only)' <<<"$OUT" && grep -qx 'DNS_NOT_APPLICABLE proxy (internal networks only)' <<<"$OUT" \
+  && ! grep -qE '^(kubo|proxy) ' "$W/execs" && ok internal_only_not_applicable_and_not_probed || bad internal_only_not_applicable_and_not_probed "$OUT"
+grep -qx 'DNS_FAIL cadvisor' <<<"$OUT" && grep -qx 'DNS_FAIL preview' <<<"$OUT" && ok mixed_or_unlisted_networks_still_probed || bad mixed_or_unlisted_networks_still_probed "$OUT"
+grep -q 'DNS_CANARY FAIL 3 ' <<<"$OUT" && ! grep -q 'container="kubo"' <(grep consecutive "$W/tf/wrfcoin_dns_canary.prom") \
+  && grep -qx 'wrfcoin_dns_canary_not_applicable{container="kubo"} 1' "$W/tf/wrfcoin_dns_canary.prom" \
+  && ok not_applicable_never_counts || bad not_applicable_never_counts "$(tail -1 <<<"$OUT") $(cat "$W/tf/wrfcoin_dns_canary.prom")"
+grep -q 'wrfcoin_dns_canary_consecutive_failures{container="wrfcoin-testnet-oracle-reference",needs_outside="true"} 1' "$W/tf/wrfcoin_dns_canary.prom" \
+  && ok oracle_reference_needs_outside || bad oracle_reference_needs_outside "$(grep oracle "$W/tf/wrfcoin_dns_canary.prom")"
+cp "$W/world.main" "$W/world"
 
 # second run: still failing -> 2 in a row; then recovery -> 0
 run env DNS_CANARY_SKIP='^skipped-'
