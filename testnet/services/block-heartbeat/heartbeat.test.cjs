@@ -5,7 +5,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { config, mine, run, runRotation, decide, readTip, readIdentity, identityProblem, readSummaries, readProducerEntries, readHeaderEntry, producerHex, producerId, selfStreak, audit, healthy, ROSTER, PINNED_ADDRESSES, PINNED_PUBKEYS,
+const { config, mine, run, runRotation, decide, peerHold, readTip, readIdentity, identityProblem, readSummaries, readProducerEntries, readHeaderEntry, producerHex, producerId, selfStreak, audit, healthy, ROSTER, PINNED_ADDRESSES, PINNED_PUBKEYS,
     MAX_FAILED_MINES_HEALTHY } = require('./heartbeat.cjs');
 // The node behind the configured address reports exactly the configured chain (identity check before every mine).
 const okIdentity = (settings) => async () => ({ chainId: settings.identity.chainId,
@@ -696,7 +696,8 @@ test('readIdentity reads core4 /network/info (genesis_hash has a 0x prefix) and 
             genesis_hash: `0x${'55'.repeat(32)}` } },
         '/chain/blocks': { ok: true, data: { blocks: [], chain_height: 0, returned: 0 } },
     }, async (s) => {
-        assert.deepEqual(await readIdentity(s), { chainId: '888', networkId: 'testnet', genesis: '55'.repeat(32), height: 59049 });
+        assert.deepEqual(await readIdentity(s), { chainId: '888', networkId: 'testnet', genesis: '55'.repeat(32), height: 59049,
+            peers: null });
         assert.deepEqual(await readTip(s), { tip: 0, empty: true });
     });
 });
@@ -797,7 +798,7 @@ test('partial /network/info: a reported wrong chain refuses even without a heigh
     const partialRight = { data: { chain_id: '888', network_id: 'testnet' } };
     const wrong = await serveJson({ '/network/info': partialWrong }, (s) => readIdentity(s));
     const right = await serveJson({ '/network/info': partialRight }, (s) => readIdentity(s));
-    assert.deepEqual(wrong, { chainId: '111', networkId: 'mainnet', genesis: null, height: null });
+    assert.deepEqual(wrong, { chainId: '111', networkId: 'mainnet', genesis: null, height: null, peers: null });
     const rot888 = config({ ...rot('producer-standby'), WRFCOIN_CHAIN_ID: '888' });
     const single888 = config({ ...fixture, WRFCOIN_CHAIN_ID: '888' });
     for (const settings of [rot888, single888]) {
@@ -810,4 +811,108 @@ test('partial /network/info: a reported wrong chain refuses even without a heigh
     assert.equal((await identityRun(mainnetRot('producer-standby'), mainRight)).mined, 0);
     assert.deepEqual(identityProblem({ chainId: '888', networkId: 'testnet', genesis: null },
         { chainId: '888', networkId: 'mainnet', genesis: null, height: null }), { status: 'identity_mismatch', field: 'network_id' });
+});
+
+// --- peer guard (12-15: ws started mining with 0 peers on a 3.5 min old tip and orphaned one block) -----------------
+test('peer guard: off by default (N5 keeps mining alone), 1-16 accepted with a 30 s default settle, bad values refused', () => {
+    assert.equal(config(rot('n5-node-a')).rotation.peerGuard, null);
+    assert.deepEqual(config(rot('producer-standby', { BLOCK_HEARTBEAT_MIN_PEERS: '1' })).rotation.peerGuard,
+        { minPeers: 1, settleMs: 30000 });
+    assert.deepEqual(config(rot('mango-mini', { BLOCK_HEARTBEAT_MIN_PEERS: '2', BLOCK_HEARTBEAT_PEER_SETTLE_SECONDS: '0' }))
+        .rotation.peerGuard, { minPeers: 2, settleMs: 0 });
+    assert.equal(config(rot('mango-mini', { BLOCK_HEARTBEAT_MIN_PEERS: '0' })).rotation.peerGuard, null);
+    for (const v of ['17', '-1', '1.5', 'x', ' 1']) {
+        assert.throws(() => config(rot('mango-mini', { BLOCK_HEARTBEAT_MIN_PEERS: v })), /invalid min peers/, v);
+    }
+    for (const v of ['601', '-1', '3s']) {
+        assert.throws(() => config(rot('mango-mini', { BLOCK_HEARTBEAT_MIN_PEERS: '1', BLOCK_HEARTBEAT_PEER_SETTLE_SECONDS: v })),
+            /invalid peer settle/, v);
+    }
+    // Alone they never switch rotation on, and legacy mode refuses them rather than running without the guard.
+    assert.throws(() => config({ ...fixture, BLOCK_HEARTBEAT_MIN_PEERS: '1' }), /peer guard needs rotation mode/);
+    assert.throws(() => config({ ...fixture, BLOCK_HEARTBEAT_PEER_SETTLE_SECONDS: '30' }), /peer guard needs rotation mode/);
+    assert.ok(config({ ...fixture, BLOCK_HEARTBEAT_MIN_PEERS: '' }));
+});
+
+test('peerHold: unknown or too few peers hold; a recent dip holds only on a stale tip', () => {
+    const g = { minPeers: 1, settleMs: 30000 };
+    const at = (o) => peerHold(g, { peers: 1, lowAtMs: 0, nowMs: 1_000_000, tipMs: 1_000_000 - 80_000, intervalMs: 77000, ...o });
+    assert.equal(peerHold(null, { peers: 0 }), null);
+    assert.equal(at({ peers: null }), 'peers_unknown');
+    assert.equal(at({ peers: 0 }), 'isolated');
+    assert.equal(at({}), null);                                                    // long connected, normal turn
+    assert.equal(at({ lowAtMs: 1_000_000 - 10_000 }), null);                       // recent dip, tip fresh (80 s < 154 s)
+    assert.equal(at({ lowAtMs: 1_000_000 - 10_000, tipMs: 1_000_000 - 200_000 }), 'peer_settle');
+    assert.equal(at({ lowAtMs: 1_000_000 - 30_000, tipMs: 1_000_000 - 200_000 }), null);   // settled
+});
+
+// Replays 12-15 h59507: ws (producer-standby, owner of tip+1) starts with 0 peers and a 211 s old tip, reconnects,
+// then syncs the block N5 made as fallback. Without the guard it mines at once on the stale tip (the orphan).
+async function guardRun(extra, peersByPoll, { tipAfter } = {}) {
+    const logs = []; let mined = 0; let loops = 0; let touched = 0;
+    const t0 = 1_000_000; const tipMs = t0 - 211_000;
+    const settings = config(rot('producer-standby', extra));
+    await runRotation(settings, {
+        identity: async () => ({ ...(await okIdentity(settings)()), peers: peersByPoll[Math.min(loops, peersByPoll.length - 1)] }),
+        wallNow: () => t0 + loops * 5000,
+        read: async () => (tipAfter !== undefined && loops >= tipAfter
+            ? { tip: 59507, tipMs: t0 + 2000, hash: 'b'.repeat(64) } : { tip: 59506, tipMs, hash: 'a'.repeat(64) }),
+        mine: async () => { mined++; return { status: 201, height: 59507 }; },
+        summaries: async () => null,
+        touch: () => { touched++; },
+        record: (r) => logs.push(r),
+        sleep: async () => { loops++; },
+        stopped: () => loops >= peersByPoll.length,
+    });
+    return { logs, mined, touched };
+}
+
+test('peer guard: 0 peers never mines; after reconnecting it settles, and the synced tip ends the turn (12-15 h59507)', async () => {
+    // polls 0-1: 0 peers; 2-3: reconnected (within settle); poll 4 the node has synced N5's 59507 (no longer ws's turn)
+    const r = await guardRun({ BLOCK_HEARTBEAT_MIN_PEERS: '1' }, [0, 0, 1, 1, 1, 1], { tipAfter: 4 });
+    assert.equal(r.mined, 0);
+    assert.deepEqual(r.logs, [{ status: 'isolated' }, { status: 'peer_settle' }]);
+    assert.ok(r.touched > 0);                       // holding is not a failure: health stays fresh
+    // Same start without the guard (today's config): mines immediately on the stale tip.
+    const off = await guardRun({}, [0, 0, 1, 1, 1, 1], { tipAfter: 4 });
+    assert.ok(off.mined >= 1);
+});
+
+test('peer guard: once settled with peers it mines the stale tip; an unreadable peer count holds', async () => {
+    const r = await guardRun({ BLOCK_HEARTBEAT_MIN_PEERS: '1' }, [1, 1, 1, 1, 1, 1, 1, 1]);
+    // start counts as a dip: polls 0..5 are within 30 s (hold once), poll 6 (30 s) mines
+    assert.deepEqual(r.logs[0], { status: 'peer_settle' });
+    assert.ok(r.mined >= 1);
+    const u = await guardRun({ BLOCK_HEARTBEAT_MIN_PEERS: '1' }, [null, null, null]);
+    assert.equal(u.mined, 0);
+    assert.deepEqual(u.logs, [{ status: 'peers_unknown' }]);
+});
+
+test('readIdentity reads the node peer_count', async () => {
+    await serveJson({ '/network/info': { chain_id: '888', network_id: 'testnet', chain_height: 5, peer_count: 2 } },
+        async (s) => assert.equal((await readIdentity(s)).peers, 2));
+    await serveJson({ '/network/info': { chain_id: '888', network_id: 'testnet', chain_height: 5, peer_count: -1 } },
+        async (s) => assert.equal((await readIdentity(s)).peers, null));
+});
+
+test('peer guard: a peer lost DURING the streak/producer read still holds (peer count re-read right before the mine)', async () => {
+    const logs = []; let mined = 0; let loops = 0; let peersNow = 1;
+    const t0 = 1_000_000;
+    const settings = config(rot('producer-standby', { BLOCK_HEARTBEAT_MIN_PEERS: '1', BLOCK_HEARTBEAT_PEER_SETTLE_SECONDS: '0',
+        BLOCK_HEARTBEAT_MAX_SELF_STREAK: '1' }));
+    const other = PINNED_PUBKEYS['n5-node-a'];
+    await runRotation(settings, {
+        identity: async () => ({ ...(await okIdentity(settings)()), peers: peersNow }),
+        wallNow: () => t0 + loops * 5000,
+        read: async () => ({ tip: 59506, tipMs: t0 - 211_000, hash: 'a'.repeat(64) }),
+        // the producer read takes a while; the node's last peer drops while it runs
+        streakReads: { entries: async () => { peersNow = 0;
+            return [{ height: 59506, hash: 'a'.repeat(64), prev: 'b'.repeat(64), producer: other }]; },
+        header: async () => null },
+        mine: async () => { mined++; return { status: 201, height: 59507 }; },
+        summaries: async () => null, touch: () => {}, record: (r) => logs.push(r),
+        sleep: async () => { loops++; peersNow = 1; }, stopped: () => loops >= 1,
+    });
+    assert.equal(mined, 0);
+    assert.deepEqual(logs, [{ status: 'isolated' }]);
 });

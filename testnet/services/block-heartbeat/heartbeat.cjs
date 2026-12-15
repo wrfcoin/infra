@@ -103,6 +103,11 @@ function config(env = process.env, readFile = fs.readFileSync) {
         'BLOCK_HEARTBEAT_FALLBACK_STEP_SECONDS', 'BLOCK_HEARTBEAT_MAX_SKEW_SECONDS',
         'BLOCK_HEARTBEAT_MAX_SELF_STREAK'];
     const requested = rotationVars.some((name) => env[name] !== undefined && env[name] !== '');
+    const guardVars = ['BLOCK_HEARTBEAT_MIN_PEERS', 'BLOCK_HEARTBEAT_PEER_SETTLE_SECONDS'];
+    if (!requested && guardVars.some((name) => env[name] !== undefined && env[name] !== '')) {
+        // The peer guard only exists in rotation mode; refuse rather than silently run without it.
+        throw new Error('peer guard needs rotation mode');
+    }
     if (!requested) {
         // legacy mode (one miner): testnet unchanged; mainnet may only pay a seated producer's own address
         if (env.WRFCOIN_NETWORK_ID === 'mainnet'
@@ -127,10 +132,19 @@ function config(env = process.env, readFile = fs.readFileSync) {
     // so an isolated host can extend its own fork by at most N blocks.
     const streak = env.BLOCK_HEARTBEAT_MAX_SELF_STREAK ?? '0';
     if (!/^\d+$/.test(streak) || Number(streak) > 10) throw new Error('invalid max self streak');
+    // Peer guard. 0 = off (default; a host that must keep the chain going alone, e.g. N5 on 888, leaves it off).
+    // N = never mine while the local node reports fewer than N connected peers (it cannot know the real tip), and
+    // after a dip below N (or a heartbeat start) hold for `settle` seconds when the tip is older than 2 intervals,
+    // so the node can sync what it missed before this host builds on a stale tip.
+    const minPeers = env.BLOCK_HEARTBEAT_MIN_PEERS ?? '0';
+    if (!/^\d+$/.test(minPeers) || Number(minPeers) > 16) throw new Error('invalid min peers');
+    const settle = env.BLOCK_HEARTBEAT_PEER_SETTLE_SECONDS ?? '30';
+    if (!/^\d+$/.test(settle) || Number(settle) > 600) throw new Error('invalid peer settle');
     return {
         ...settings, miner: pins.addresses[self],
         rotation: { roster: pins.roster, self, stepMs: Number(step) * 1000, maxSkewMs: Number(skew) * 1000,
-            maxSelfStreak: Number(streak), pubkey: pins.pubkeys[self] },
+            maxSelfStreak: Number(streak), pubkey: pins.pubkeys[self],
+            peerGuard: Number(minPeers) > 0 ? { minPeers: Number(minPeers), settleMs: Number(settle) * 1000 } : null },
     };
 }
 
@@ -144,6 +158,18 @@ function decide({ tip, tipMs, nowMs, intervalMs, rotation }) {
     const age = nowMs - tipMs;
     return { action: age >= intervalMs + rank * stepMs ? 'mine' : 'wait', rank };
 }
+
+// Pure peer-guard rule: null (go ahead) or the hold status. `peers` is the local node's connected-peer count (null when
+// unreadable), `lowAtMs` the last time it was below the minimum (or the heartbeat start).
+function peerHold(guard, { peers, lowAtMs, nowMs, tipMs, intervalMs }) {
+    if (!guard) return null;
+    if (!Number.isSafeInteger(peers)) return 'peers_unknown';
+    if (peers < guard.minPeers) return 'isolated';
+    if (nowMs - lowAtMs < guard.settleMs && nowMs - tipMs > 2 * intervalMs) return 'peer_settle';
+    return null;
+}
+
+const peersOf = (info) => (info && Number.isSafeInteger(info.peers) && info.peers >= 0 ? info.peers : null);
 
 // Response caps. The tip read is a bounded summary (no transactions), so a large tip block can never make
 // every producer discard it; the header read (producer key) is only made when the self-streak guard needs it.
@@ -293,7 +319,8 @@ async function readIdentity(settings) {
     if (!d) return null;
     const g = typeof d.genesis_hash === 'string' ? d.genesis_hash.replace(/^0x/, '').toLowerCase() : null;
     return { chainId: d.chain_id, networkId: d.network_id, genesis: g && /^[0-9a-f]{64}$/.test(g) ? g : null,
-        height: Number.isSafeInteger(d.chain_height) && d.chain_height >= 0 ? d.chain_height : null };
+        height: Number.isSafeInteger(d.chain_height) && d.chain_height >= 0 ? d.chain_height : null,
+        peers: Number.isSafeInteger(d.peer_count) && d.peer_count >= 0 ? d.peer_count : null };
 }
 
 // Pure: null when the node is the configured chain, else { status, field } (field names only, never values).
@@ -399,10 +426,20 @@ async function runRotation(settings, dependencies = {}) {
     let lastIdentity = null;
     let failedMines = 0;
     let auditFindings = 0;
+    const guard = settings.rotation.peerGuard;
+    let lowPeersAtMs = wall();   // a heartbeat start counts as a fresh connection: settle before a stale-tip mine
+    let lastPeerHold = null;
     while (!stopped()) {
         let pause = POLL_MS;
         let state = null;
         try { state = await read(); } catch { state = null; }
+        // Peer guard on: read the node's peer count on every poll, so a dip between this host's turns is seen.
+        let polled = null;
+        if (guard) {
+            try { polled = await identify(); } catch { polled = null; }
+            const peers = peersOf(polled);
+            if (peers === null || peers < guard.minPeers) lowPeersAtMs = wall();
+        }
         if (state && state.empty) {
             // Verified height zero: wait for the operator's block-one cut, stay healthy, never mine.
             if (lastStreak !== 'awaiting_block_one') record({ status: 'awaiting_block_one' });
@@ -433,6 +470,18 @@ async function runRotation(settings, dependencies = {}) {
                     lastStreak = status;
                 } else if (verdict.action === 'mine') {
                     lastStreak = null;
+                    // Peer guard, early (cheap) check on this poll's read. Not a failure: health stays fresh; logged once.
+                    const early = peerHold(guard, { peers: peersOf(polled), lowAtMs: lowPeersAtMs, nowMs: wall(),
+                        tipMs: state.tipMs, intervalMs: settings.intervalMs });
+                    if (early) {
+                        if (lastPeerHold !== early) record({ status: early });
+                        lastPeerHold = early;
+                        if (stopped()) break;
+                        await sleep(pause);
+                        continue;
+                    }
+                    // Identity (and, with the guard on, the peer count) is read fresh right before the mine request,
+                    // after every other read: a peer lost during the streak/producer reads must still hold.
                     let info = null;
                     try { info = await identify(); } catch { info = null; }
                     let problem = identityProblem(settings.identity, info, state.tip);
@@ -453,6 +502,20 @@ async function runRotation(settings, dependencies = {}) {
                         continue;
                     }
                     if (lastIdentity !== 'unreadable_proceed') lastIdentity = null;
+                    if (guard) {
+                        const peers = peersOf(info);
+                        if (peers === null || peers < guard.minPeers) lowPeersAtMs = wall();
+                        const late = peerHold(guard, { peers, lowAtMs: lowPeersAtMs, nowMs: wall(),
+                            tipMs: state.tipMs, intervalMs: settings.intervalMs });
+                        if (late) {
+                            if (lastPeerHold !== late) record({ status: late });
+                            lastPeerHold = late;
+                            if (stopped()) break;
+                            await sleep(pause);
+                            continue;
+                        }
+                    }
+                    lastPeerHold = null;
                     let result;
                     try { result = await request({ hash: state.hash, height: state.tip }); } catch { result = { status: 'network_error' }; }
                     record({ status: result.status,
@@ -547,7 +610,7 @@ if (require.main === module) {
     run(settings).catch(() => { console.log(JSON.stringify({ status: 'fatal' })); process.exit(1); });
 }
 
-module.exports = { config, mine, run, runRotation, decide, readTip, readSummaries, readProducerEntries, readHeaderEntry,
+module.exports = { config, mine, run, runRotation, decide, peerHold, readTip, readSummaries, readProducerEntries, readHeaderEntry,
     readIdentity, identityProblem,
     producerHex, producerId, selfStreak, audit, healthy,
     ROSTER, PINNED_ADDRESSES, PINNED_PUBKEYS, MAX_FAILED_MINES_HEALTHY };
