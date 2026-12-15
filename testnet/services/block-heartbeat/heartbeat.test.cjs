@@ -553,3 +553,21 @@ test('the roster is the consensus order: sorted by producer_id; an unsorted rost
     assert.throws(() => config(rot('n5-node-a', { BLOCK_HEARTBEAT_ROTATION: 'mango-mini,n5-node-a' })), /invalid rotation roster/);
     assert.equal(config(rot('n5-node-a')).rotation.roster.join(','), 'mango-mini,n5-node-a,producer-standby');
 });
+
+test('pinned addresses and keys are chain 888s genesis producer set (testnet/cut-pins.env), exactly', () => {
+    const pins = fs.readFileSync(path.join(__dirname, '..', '..', 'cut-pins.env'), 'utf8');
+    const line = pins.split('\n').find((l) => l.startsWith('WRFCOIN_GENESIS_PRODUCER_SET='));
+    assert.ok(line, 'cut-pins.env has WRFCOIN_GENESIS_PRODUCER_SET');
+    const value = line.slice(line.indexOf('=') + 1);
+    const set = JSON.parse(value.startsWith("'") ? value.slice(1, value.indexOf("'", 1)) : value.split(/\s+#/)[0]);
+    const members = Object.fromEntries(set.members.map((m) => [m.producer_id, m]));
+    assert.deepEqual(Object.keys(members).sort(), [...ROSTER]);
+    for (const id of ROSTER) {
+        assert.equal(PINNED_ADDRESSES[id], members[id].payout_address.toLowerCase(), `${id} payout`);
+        assert.equal(PINNED_PUBKEYS[id], members[id].public_key.toLowerCase(), `${id} key`);
+    }
+    assert.equal(PINNED_ADDRESSES['n5-node-a'], '0x19147ee4e2057669db0d9ff98559266ebbff8cf9');
+    // Rotation on N5 starts with 888's n5 address and refuses the pre-888 one.
+    assert.equal(config(rot('n5-node-a')).miner, '0x19147ee4e2057669db0d9ff98559266ebbff8cf9');
+    assert.throws(() => config({ ...rot('n5-node-a'), WRFCOIN_MINER_ADDRESS: '0x680d51f7543ca70029866956376306d47ce60ed0' }), /pinned/);
+});

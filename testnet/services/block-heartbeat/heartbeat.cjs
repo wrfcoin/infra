@@ -7,14 +7,17 @@ const { performance } = require('node:perf_hooks');
 const HEALTH_FILE = '/tmp/block-heartbeat-health.json';
 
 // Rotation roster, sorted by producer_id: the order consensus turn order (core4 producer_turn_order_v1) uses, because
-// the state root commits members in id order only. Height h belongs to ROSTER[h % 3]. Addresses and keys mirror core4
-// genesis_producer_pins.rs. A host may only ever mine to its OWN pinned address; anything else is
-// WrongPayoutAddress and the block is refused by every node.
+// the state root commits members in id order only. Height h belongs to ROSTER[h % 3]. A host may only ever mine to
+// its OWN pinned address; anything else is WrongPayoutAddress and the block is refused by every node.
 const ROSTER = ['mango-mini', 'n5-node-a', 'producer-standby'];
 const isSorted = (ids) => ids.every((id, i) => i === 0 || ids[i - 1] < id);
 if (!isSorted(ROSTER)) throw new Error('ROSTER must be sorted by producer_id');
+// Chain 888's genesis producer set (testnet/cut-pins.env WRFCOIN_GENESIS_PRODUCER_SET; nodes take the set from that
+// value, and consensus checks each coinbase against it). It differs from core4's compiled-in
+// genesis_producer_pins.rs for n5-node-a: 888 pays n5 at 0x19147ee4..., not 0x680d51f7... A heartbeat test parses
+// cut-pins.env and requires these tables to equal it.
 const PINNED_ADDRESSES = {
-    'n5-node-a': '0x680d51f7543ca70029866956376306d47ce60ed0',
+    'n5-node-a': '0x19147ee4e2057669db0d9ff98559266ebbff8cf9',
     'producer-standby': '0x39ee2e595a55c71256282fe5c42a398594985b1a',
     'mango-mini': '0xc536d2026661522cb8631b3c723d4af43784a990',
 };
