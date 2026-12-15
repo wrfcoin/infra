@@ -790,21 +790,24 @@ groups:
   - name: weather_archive
     rules:
       # 129600s = 36h: one 24h UTC day + 2h PUBLISH_GRACE_SECONDS + 10h slack.
-      # When the table is empty (latest == 0), require a clean sweep (ok == 1)
-      # so a database outage on startup raises WeatherArchiveSweepFailing
-      # instead of falsely reporting an empty release table.
+      # Fresh chains start with a legitimately empty release table (latest == 0)
+      # until a cell reaches 5 contributors, so stay quiet until the first
+      # non-null daily release exists. Once a release has been observed in the
+      # last 7d, either >36h staleness or a sudden drop back to 0 (with a clean
+      # sweep, ok == 1) fires.
       - alert: WeatherDailyReleaseStale
         expr: |
           (
             (
-              wrfcoin_weather_daily_release_latest_timestamp_seconds == 0
-              and on (job, instance) wrfcoin_weather_archive_last_sweep_ok == 1
-            )
-            or
-            (
               wrfcoin_weather_daily_release_latest_timestamp_seconds > 0
               and
               (time() - wrfcoin_weather_daily_release_latest_timestamp_seconds) > 129600
+            )
+            or
+            (
+              wrfcoin_weather_daily_release_latest_timestamp_seconds == 0
+              and on (job, instance) (max_over_time(wrfcoin_weather_daily_release_latest_timestamp_seconds[7d]) > 0)
+              and on (job, instance) wrfcoin_weather_archive_last_sweep_ok == 1
             )
           )
           and on (job, instance) (wrfcoin_weather_archive_last_sweep_timestamp_seconds > 0)

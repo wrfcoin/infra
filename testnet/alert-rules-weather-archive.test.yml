@@ -84,21 +84,40 @@ tests:
         alertname: WeatherArchiveSweepFailing
         exp_alerts: []
 
-  # Empty release table (latest == 0) after a clean sweep (ok == 1): quiet for
-  # 10m, fires WeatherDailyReleaseStale after 15m.
+  # Fresh chain (no non-null release has ever landed: latest == 0 throughout):
+  # WeatherDailyReleaseStale stays quiet even after clean sweeps and >36h.
+  - interval: 5m
+    input_series:
+      - series: 'wrfcoin_weather_daily_release_latest_timestamp_seconds{job="wrfcoin-weather-archive",instance="weather-ipfs-archive:9196"}'
+        values: '0x500'
+      - series: 'wrfcoin_weather_archive_last_sweep_timestamp_seconds{job="wrfcoin-weather-archive",instance="weather-ipfs-archive:9196"}'
+        values: '300+300x500'
+      - series: 'wrfcoin_weather_archive_last_sweep_ok{job="wrfcoin-weather-archive",instance="weather-ipfs-archive:9196"}'
+        values: '1x500'
+    alert_rule_test:
+      - eval_time: 1h
+        alertname: WeatherDailyReleaseStale
+        exp_alerts: []
+      - eval_time: 40h
+        alertname: WeatherDailyReleaseStale
+        exp_alerts: []
+
+  # Established chain whose release table drops back to 0 (e.g. wiped) after a
+  # prior release existed in the last 7d, with a clean sweep (ok == 1): quiet
+  # for 10m after the drop, fires WeatherDailyReleaseStale after 15m.
   - interval: 1m
     input_series:
       - series: 'wrfcoin_weather_daily_release_latest_timestamp_seconds{job="wrfcoin-weather-archive",instance="weather-ipfs-archive:9196"}'
-        values: '0x30'
+        values: '3600x5 0x30'
       - series: 'wrfcoin_weather_archive_last_sweep_timestamp_seconds{job="wrfcoin-weather-archive",instance="weather-ipfs-archive:9196"}'
-        values: '60+60x30'
+        values: '60+60x35'
       - series: 'wrfcoin_weather_archive_last_sweep_ok{job="wrfcoin-weather-archive",instance="weather-ipfs-archive:9196"}'
-        values: '1x30'
+        values: '1x35'
     alert_rule_test:
-      - eval_time: 10m
+      - eval_time: 15m
         alertname: WeatherDailyReleaseStale
         exp_alerts: []
-      - eval_time: 20m
+      - eval_time: 25m
         alertname: WeatherDailyReleaseStale
         exp_alerts:
           - exp_labels:
