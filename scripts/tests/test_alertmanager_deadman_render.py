@@ -78,7 +78,20 @@ class HeartbeatRoutesTest(unittest.TestCase):
     def test_stall_inhibits_station_and_producer_per_chain(self):
         rules = [r for r in self.cfg["inhibit_rules"] if 'alertname=~"ChainStalled|ChainTipStale"' in r.get("source_matchers", [])]
         self.assertEqual(len(rules), 1)
-        self.assertEqual(rules[0]["target_matchers"], ['alertname=~"StationReadingsStale|StationOnChainReadingStale|NoStationReadings|ProducerMissedTurns"'])
+        self.assertEqual(
+            rules[0]["target_matchers"],
+            ['alertname=~"StationReadingsStale|StationOnChainReadingStale|NoStationReadings|ProducerMissedTurns|RegistrarHealthProbeFailed"'],
+        )
+        self.assertEqual(rules[0]["equal"], ["chain"])
+
+    def test_node_down_inhibits_registrar_health_per_chain(self):
+        rules = [
+            r for r in self.cfg["inhibit_rules"]
+            if 'alertname="ServiceDown"' in r.get("source_matchers", [])
+            and 'job=~"wrfcoin-node.*"' in r.get("source_matchers", [])
+        ]
+        self.assertEqual(len(rules), 1)
+        self.assertEqual(rules[0]["target_matchers"], ['alertname="RegistrarHealthProbeFailed"'])
         self.assertEqual(rules[0]["equal"], ["chain"])
 
     def test_critical_webhook_default_unchanged(self):

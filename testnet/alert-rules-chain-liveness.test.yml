@@ -257,7 +257,7 @@ tests:
           - exp_labels: {severity: critical, service: station-registrar, job: wrfcoin-registrar-health, instance: "http://wrfcoin-station-registrar:8095/health"}
             exp_annotations:
               summary: "Station registrar health probe failing: http://wrfcoin-station-registrar:8095/health"
-              description: "New stations cannot register. Runbook: registrar down."
+              description: "New stations cannot register. Check GET /health (lastTickReason=chain means the node is unreachable — do not restart the registrar during a node outage; it recovers once the node returns). Runbook: registrar down."
 
   # Sparse page-delivery failures (the critical route repeats once an hour): one page
   # delivered at t=5m, then one FAILED page at t=20m and another at t=80m, nothing in
