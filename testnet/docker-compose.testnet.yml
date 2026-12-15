@@ -2234,15 +2234,18 @@ services:
       # The multi-station collector has no equivalent: every station's elevation
       # comes from its own registration.
       JONS_ELEVATION_M: ${JONS_ELEVATION_M:-}
+      COLLECTOR_HEALTH_MAX_COMMIT_AGE_SECS: ${COLLECTOR_HEALTH_MAX_COMMIT_AGE_SECS:-600}
     entrypoint: /bin/sh
     command: >-
       -c "while true; do node tests/security/fetch-ambient-weather.cjs || true; sleep 300; done"
     healthcheck:
-      test: ["CMD-SHELL", "pgrep -f fetch-ambient-weather.cjs > /dev/null"]
+      # Real-path probe: external DNS + HTTPS fetch + local node /health +
+      # last successful on-chain commit age (replaces vacuous pgrep -f).
+      test: ["CMD", "node", "/app/tests/security/check-collector-health.cjs"]
       interval: 60s
-      timeout: 5s
+      timeout: 15s
       retries: 3
-      start_period: 30s
+      start_period: 120s
     depends_on:
       wrfcoin-node:
         condition: service_healthy
@@ -2328,16 +2331,19 @@ services:
       # Measured 2026-08-06: 0/12 accepted without these, 12/12 with them.
       WRFCOIN_CHAIN_ID: "${WRFCOIN_CHAIN_ID:-777}"
       WRFCOIN_NETWORK_ID: testnet
+      COLLECTOR_HEALTH_MAX_COMMIT_AGE_SECS: ${COLLECTOR_HEALTH_MAX_COMMIT_AGE_SECS:-600}
     entrypoint: /bin/sh
     command: >-
       -c "while true; do node tests/security/fetch-ambient-weather-multi.cjs
       --credentials-file /secrets/ambient-roster.json ${MULTI_COLLECTOR_ROSTER_ARGS:-} || true; sleep 300; done"
     healthcheck:
-      test: ["CMD-SHELL", "pgrep -f fetch-ambient-weather-multi.cjs > /dev/null"]
+      # Real-path probe: external DNS + HTTPS fetch + local node /health +
+      # last successful on-chain commit age (replaces vacuous pgrep -f).
+      test: ["CMD", "node", "/app/tests/security/check-collector-health.cjs"]
       interval: 60s
-      timeout: 5s
+      timeout: 15s
       retries: 3
-      start_period: 30s
+      start_period: 120s
     depends_on:
       wrfcoin-node:
         condition: service_started
@@ -2957,6 +2963,8 @@ services:
       NODE_READER_TOKEN_FILE: /run/secrets/node_reader_token
       NODE_PAY_HOUSE_BONDS: ${NODE_PAY_HOUSE_BONDS:-ws=6d4e5c712682934c90f3ee02eddb10bceed8013e1e75b7377cfe92a7ed7df6e6,n5=d5833539f48c33946531e51d058c14e6605125cd95b1ece53a21470788b78aca,mango=fcf37851893d7c49bd2550f339e67619b158330273fd9d32f029e0616c109fff}
       NODE_PAY_EPOCH_BLOCKS: ${NODE_PAY_EPOCH_BLOCKS:-512}
+      WATCHED_STATIONS: ${CHAIN_OPS_WATCHED_STATIONS:-}
+      STATION_LOOKBACK_BLOCKS: ${CHAIN_OPS_STATION_LOOKBACK_BLOCKS:-128}
       POLL_INTERVAL_SECS: "60"
       EXPORTER_PORT: "9202"
     volumes:

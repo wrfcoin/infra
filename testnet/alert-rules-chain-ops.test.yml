@@ -208,3 +208,49 @@ tests:
             exp_annotations:
               summary: "chain-ops-exporter node_pay check has not succeeded for 15+ minutes"
               description: "Node-pay and index alerts are blind while this fires. Check docker logs wrfcoin-testnet-chain-ops-exporter (node token file, node and backend reachability)."
+
+  # Per-station on-chain reading staleness: fresh station stays silent; stale
+  # active station (> 1h) fires after 5m; lagging scan and inactive station are
+  # held off.
+  - interval: 1m
+    input_series:
+      - series: 'wrfcoin_station_last_onchain_reading_timestamp_seconds{job="chain-ops-exporter", instance="chain-ops-exporter:9202", station="fresh_station"}'
+        values: '0+60x80'
+      - series: 'wrfcoin_station_registered_active{job="chain-ops-exporter", instance="chain-ops-exporter:9202", station="fresh_station"}'
+        values: '1x80'
+      - series: 'wrfcoin_station_onchain_scan_lag_blocks{job="chain-ops-exporter", instance="chain-ops-exporter:9202", station="fresh_station"}'
+        values: '0x80'
+      - series: 'wrfcoin_station_last_onchain_reading_timestamp_seconds{job="chain-ops-exporter", instance="chain-ops-exporter:9202", station="stale_station"}'
+        values: '100x80'
+      - series: 'wrfcoin_station_registered_active{job="chain-ops-exporter", instance="chain-ops-exporter:9202", station="stale_station"}'
+        values: '1x80'
+      - series: 'wrfcoin_station_onchain_scan_lag_blocks{job="chain-ops-exporter", instance="chain-ops-exporter:9202", station="stale_station"}'
+        values: '0x80'
+      - series: 'wrfcoin_station_last_onchain_reading_timestamp_seconds{job="chain-ops-exporter", instance="chain-ops-exporter:9202", station="lagging_station"}'
+        values: '0x80'
+      - series: 'wrfcoin_station_registered_active{job="chain-ops-exporter", instance="chain-ops-exporter:9202", station="lagging_station"}'
+        values: '1x80'
+      - series: 'wrfcoin_station_onchain_scan_lag_blocks{job="chain-ops-exporter", instance="chain-ops-exporter:9202", station="lagging_station"}'
+        values: '12x80'
+      - series: 'wrfcoin_station_last_onchain_reading_timestamp_seconds{job="chain-ops-exporter", instance="chain-ops-exporter:9202", station="inactive_station"}'
+        values: '0x80'
+      - series: 'wrfcoin_station_registered_active{job="chain-ops-exporter", instance="chain-ops-exporter:9202", station="inactive_station"}'
+        values: '0x80'
+      - series: 'wrfcoin_station_onchain_scan_lag_blocks{job="chain-ops-exporter", instance="chain-ops-exporter:9202", station="inactive_station"}'
+        values: '0x80'
+    alert_rule_test:
+      - eval_time: 61m
+        alertname: StationOnChainReadingStale
+        exp_alerts: []
+      - eval_time: 68m
+        alertname: StationOnChainReadingStale
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: weather-pipeline
+              job: chain-ops-exporter
+              instance: chain-ops-exporter:9202
+              station: stale_station
+            exp_annotations:
+              summary: "Station stale_station has had no on-chain reading for > 1 hour"
+              description: "No ContributionReveal for registered station stale_station has landed on chain in over 1 hour (driven from chain data). Check weather-collector / weather-collector-multi logs, container DNS, and station submitter key approval."

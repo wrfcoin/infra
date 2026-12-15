@@ -194,5 +194,110 @@ class IndexTest(unittest.TestCase):
             self.assertNotIn(f'wrfcoin_chain_index_lag_blocks{{surface="{surface}"}}', v)
 
 
+class StationsTest(unittest.TestCase):
+    def setUp(self):
+        exp.STATION_LOOKBACK_BLOCKS = 10
+        exp.MAX_STATION_OBS_PAGES_PER_POLL = 4
+
+    def test_parse_watched_stations_supports_alias_and_bare_ids(self):
+        self.assertEqual(
+            exp.parse_watched_stations("alpha=PWS-EXAMPLE-01, PWS-EXAMPLE-02"),
+            [("alpha", "PWS-EXAMPLE-01"), ("PWS-EXAMPLE-02", "PWS-EXAMPLE-02")],
+        )
+        self.assertEqual(exp.parse_watched_stations(""), [])
+        with self.assertRaises(ValueError):
+            exp.parse_watched_stations("bad alias=PWS-1")
+        with self.assertRaises(ValueError):
+            exp.parse_watched_stations("dup=PWS-1,dup=PWS-2")
+
+    def test_collect_stations_reads_chain_observations_incrementally(self):
+        routes = {
+            f"{N}/blockchain": (200, {"data": {"height": 200}}),
+            f"{N}/transactions/station/registrations/PWS-EXAMPLE-01": (
+                200,
+                {"station_id": "PWS-EXAMPLE-01", "is_active": True},
+            ),
+            f"{N}/transactions/contributions/PWS-EXAMPLE-01/observations?after=190&limit=100": (
+                200,
+                {
+                    "ok": True,
+                    "data": {
+                        "items": [
+                            {"commit_id": "c1", "station_id": "PWS-EXAMPLE-01", "height": 195, "observed_at": 1700000100},
+                            {"commit_id": "c2", "station_id": "PWS-EXAMPLE-01", "height": 199, "observed_at": 1700000400},
+                        ],
+                        "next_after": 200,
+                        "has_more": False,
+                    },
+                },
+            ),
+            f"{N}/transactions/station/registrations/PWS-EXAMPLE-02": (404, {"error": {"code": "NOT_FOUND"}}),
+            f"{N}/transactions/contributions/PWS-EXAMPLE-02/observations?after=190&limit=100": (
+                200,
+                {"ok": True, "data": {"items": [], "next_after": 200, "has_more": False}},
+            ),
+        }
+        e = exp.Exporter([], get=Fake(routes), stations=[("alpha", "PWS-EXAMPLE-01"), ("beta", "PWS-EXAMPLE-02")])
+        v = values("\n".join(e.collect_stations("t")))
+        self.assertEqual(v["wrfcoin_chain_ops_exporter_watched_stations_total"], 2)
+        self.assertEqual(v['wrfcoin_station_registered_active{station="alpha"}'], 1)
+        self.assertEqual(v['wrfcoin_station_last_onchain_reading_timestamp_seconds{station="alpha"}'], 1700000400)
+        self.assertEqual(v['wrfcoin_station_last_onchain_reading_height{station="alpha"}'], 199)
+        self.assertEqual(v['wrfcoin_station_onchain_scan_lag_blocks{station="alpha"}'], 0)
+        self.assertEqual(v['wrfcoin_station_registered_active{station="beta"}'], 0)
+        self.assertEqual(v['wrfcoin_station_last_onchain_reading_timestamp_seconds{station="beta"}'], 0)
+
+        # Next poll advances incrementally from 200 -> 203.
+        routes2 = {
+            f"{N}/blockchain": (200, {"data": {"height": 203}}),
+            f"{N}/transactions/station/registrations/PWS-EXAMPLE-01": (
+                200,
+                {"station_id": "PWS-EXAMPLE-01", "is_active": True},
+            ),
+            f"{N}/transactions/contributions/PWS-EXAMPLE-01/observations?after=200&limit=100": (
+                200,
+                {
+                    "ok": True,
+                    "data": {
+                        "items": [{"commit_id": "c3", "station_id": "PWS-EXAMPLE-01", "height": 202, "observed_at": 1700000700}],
+                        "next_after": 203,
+                        "has_more": False,
+                    },
+                },
+            ),
+            f"{N}/transactions/station/registrations/PWS-EXAMPLE-02": (404, {"error": {"code": "NOT_FOUND"}}),
+            f"{N}/transactions/contributions/PWS-EXAMPLE-02/observations?after=200&limit=100": (
+                200,
+                {"ok": True, "data": {"items": [], "next_after": 203, "has_more": False}},
+            ),
+        }
+        e.get = Fake(routes2)
+        v2 = values("\n".join(e.collect_stations("t")))
+        self.assertEqual(v2['wrfcoin_station_last_onchain_reading_timestamp_seconds{station="alpha"}'], 1700000700)
+        self.assertEqual(v2['wrfcoin_station_last_onchain_reading_height{station="alpha"}'], 202)
+        self.assertIn(f"{N}/transactions/contributions/PWS-EXAMPLE-01/observations?after=200&limit=100", e.get.calls)
+
+    def test_collect_stations_reports_scan_lag_when_page_budget_hit(self):
+        exp.MAX_STATION_OBS_PAGES_PER_POLL = 1
+        routes = {
+            f"{N}/blockchain": (200, {"data": {"height": 200}}),
+            f"{N}/transactions/station/registrations/PWS-EXAMPLE-01": (
+                200,
+                {"station_id": "PWS-EXAMPLE-01", "is_active": True},
+            ),
+            f"{N}/transactions/contributions/PWS-EXAMPLE-01/observations?after=190&limit=100": (
+                200,
+                {"ok": True, "data": {"items": [], "next_after": 195, "has_more": True}},
+            ),
+        }
+        e = exp.Exporter([], get=Fake(routes), stations=[("alpha", "PWS-EXAMPLE-01")])
+        v = values("\n".join(e.collect_stations("t")))
+        self.assertEqual(v['wrfcoin_station_onchain_scan_lag_blocks{station="alpha"}'], 5)
+
+    def test_collect_stations_empty_is_healthy_zero(self):
+        v = values("\n".join(exp.Exporter([], get=Fake({})).collect_stations("t")))
+        self.assertEqual(v["wrfcoin_chain_ops_exporter_watched_stations_total"], 0)
+
+
 if __name__ == "__main__":
     unittest.main()

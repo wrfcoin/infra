@@ -414,6 +414,24 @@ groups:
           summary: "Chain-rewards index behind or unavailable for {{ $labels.surface }}"
           description: "/api/{{ $labels.surface }} has not served a current index for 30+ minutes. Check the backend log for 'Chain reward index pass' and chain_reward_index_state.status (db_error = missing migration)."
 
+      # Per-station on-chain reading staleness driven directly from chain data
+      # (GET /transactions/contributions/{station_id}/observations), independent
+      # of collector state files or container healthchecks. Held off while the
+      # exporter's initial lookback scan is still catching up or the station is
+      # inactive/unregistered on chain.
+      - alert: StationOnChainReadingStale
+        expr: |
+          (time() - wrfcoin_station_last_onchain_reading_timestamp_seconds) > 3600
+          and on (job, instance, station) (wrfcoin_station_registered_active == 1)
+          and on (job, instance, station) (wrfcoin_station_onchain_scan_lag_blocks == 0)
+        for: 5m
+        labels:
+          severity: critical
+          service: weather-pipeline
+        annotations:
+          summary: "Station {{ $labels.station }} has had no on-chain reading for > 1 hour"
+          description: "No ContributionReveal for registered station {{ $labels.station }} has landed on chain in over 1 hour (driven from chain data). Check weather-collector / weather-collector-multi logs, container DNS, and station submitter key approval."
+
   # pg-basebackup.sh writes these through node-exporter's textfile collector.
   # Silence is covered as well as failure: a run that is killed outright, or a cron
   # entry that has gone, never records a failure.

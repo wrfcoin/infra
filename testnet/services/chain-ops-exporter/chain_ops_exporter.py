@@ -29,6 +29,9 @@ Environment:
   NODE_READER_TOKEN_FILE   default /run/secrets/node_reader_token
   NODE_PAY_HOUSE_BONDS     alias=<64-hex deployment id>,... (required for node-pay gauges)
   NODE_PAY_EPOCH_BLOCKS    default 512
+  WATCHED_STATIONS         alias=station_id,... (optional; enables per-station on-chain reading age)
+  STATION_LOOKBACK_BLOCKS  default 128 (~2.7 h at 77 s/block; initial lookback window per station)
+  MAX_STATION_OBS_PAGES_PER_POLL default 4 (max observation pages per station per poll)
   POLL_INTERVAL_SECS       default 60
   MAX_BLOCK_READS_PER_POLL default 40 (node limiter is 100/min per IP)
   EXPORTER_PORT            default 9202
@@ -42,6 +45,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -50,6 +54,8 @@ NODE_URL = os.environ.get("NODE_URL", "http://wrfcoin-node:8556").rstrip("/")
 BACKEND_URL = os.environ.get("BACKEND_URL", "http://wrfcoin-backend:4001").rstrip("/")
 TOKEN_FILE = os.environ.get("NODE_READER_TOKEN_FILE", "/run/secrets/node_reader_token")
 EPOCH_BLOCKS = int(os.environ.get("NODE_PAY_EPOCH_BLOCKS", "512"))
+STATION_LOOKBACK_BLOCKS = int(os.environ.get("STATION_LOOKBACK_BLOCKS", "128"))
+MAX_STATION_OBS_PAGES_PER_POLL = int(os.environ.get("MAX_STATION_OBS_PAGES_PER_POLL", "4"))
 POLL_SECS = int(os.environ.get("POLL_INTERVAL_SECS", "60"))
 MAX_BLOCK_READS = int(os.environ.get("MAX_BLOCK_READS_PER_POLL", "40"))
 PORT = int(os.environ.get("EXPORTER_PORT", "9202"))
@@ -59,6 +65,8 @@ INDEX_SURFACES = (
     ("forecasters", "/api/forecasters?period=all&limit=1"),
 )
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
+_STATION_ALIAS = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+_STATION_ID = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 
 
 class CollectError(Exception):
@@ -81,6 +89,29 @@ def parse_house_bonds(spec: str) -> list[tuple[str, str]]:
             raise ValueError(f"invalid NODE_PAY_HOUSE_BONDS entry: {part[:40]!r}")
         bonds.append((alias.strip(), bond_id))
     return bonds
+
+
+def parse_watched_stations(spec: str) -> list[tuple[str, str]]:
+    """Parse WATCHED_STATIONS (`alias=station_id,...` or `station_id,...`)."""
+    stations: list[tuple[str, str]] = []
+    seen_aliases: set[str] = set()
+    for part in (spec or "").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "=" in part:
+            alias, _, station_id = part.partition("=")
+            alias, station_id = alias.strip(), station_id.strip()
+        else:
+            station_id = part
+            alias = re.sub(r"[^A-Za-z0-9_-]+", "_", station_id)[:32]
+        if not _STATION_ALIAS.fullmatch(alias) or not _STATION_ID.fullmatch(station_id):
+            raise ValueError(f"invalid WATCHED_STATIONS entry: {part[:40]!r}")
+        if alias in seen_aliases:
+            raise ValueError(f"duplicate WATCHED_STATIONS alias: {alias!r}")
+        seen_aliases.add(alias)
+        stations.append((alias, station_id))
+    return stations
 
 
 def http_get(url: str, token: str | None = None, timeout: float = 10.0) -> tuple[int, object]:
@@ -134,19 +165,27 @@ def metric(name: str, value: float, labels: dict[str, str] | None = None) -> str
 
 
 class Exporter:
-    def __init__(self, bonds: list[tuple[str, str]], get=None, clock=time.time):
+    def __init__(
+        self,
+        bonds: list[tuple[str, str]],
+        get=None,
+        clock=time.time,
+        stations: list[tuple[str, str]] | None = None,
+    ):
         self.bonds = bonds
+        self.stations = list(stations or [])
         self.get = get or http_get
         self.clock = clock
         self.scan_epoch: int | None = None
         self.scanned_to: int | None = None
         self.batch_senders: set[str] = set()
+        self.station_state: dict[str, dict[str, float | int | None]] = {}
         started = clock()
         # Start the staleness clock at process start, so an exporter that never
         # succeeds still trips ChainOpsExporterStale instead of staying silent.
-        self.last_success = {"node_pay": started, "index": started}
-        self.errors = {"node_pay": 0, "index": 0}
-        self.sections: dict[str, list[str]] = {"node_pay": [], "index": []}
+        self.last_success = {"node_pay": started, "index": started, "stations": started}
+        self.errors = {"node_pay": 0, "index": 0, "stations": 0}
+        self.sections: dict[str, list[str]] = {"node_pay": [], "index": [], "stations": []}
         self.lock = threading.Lock()
 
     # -- node pay --------------------------------------------------------------------------------
@@ -269,6 +308,87 @@ class Exporter:
                         pass
         return out
 
+    # -- per-station on-chain reading freshness --------------------------------------------------
+    def collect_stations(self, token: str) -> list[str]:
+        out = [metric("wrfcoin_chain_ops_exporter_watched_stations_total", len(self.stations))]
+        if not self.stations:
+            return out
+        status, body = self.get(f"{NODE_URL}/blockchain", token)
+        try:
+            tip = int(body["data"]["height"])  # type: ignore[index]
+        except (TypeError, KeyError, ValueError):
+            raise CollectError(f"node /blockchain answered {status}")
+
+        for alias, station_id in self.stations:
+            quoted = urllib.parse.quote(station_id, safe="")
+            reg_status, reg_body = self.get(
+                f"{NODE_URL}/transactions/station/registrations/{quoted}", token
+            )
+            if reg_status == 200 and isinstance(reg_body, dict):
+                reg_data = reg_body.get("data", reg_body) if isinstance(reg_body.get("data"), dict) else reg_body
+                registered_active = int(bool(reg_data.get("is_active")))
+            elif reg_status == 404:
+                registered_active = 0
+            else:
+                raise CollectError(f"node registration for <{alias}> answered {reg_status}")
+
+            st = self.station_state.setdefault(
+                alias, {"cursor": None, "last_ts": 0.0, "last_height": 0}
+            )
+            if st["cursor"] is None or int(st["cursor"]) > tip:
+                st["cursor"] = max(0, tip - STATION_LOOKBACK_BLOCKS)
+
+            pages = 0
+            while int(st["cursor"]) < tip and pages < MAX_STATION_OBS_PAGES_PER_POLL:
+                after = int(st["cursor"])
+                obs_status, obs_body = self.get(
+                    f"{NODE_URL}/transactions/contributions/{quoted}/observations?after={after}&limit=100",
+                    token,
+                )
+                pages += 1
+                if obs_status != 200 or not isinstance(obs_body, dict):
+                    raise CollectError(f"node observations for <{alias}> answered {obs_status}")
+                obs_data = obs_body.get("data", obs_body) if isinstance(obs_body.get("data"), dict) else obs_body
+                for item in obs_data.get("items") or []:
+                    if not isinstance(item, dict):
+                        continue
+                    raw_ts = item.get("observed_at")
+                    try:
+                        ts = float(raw_ts)
+                    except (TypeError, ValueError):
+                        continue
+                    if ts > 1e12:
+                        ts /= 1000.0
+                    if ts > float(st["last_ts"]):
+                        st["last_ts"] = ts
+                    raw_h = item.get("height")
+                    try:
+                        h = int(raw_h)
+                        if h > int(st["last_height"]):
+                            st["last_height"] = h
+                    except (TypeError, ValueError):
+                        pass
+                next_after = obs_data.get("next_after")
+                try:
+                    next_cursor = int(next_after)
+                except (TypeError, ValueError):
+                    next_cursor = tip
+                if next_cursor <= after:
+                    if not obs_data.get("has_more"):
+                        st["cursor"] = tip
+                    break
+                st["cursor"] = min(next_cursor, tip)
+                if not obs_data.get("has_more"):
+                    st["cursor"] = tip
+                    break
+
+            labels = {"station": alias}
+            out.append(metric("wrfcoin_station_registered_active", registered_active, labels))
+            out.append(metric("wrfcoin_station_last_onchain_reading_timestamp_seconds", float(st["last_ts"]), labels))
+            out.append(metric("wrfcoin_station_last_onchain_reading_height", int(st["last_height"]), labels))
+            out.append(metric("wrfcoin_station_onchain_scan_lag_blocks", max(0, tip - int(st["cursor"])), labels))
+        return out
+
     # -- loop ------------------------------------------------------------------------------------
     def poll_once(self) -> None:
         try:
@@ -277,10 +397,14 @@ class Exporter:
             for check in self.errors:
                 self.errors[check] += 1
             with self.lock:
-                self.sections = {"node_pay": [], "index": []}
+                self.sections = {"node_pay": [], "index": [], "stations": []}
             log(f"poll failed: {e}")
             return
-        for check, fn in (("node_pay", self.collect_node_pay), ("index", self.collect_index)):
+        for check, fn in (
+            ("node_pay", self.collect_node_pay),
+            ("index", self.collect_index),
+            ("stations", self.collect_stations),
+        ):
             try:
                 lines = fn(token)
             except Exception as e:  # noqa: BLE001 - one failing check must not stop the other
@@ -294,8 +418,9 @@ class Exporter:
 
     def render(self) -> str:
         with self.lock:
-            lines = [l for check in ("node_pay", "index") for l in self.sections[check]]
-            for check in ("node_pay", "index"):
+            checks = ("node_pay", "index", "stations")
+            lines = [l for check in checks for l in self.sections[check]]
+            for check in checks:
                 lines.append(metric("wrfcoin_chain_ops_exporter_last_success_timestamp_seconds",
                                     self.last_success[check], {"check": check}))
                 lines.append(metric("wrfcoin_chain_ops_exporter_errors_total", self.errors[check], {"check": check}))
@@ -328,13 +453,17 @@ def serve(exporter: Exporter) -> ThreadingHTTPServer:
 def main() -> int:
     try:
         bonds = parse_house_bonds(os.environ.get("NODE_PAY_HOUSE_BONDS", ""))
+        stations = parse_watched_stations(os.environ.get("WATCHED_STATIONS", ""))
     except ValueError as e:
         log(str(e))
         return 2
-    exporter = Exporter(bonds)
+    exporter = Exporter(bonds, stations=stations)
     server = serve(exporter)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    log(f"chain-ops exporter on :{PORT}, {len(bonds)} house bond(s), poll {POLL_SECS}s")
+    log(
+        f"chain-ops exporter on :{PORT}, {len(bonds)} house bond(s), "
+        f"{len(stations)} watched station(s), poll {POLL_SECS}s"
+    )
     while True:
         exporter.poll_once()
         time.sleep(POLL_SECS)
