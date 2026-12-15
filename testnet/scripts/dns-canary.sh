@@ -13,6 +13,9 @@
 #   DNS_FAIL        the lookup failed or TIMED OUT (a timeout is a failure, never "untestable")
 #   DNS_UNTESTABLE  the image has none of the tools (e.g. distroless)
 #   DNS_GONE        the container stopped or disappeared during the run (not a DNS failure)
+#   DNS_NOT_APPLICABLE  every network of the container is Docker-internal (`internal: true`), so it has
+#                   no outside access by design; not probed, never counted as a failure. A container
+#                   with no network listed (network_mode host or container:) is probed as usual.
 # A tool is skipped only when it is absent (exit 126/127). Consecutive failures per container are
 # kept in DNS_CANARY_STATE_DIR and reset on the first success.
 #
@@ -48,7 +51,7 @@ case "${1:-}" in
 esac
 NAME=${DNS_CANARY_NAME:-example.com}
 SKIP=${DNS_CANARY_SKIP:-}
-NEEDS=${DNS_CANARY_NEEDS_OUTSIDE:-weather-collector|alert-receiver|alertmanager|blackbox|cloudflared|heartbeat-relay}
+NEEDS=${DNS_CANARY_NEEDS_OUTSIDE:-weather-collector|alert-receiver|alertmanager|blackbox|cloudflared|heartbeat-relay|oracle-reference}
 STATE=${DNS_CANARY_STATE_DIR:-/var/lib/wrfcoin-dns-canary}
 TMO=${DNS_CANARY_EXEC_TIMEOUT:-15}
 RUN_TMO=${DNS_CANARY_RUN_TIMEOUT:-300}
@@ -79,6 +82,18 @@ try() {
     *) if [ $rc -ne 124 ] && ! running "$c"; then return 4; fi; return 1 ;;
   esac
 }
+declare -A NET_INTERNAL=()
+# internal_only <container>: 0 when the container has at least one network and all of them are internal
+internal_only() {
+  local nets n
+  nets=$(timeout "$TMO" docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$1" 2>/dev/null) || return 1
+  [ -n "${nets// /}" ] || return 1
+  for n in $nets; do
+    [ -n "${NET_INTERNAL[$n]+x}" ] || NET_INTERNAL[$n]=$(timeout "$TMO" docker network inspect -f '{{.Internal}}' "$n" 2>/dev/null)
+    [ "${NET_INTERNAL[$n]}" = true ] || return 1
+  done
+  return 0
+}
 probe() {
   local c=$1 r
   try "$c" getent hosts "$NAME"; r=$?; [ $r = 3 ] || return $r
@@ -90,11 +105,18 @@ except OSError: sys.exit(2)" "$NAME"; r=$?; [ $r = 3 ] || return $r
 }
 
 fails=0; complete=1
-declare -A OK=() CONSEC=() UNTEST=()
+declare -A OK=() CONSEC=() UNTEST=() NA=()
 while IFS= read -r c; do
   [ -n "$c" ] || continue
   if [ -n "$SKIP" ] && [[ "$c" =~ $SKIP ]]; then continue; fi
   if [ $(( $(date +%s) - start )) -ge "$RUN_TMO" ]; then complete=0; echo "DNS_NOT_CHECKED $c (run timeout)"; continue; fi
+  if internal_only "$c"; then
+    echo "DNS_NOT_APPLICABLE $c (internal networks only)"
+    NA[$c]=1
+    # A later timeout must not restore failures from a previous network.
+    unset 'PREV[$c]'
+    continue
+  fi
   probe "$c"; rc=$?
   case $rc in
     0) echo "DNS_OK $c"; OK[$c]=1; CONSEC[$c]=0 ;;
@@ -137,6 +159,9 @@ if [ -n "$TEXTFILE" ]; then
     echo "# HELP wrfcoin_dns_canary_untestable 1 if the container has no lookup tool."
     echo "# TYPE wrfcoin_dns_canary_untestable gauge"
     for c in $(printf '%s\n' "${!UNTEST[@]}" | sort); do echo "wrfcoin_dns_canary_untestable{container=\"$c\"} 1"; done
+    echo "# HELP wrfcoin_dns_canary_not_applicable 1 if every network of the container is internal (no outside access by design)."
+    echo "# TYPE wrfcoin_dns_canary_not_applicable gauge"
+    for c in $(printf '%s\n' "${!NA[@]}" | sort); do echo "wrfcoin_dns_canary_not_applicable{container=\"$c\"} 1"; done
   } > "$out"
   chmod 644 "$out" && mv "$out" "$TEXTFILE/wrfcoin_dns_canary.prom"
   # A separate marker that this host is expected to run the canary. DnsCanaryMissing pages when the
