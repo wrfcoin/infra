@@ -614,13 +614,15 @@ groups:
           and on () (max(up{job="alertmanager"}) == 1)
           unless on ()
           (
-            wrfcoin:alertmanager_webhook_last_failure_timestamp
-              > on (job, instance) wrfcoin:alertmanager_webhook_last_success_timestamp
-          )
-          or
-          (
-            wrfcoin:alertmanager_webhook_last_failure_timestamp
-              unless on (job, instance) wrfcoin:alertmanager_webhook_last_success_timestamp
+            (
+              wrfcoin:alertmanager_webhook_last_failure_timestamp
+                > on (job, instance) wrfcoin:alertmanager_webhook_last_success_timestamp
+            )
+            or
+            (
+              wrfcoin:alertmanager_webhook_last_failure_timestamp
+                unless on (job, instance) wrfcoin:alertmanager_webhook_last_success_timestamp
+            )
           )
         labels:
           severity: heartbeat

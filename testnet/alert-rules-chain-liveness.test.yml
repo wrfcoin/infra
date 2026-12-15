@@ -316,6 +316,44 @@ tests:
               description: "Routed only to heartbeat-relay. If the outside delivery check reports missing pings, pages are not being delivered."
       - {eval_time: 115m, alertname: AlertDeliveryFailing, exp_alerts: []}
 
+  # Review round 3 repro: the FIRST page ever fails (no earlier success): total and
+  # failed both go 0 -> 1 at minute 5 and stay flat to minute 60. The delivery heartbeat
+  # must stop (no series at all) while AlertDeliveryFailing fires; a delivered page at
+  # minute 70 (total 2, failed 1) brings the heartbeat back.
+  - interval: 1m
+    input_series:
+      - series: 'alertmanager_notifications_total{job="alertmanager", instance="alertmanager:9093", integration="webhook"}'
+        values: '0x4 1x65 2x10'
+      - series: 'alertmanager_notifications_failed_total{job="alertmanager", instance="alertmanager:9093", integration="webhook", reason="other"}'
+        values: '0x4 1x75'
+      - series: 'up{job="alertmanager", instance="alertmanager:9093"}'
+        values: '1x80'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: AlertDeliveryHealthy
+        exp_alerts:
+          - exp_labels: {severity: heartbeat, service: delivery-heartbeat}
+            exp_annotations:
+              summary: "Page delivery heartbeat (firing while delivery works)"
+              description: "Routed only to heartbeat-relay. If the outside delivery check reports missing pings, pages are not being delivered."
+      - {eval_time: 10m, alertname: AlertDeliveryHealthy, exp_alerts: []}
+      - {eval_time: 60m, alertname: AlertDeliveryHealthy, exp_alerts: []}
+      - eval_time: 30m
+        alertname: AlertDeliveryFailing
+        exp_alerts:
+          - exp_labels: {severity: critical, service: alerting, job: alertmanager, instance: "alertmanager:9093"}
+            exp_annotations:
+              summary: "Page delivery failed and no page has been delivered since"
+              description: "Pages may not be reaching anyone. Check docker logs wrfcoin-alert-receiver for FORWARD FAILED, and the receiver container's DNS (runbook: stale DNS)."
+      - eval_time: 75m
+        alertname: AlertDeliveryHealthy
+        exp_alerts:
+          - exp_labels: {severity: heartbeat, service: delivery-heartbeat}
+            exp_annotations:
+              summary: "Page delivery heartbeat (firing while delivery works)"
+              description: "Routed only to heartbeat-relay. If the outside delivery check reports missing pings, pages are not being delivered."
+      - {eval_time: 75m, alertname: AlertDeliveryFailing, exp_alerts: []}
+
   # A delivery that fails once and is delivered by Alertmanager's retry in the same
   # minute (attempts 2, failed 1) is not a broken pager.
   - interval: 1m
