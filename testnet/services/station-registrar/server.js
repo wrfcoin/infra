@@ -275,7 +275,10 @@ function createService({
   function configured() {
     const networkAllowed = config.networkId === 'testnet'
       || (config.networkId === 'mainnet' && config.allowMainnet);
-    return Boolean(/^[0-9A-Za-z_-]{1,32}$/.test(config.chainId) && networkAllowed && HEX64.test(config.genesisHash)
+    const chainIdAllowed = config.networkId === 'mainnet'
+      ? config.chainId === '111'
+      : /^[0-9A-Za-z_-]{1,32}$/.test(config.chainId);
+    return Boolean(chainIdAllowed && networkAllowed && HEX64.test(config.genesisHash)
       && config.keyFile && config.stateFile && config.nodeToken && config.ipSalt.length >= 16
       && config.trustedProxies.length > 0);
   }
@@ -354,7 +357,11 @@ function createService({
   // registration can apply at all.
   async function chainHead({ web = false, fresh = false } = {}) {
     const { info, height, features } = await readHead(fresh);
-    if (String(info?.chain_id) !== config.chainId || String(info?.network_id ?? config.networkId) !== config.networkId) {
+    const nodeNetworkId = config.networkId === 'mainnet'
+      ? info?.network_id
+      : (info?.network_id ?? config.networkId);
+    if (String(info?.chain_id) !== config.chainId
+      || typeof nodeNetworkId !== 'string' || nodeNetworkId !== config.networkId) {
       throw new RegistrarError(503, 'REGISTRAR_WRONG_CHAIN', 'The node is on another chain');
     }
     if (!features.includes(FEATURE)) {

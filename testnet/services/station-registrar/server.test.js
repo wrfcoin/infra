@@ -217,27 +217,31 @@ test('not configured is refused', async () => {
   const m = setup({ WRFCOIN_NETWORK_ID: 'mainnet' });
   assert.equal(m.service.configured(), false);
   const mOptIn = setup({
-    WRFCOIN_CHAIN_ID: '001',
+    WRFCOIN_CHAIN_ID: '111',
     WRFCOIN_NETWORK_ID: 'mainnet',
     STATION_REGISTRAR_ALLOW_MAINNET: 'true',
   });
   assert.equal(mOptIn.service.configured(), true);
-  assert.equal(mOptIn.config.chainId, '001');
+  assert.equal(mOptIn.config.chainId, '111');
   assert.equal(mOptIn.config.networkId, 'mainnet');
+  // String-safety check: leading-zero opaque chain ids remain accepted on testnet without numeric coercion.
+  const leadingZero = setup({ WRFCOIN_CHAIN_ID: '007', WRFCOIN_NETWORK_ID: 'testnet' });
+  assert.equal(leadingZero.service.configured(), true);
+  assert.equal(leadingZero.config.chainId, '007');
 });
 
-test('mainnet opt-in preserves opaque chain id 001 end-to-end through owner proof and signing', async () => {
+test('mainnet opt-in preserves opaque chain id 111 end-to-end through owner proof and signing', async () => {
   const s = setup({
-    WRFCOIN_CHAIN_ID: '001',
+    WRFCOIN_CHAIN_ID: '111',
     WRFCOIN_NETWORK_ID: 'mainnet',
     STATION_REGISTRAR_ALLOW_MAINNET: 'true',
   });
   const { chain, node } = fakeNode();
-  chain.chainId = '001';
+  chain.chainId = '111';
   const origGet = node.get;
   node.get = async (route) => {
     if (route === '/network/info') {
-      return { status: 200, body: { ok: true, data: { chain_id: '001', network_id: 'mainnet', chain_height: chain.height } } };
+      return { status: 200, body: { ok: true, data: { chain_id: '111', network_id: 'mainnet', chain_height: chain.height } } };
     }
     return origGet(route);
   };
@@ -252,7 +256,7 @@ test('mainnet opt-in preserves opaque chain id 001 end-to-end through owner proo
     const out = args[args.indexOf('--out') + 1];
     const txid = crypto.createHash('sha256').update(`mainnet-${r.station_id}`).digest();
     fs.writeFileSync(out, JSON.stringify({
-      chain_id: '001', network_id: 'mainnet',
+      chain_id: '111', network_id: 'mainnet',
       transactions: [{ id: [...txid], station_id: r.station_id, submitted_at: Number(args[args.indexOf('--submitted-at') + 1]) }],
     }));
     return { ok: true, data: { signed: true, self_verified: true, station_id: r.station_id, transaction_id: txid.toString('hex') } };
@@ -270,7 +274,7 @@ test('mainnet opt-in preserves opaque chain id 001 end-to-end through owner proo
   const stationId = policy.mobileStationId(ownerAddr, 0);
   const sig = crypto.sign(
     null,
-    policy.stationOwnershipMessage('001', 'mainnet', stationId, ownerAddr),
+    policy.stationOwnershipMessage('111', 'mainnet', stationId, ownerAddr),
     key.privateKey,
   ).toString('hex');
   await withServer(svc, async (base) => {
@@ -284,8 +288,47 @@ test('mainnet opt-in preserves opaque chain id 001 end-to-end through owner proo
   s.clock.now += (policy.DAY_SECONDS + 1) * 1000;
   const tickRes = await svc.tick();
   assert.equal(tickRes.action, 'submitted');
-  assert.equal(cliCalls[0][cliCalls[0].indexOf('--chain-id') + 1], '001');
+  assert.equal(cliCalls[0][cliCalls[0].indexOf('--chain-id') + 1], '111');
   assert.equal(cliCalls[0][cliCalls[0].indexOf('--network-id') + 1], 'mainnet');
+});
+
+test('mainnet opt-in requires chain id strictly "111" and a present network_id from the node', async () => {
+  for (const badChainId of ['001', '1', '888', '002', '']) {
+    const bad = setup({
+      WRFCOIN_NETWORK_ID: 'mainnet',
+      WRFCOIN_CHAIN_ID: badChainId,
+      STATION_REGISTRAR_ALLOW_MAINNET: 'true',
+    });
+    assert.equal(bad.service.configured(), false, `expected chain_id=${badChainId} refused on mainnet`);
+  }
+  // On mainnet, a node omitting network_id in /network/info must fail closed with REGISTRAR_WRONG_CHAIN.
+  const s = setup({
+    WRFCOIN_NETWORK_ID: 'mainnet',
+    WRFCOIN_CHAIN_ID: '111',
+    STATION_REGISTRAR_ALLOW_MAINNET: 'true',
+  });
+  assert.equal(s.service.configured(), true);
+  const { node } = fakeNode({ chain_id: '111', network_id: undefined });
+  const svc = createService({
+    config: s.config, store: s.store, node, runCli: s.cli.run, now: () => s.clock.now, log: () => {},
+  });
+  const ownerAddr = owner();
+  const key = OWNER_KEYS.get(ownerAddr);
+  const stationId = policy.mobileStationId(ownerAddr, 0);
+  const sig = crypto.sign(
+    null,
+    policy.stationOwnershipMessage('111', 'mainnet', stationId, ownerAddr),
+    key.privateKey,
+  ).toString('hex');
+  await withServer(svc, async (base) => {
+    const res = await post(base, row(ownerAddr, {
+      station_id: stationId,
+      owner_pubkey: key.pubkey,
+      owner_signature: sig,
+    }));
+    assert.equal(res.status, 503);
+    assert.equal(res.body.error.code, 'REGISTRAR_WRONG_CHAIN');
+  });
 });
 
 test('enabled with no trusted proxy is refused, never limited on the proxy address', async () => {
