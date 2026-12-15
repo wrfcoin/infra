@@ -284,14 +284,16 @@ async function selfStreak(state, count, pubkey, reads) {
     return 'streak';
 }
 
-// GET /network/info (no token needed). Returns { chainId, networkId, genesis, height } or null when unreadable.
+// GET /network/info (no token needed). null ONLY when nothing could be read (transport, HTTP status or JSON failure).
+// A parsed body keeps whatever identity it reports; a missing or malformed height is height: null, never "unreadable",
+// so a reported chain_id / network_id is always checked.
 async function readIdentity(settings) {
     const body = await getJson(settings, '/network/info', TIP_CAP);
-    const d = body && (body.data || body);
-    if (!d || !Number.isSafeInteger(d.chain_height) || d.chain_height < 0) return null;
+    const d = body && typeof body === 'object' ? (body.data && typeof body.data === 'object' ? body.data : body) : null;
+    if (!d) return null;
     const g = typeof d.genesis_hash === 'string' ? d.genesis_hash.replace(/^0x/, '').toLowerCase() : null;
     return { chainId: d.chain_id, networkId: d.network_id, genesis: g && /^[0-9a-f]{64}$/.test(g) ? g : null,
-        height: d.chain_height };
+        height: Number.isSafeInteger(d.chain_height) && d.chain_height >= 0 ? d.chain_height : null };
 }
 
 // Pure: null when the node is the configured chain, else { status, field } (field names only, never values).
@@ -302,12 +304,13 @@ async function readIdentity(settings) {
 // An UNREADABLE identity is fail-closed on mainnet and whenever a genesis is pinned. A testnet heartbeat with no pin
 // keeps the earlier behaviour (log it, still mine): a flaky /network/info must not stop chain 888.
 function identityProblem(identity, info, tip) {
-    if (!info) {
-        return identity.networkId === 'testnet' && !identity.genesis
-            ? { status: 'identity_unreadable', proceed: true } : { status: 'identity_unreadable' };
-    }
+    const unreadable = () => (identity.networkId === 'testnet' && !identity.genesis
+        ? { status: 'identity_unreadable', proceed: true } : { status: 'identity_unreadable' });
+    if (!info) return unreadable();
     if (typeof info.chainId !== 'string' || info.chainId !== identity.chainId) return { status: 'identity_mismatch', field: 'chain_id' };
     if (typeof info.networkId !== 'string' || info.networkId !== identity.networkId) return { status: 'identity_mismatch', field: 'network_id' };
+    // Reported ids are checked above even when the height is missing; only then is a missing height "unreadable".
+    if (!Number.isSafeInteger(info.height)) return unreadable();
     if (Number.isSafeInteger(tip) && tip > 0 && info.height === 0) return { status: 'identity_mismatch', field: 'chain_height' };
     if (info.height >= 1) {
         if (identity.genesis && info.genesis !== identity.genesis) return { status: 'identity_mismatch', field: 'genesis_hash' };

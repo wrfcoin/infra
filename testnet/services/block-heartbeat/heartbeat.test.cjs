@@ -789,3 +789,25 @@ test('identity height 0 under a positive tip is a mismatch, not block one', asyn
     assert.deepEqual(identityProblem({ chainId: '111', networkId: 'mainnet', genesis: null },
         { ...NODE_111, height: 0, genesis: null }, 40), { status: 'identity_mismatch', field: 'chain_height' });
 });
+
+// Codex review 14d4f81e: "unreadable" is transport/HTTP/JSON failure only. A readable body that reports another
+// chain refuses even without chain_height (exact partial response from the review), in both modes.
+test('partial /network/info: a reported wrong chain refuses even without a height; right ids without height follow the unreadable rule', async () => {
+    const partialWrong = { data: { chain_id: '111', network_id: 'mainnet' } };
+    const partialRight = { data: { chain_id: '888', network_id: 'testnet' } };
+    const wrong = await serveJson({ '/network/info': partialWrong }, (s) => readIdentity(s));
+    const right = await serveJson({ '/network/info': partialRight }, (s) => readIdentity(s));
+    assert.deepEqual(wrong, { chainId: '111', networkId: 'mainnet', genesis: null, height: null });
+    const rot888 = config({ ...rot('producer-standby'), WRFCOIN_CHAIN_ID: '888' });
+    const single888 = config({ ...fixture, WRFCOIN_CHAIN_ID: '888' });
+    for (const settings of [rot888, single888]) {
+        const r = await identityRun(settings, wrong);
+        assert.equal(r.mined, 0);
+        assert.deepEqual(r.logs[0], { status: 'identity_mismatch', field: 'chain_id' });
+        assert.ok((await identityRun(settings, right)).mined > 0);          // unpinned testnet: as before this PR
+    }
+    const mainRight = { chainId: '111', networkId: 'mainnet', genesis: null, height: null };
+    assert.equal((await identityRun(mainnetRot('producer-standby'), mainRight)).mined, 0);
+    assert.deepEqual(identityProblem({ chainId: '888', networkId: 'testnet', genesis: null },
+        { chainId: '888', networkId: 'mainnet', genesis: null, height: null }), { status: 'identity_mismatch', field: 'network_id' });
+});
