@@ -304,3 +304,20 @@ Roster order is the consensus order (sorted by producer_id). Before any producer
 node's producer set at tip + 1 instead of from env (see "Roster source").
 
 Rollback at every step: stop the new heartbeat profile; N5's heartbeat alone keeps the chain going.
+
+## Mainnet profile (`WRFCOIN_NETWORK_ID=mainnet`)
+
+On a mainnet chain the roster is not compiled in. The heartbeat reads the chain's genesis producer-set file, the
+same file every node of that chain reads through `WRFCOIN_GENESIS_PRODUCER_SET` (version 1:
+`producer_id`, `payout_address`, `public_key`), and checks its sha256 first:
+
+| Variable | Meaning |
+|---|---|
+| `BLOCK_HEARTBEAT_ROSTER_FILE` | Path to the genesis producer-set JSON inside the container (mount it read-only) |
+| `BLOCK_HEARTBEAT_ROSTER_SHA256` | Its sha256, 64 lowercase hex. A different file refuses to start |
+| `WRFCOIN_CHAIN_ID` | The chain id as an opaque string (for example `001`; it is never read as a number). `777`, `888` and `wrfcoin-main` are refused |
+
+Rotation mode works as on testnet, with the roster, payout addresses and public keys taken from the file
+(`BLOCK_HEARTBEAT_ROTATION` must list the file's producer ids, sorted). Single-miner mode is allowed only when
+`WRFCOIN_MINER_ADDRESS` is one seated producer's own payout address. Testnet behaviour is unchanged: the
+roster-file variables are ignored there.

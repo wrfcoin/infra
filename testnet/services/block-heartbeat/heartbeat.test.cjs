@@ -579,3 +579,71 @@ test('pinned addresses and keys are chain 888s genesis producer set (testnet/cut
     assert.equal(config(rot('n5-node-a')).miner, '0x19147ee4e2057669db0d9ff98559266ebbff8cf9');
     assert.throws(() => config({ ...rot('n5-node-a'), WRFCOIN_MINER_ADDRESS: '0x680d51f7543ca70029866956376306d47ce60ed0' }), /pinned/);
 });
+
+// Mainnet profile: the roster comes from the chain's genesis producer-set file (pinned by sha256), the chain id is an
+// opaque string, and the compiled-in testnet roster is never used.
+const crypto = require('node:crypto');
+const mainnetSet = {
+    _README: 'test roster',
+    version: 1,
+    members: [
+        { producer_id: 'n5-node-a', payout_address: `0x${'a1'.repeat(20)}`, public_key: 'a1'.repeat(32) },
+        { producer_id: 'producer-standby', payout_address: `0x${'b2'.repeat(20)}`, public_key: 'b2'.repeat(32) },
+        { producer_id: 'mango-mini', payout_address: `0x${'c3'.repeat(20)}`, public_key: 'c3'.repeat(32) },
+    ],
+};
+const mainnetRaw = Buffer.from(`${JSON.stringify(mainnetSet, null, 2)}\n`);
+const mainnetSha = crypto.createHash('sha256').update(mainnetRaw).digest('hex');
+const mainnetEnv = { WRFCOIN_CHAIN_ID: '001', WRFCOIN_NETWORK_ID: 'mainnet', WRFCOIN_OPERATOR_TOKEN: 'test-only',
+    WRFCOIN_MINER_ADDRESS: `0x${'b2'.repeat(20)}`, BLOCK_HEARTBEAT_ROSTER_FILE: '/genesis/producer-set.json',
+    BLOCK_HEARTBEAT_ROSTER_SHA256: mainnetSha };
+const readMainnet = (file) => { assert.equal(file, '/genesis/producer-set.json'); return mainnetRaw; };
+
+test('mainnet: roster from the pinned genesis producer-set file, chain id "001" kept as a string', () => {
+    const s = config({ ...mainnetEnv, BLOCK_HEARTBEAT_ROTATION: 'mango-mini,n5-node-a,producer-standby',
+        BLOCK_HEARTBEAT_SELF: 'producer-standby' }, readMainnet);
+    assert.deepEqual(s.rotation.roster, ['mango-mini', 'n5-node-a', 'producer-standby']);
+    assert.equal(s.miner, `0x${'b2'.repeat(20)}`);
+    assert.equal(s.rotation.pubkey, 'b2'.repeat(32));
+    assert.notEqual(s.rotation.pubkey, PINNED_PUBKEYS['producer-standby']);
+    // legacy (single miner) mode on mainnet pays only a seated producer's own address
+    assert.equal(config(mainnetEnv, readMainnet).miner, `0x${'b2'.repeat(20)}`);
+    assert.throws(() => config({ ...mainnetEnv, WRFCOIN_MINER_ADDRESS: PINNED_ADDRESSES['producer-standby'] }, readMainnet),
+        /not a seated producer/);
+});
+
+test('mainnet: refuses testnet/default chain ids, a missing or wrong roster pin, and a bad roster file', () => {
+    for (const id of ['888', '777', 'wrfcoin-main', '', '0 01', '001\n']) {
+        assert.throws(() => config({ ...mainnetEnv, WRFCOIN_CHAIN_ID: id }, readMainnet), /invalid network/, id);
+    }
+    assert.throws(() => config({ ...mainnetEnv, BLOCK_HEARTBEAT_ROSTER_FILE: '' }, readMainnet), /invalid roster pin/);
+    assert.throws(() => config({ ...mainnetEnv, BLOCK_HEARTBEAT_ROSTER_SHA256: '0'.repeat(64) }, readMainnet), /sha256 mismatch/);
+    assert.throws(() => config({ ...mainnetEnv, BLOCK_HEARTBEAT_ROSTER_SHA256: mainnetSha.toUpperCase() }, readMainnet),
+        /invalid roster pin/);
+    const bad = (doc) => {
+        const raw = Buffer.from(JSON.stringify(doc));
+        const sha = crypto.createHash('sha256').update(raw).digest('hex');
+        return () => config({ ...mainnetEnv, BLOCK_HEARTBEAT_ROSTER_SHA256: sha }, () => raw);
+    };
+    assert.throws(bad({ ...mainnetSet, version: 2 }), /invalid roster file/);
+    assert.throws(bad({ version: 1, members: [] }), /invalid roster file/);
+    assert.throws(bad({ version: 1, members: [mainnetSet.members[0], mainnetSet.members[0]] }), /invalid roster member/);
+    assert.throws(bad({ version: 1, members: [{ ...mainnetSet.members[0], public_key: 'A1'.repeat(32) }] }),
+        /invalid roster member/);
+    assert.throws(bad({ version: 1, members: [{ ...mainnetSet.members[0], producer_id: '__proto__' }] }),
+        /invalid roster member/);
+});
+
+test('mainnet: rotation roster must equal the file roster; testnet ignores roster-file variables', () => {
+    assert.throws(() => config({ ...mainnetEnv, BLOCK_HEARTBEAT_ROTATION: 'n5-node-a,producer-standby',
+        BLOCK_HEARTBEAT_SELF: 'producer-standby' }, readMainnet), /invalid rotation roster/);
+    assert.throws(() => config({ ...mainnetEnv, BLOCK_HEARTBEAT_ROTATION: 'mango-mini,n5-node-a,producer-standby',
+        BLOCK_HEARTBEAT_SELF: 'producer-standby', WRFCOIN_MINER_ADDRESS: `0x${'a1'.repeat(20)}` }, readMainnet),
+    /payout address does not match/);
+    const never = () => { throw new Error('testnet must not read a roster file'); };
+    const t = config({ ...fixture, WRFCOIN_CHAIN_ID: '888', BLOCK_HEARTBEAT_ROTATION: ROSTER.join(','),
+        BLOCK_HEARTBEAT_SELF: 'producer-standby', WRFCOIN_MINER_ADDRESS: PINNED_ADDRESSES['producer-standby'],
+        BLOCK_HEARTBEAT_ROSTER_FILE: '/x', BLOCK_HEARTBEAT_ROSTER_SHA256: '0'.repeat(64) }, never);
+    assert.equal(t.rotation.pubkey, PINNED_PUBKEYS['producer-standby']);
+    assert.throws(() => config({ ...fixture, WRFCOIN_NETWORK_ID: 'devnet' }, never), /invalid network/);
+});

@@ -2,6 +2,7 @@
 
 const http = require('node:http');
 const fs = require('node:fs');
+const crypto = require('node:crypto');
 const { performance } = require('node:perf_hooks');
 
 const HEALTH_FILE = '/tmp/block-heartbeat-health.json';
@@ -30,25 +31,64 @@ const PINNED_PUBKEYS = {
 };
 // After this many consecutive refused/failed mines the health file is no longer refreshed, so the
 // container turns unhealthy (for example, a detached hardware key on an otherwise reachable node).
+// Mainnet (WRFCOIN_NETWORK_ID=mainnet): the roster is NOT compiled in. It is the chain's genesis producer-set file
+// (core4 WRFCOIN_GENESIS_PRODUCER_SET, version 1: producer_id / payout_address / public_key), the same bytes every
+// node of that chain reads, pinned here by sha256. The chain id is an opaque string ("001" is not 1) and never a
+// testnet or default id.
+const MAINNET_REFUSED_CHAIN_IDS = new Set(['777', '888', 'wrfcoin-main']);
+function loadRosterFile(env, readFile) {
+    const file = env.BLOCK_HEARTBEAT_ROSTER_FILE;
+    const want = env.BLOCK_HEARTBEAT_ROSTER_SHA256 || '';
+    if (!file || !/^[0-9a-f]{64}$/.test(want)) throw new Error('invalid roster pin');
+    const raw = readFile(file);
+    if (crypto.createHash('sha256').update(raw).digest('hex') !== want) throw new Error('roster file sha256 mismatch');
+    let doc;
+    try { doc = JSON.parse(raw.toString('utf8')); } catch { throw new Error('invalid roster file'); }
+    if (!doc || doc.version !== 1 || !Array.isArray(doc.members) || doc.members.length < 1 || doc.members.length > 64) {
+        throw new Error('invalid roster file');
+    }
+    const addresses = Object.create(null);
+    const pubkeys = Object.create(null);
+    for (const m of doc.members) {
+        if (!m || typeof m.producer_id !== 'string' || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(m.producer_id)
+            || typeof m.payout_address !== 'string' || !/^0x[0-9a-f]{40}$/.test(m.payout_address)
+            || typeof m.public_key !== 'string' || !/^[0-9a-f]{64}$/.test(m.public_key)
+            || m.producer_id in addresses) throw new Error('invalid roster member');
+        addresses[m.producer_id] = m.payout_address;
+        pubkeys[m.producer_id] = m.public_key;
+    }
+    return { roster: Object.keys(addresses).sort(), addresses, pubkeys };
+}
+
 const MAX_FAILED_MINES_HEALTHY = 3;
 const POLL_MS = 5000;
 const RETRY_MS = 15000;
 
-function config(env = process.env) {
+function config(env = process.env, readFile = fs.readFileSync) {
     const value = env.BLOCK_HEARTBEAT_INTERVAL_SECONDS ?? '77';
     if (!/^\d+$/.test(value) || Number(value) < 30 || Number(value) > 600) {
         throw new Error('invalid interval');
     }
-    // Chain id is an opaque label, never parsed as a number ("001" and "1" are different chains). It must be a short,
-    // plain token; "1" stays refused as before.
-    const chain = env.WRFCOIN_CHAIN_ID || '';
-    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(chain) || chain === '1' || env.WRFCOIN_NETWORK_ID !== 'testnet') {
+    let pins;
+    if (env.WRFCOIN_NETWORK_ID === 'testnet') {
+        // Chain id is an opaque label, never parsed as a number ("001" and "1" are different chains). It must be a
+        // short, plain token; "1" stays refused as before.
+        const chain = env.WRFCOIN_CHAIN_ID || '';
+        if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(chain) || chain === '1') {
+            throw new Error('invalid network');
+        }
+        pins = { roster: ROSTER, addresses: PINNED_ADDRESSES, pubkeys: PINNED_PUBKEYS };
+    } else if (env.WRFCOIN_NETWORK_ID === 'mainnet') {
+        const id = env.WRFCOIN_CHAIN_ID || '';
+        if (!/^[0-9A-Za-z._-]{1,32}$/.test(id) || MAINNET_REFUSED_CHAIN_IDS.has(id)) throw new Error('invalid network');
+    } else {
         throw new Error('invalid network');
     }
     if (!/^0x[0-9a-fA-F]{40}$/.test(env.WRFCOIN_MINER_ADDRESS || '')
         || !env.WRFCOIN_OPERATOR_TOKEN) throw new Error('invalid authorization');
     const port = Number(env.WRFCOIN_API_PORT || '8556');
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('invalid port');
+    if (!pins) pins = loadRosterFile(env, readFile);
     const settings = {
         intervalMs: Number(value) * 1000,
         host: env.WRFCOIN_API_HOST || 'wrfcoin-node', port,
@@ -58,13 +98,20 @@ function config(env = process.env) {
         'BLOCK_HEARTBEAT_FALLBACK_STEP_SECONDS', 'BLOCK_HEARTBEAT_MAX_SKEW_SECONDS',
         'BLOCK_HEARTBEAT_MAX_SELF_STREAK'];
     const requested = rotationVars.some((name) => env[name] !== undefined && env[name] !== '');
-    if (!requested) return settings; // legacy mode: byte-for-byte unchanged
+    if (!requested) {
+        // legacy mode (one miner): testnet unchanged; mainnet may only pay a seated producer's own address
+        if (env.WRFCOIN_NETWORK_ID === 'mainnet'
+            && !Object.values(pins.addresses).includes(env.WRFCOIN_MINER_ADDRESS.toLowerCase())) {
+            throw new Error('payout address is not a seated producer');
+        }
+        return settings;
+    }
     const roster = (env.BLOCK_HEARTBEAT_ROTATION || '').split(',');
     if (!isSorted(roster)) throw new Error('rotation roster must be sorted by producer_id (consensus turn order)');
-    if (env.BLOCK_HEARTBEAT_ROTATION !== ROSTER.join(',')) throw new Error('invalid rotation roster');
+    if (env.BLOCK_HEARTBEAT_ROTATION !== pins.roster.join(',')) throw new Error('invalid rotation roster');
     const self = env.BLOCK_HEARTBEAT_SELF;
-    if (!ROSTER.includes(self)) throw new Error('invalid rotation self');
-    if (env.WRFCOIN_MINER_ADDRESS.toLowerCase() !== PINNED_ADDRESSES[self]) {
+    if (!pins.roster.includes(self)) throw new Error('invalid rotation self');
+    if (env.WRFCOIN_MINER_ADDRESS.toLowerCase() !== pins.addresses[self]) {
         throw new Error('payout address does not match pinned address');
     }
     const step = env.BLOCK_HEARTBEAT_FALLBACK_STEP_SECONDS ?? '60';
@@ -76,9 +123,9 @@ function config(env = process.env) {
     const streak = env.BLOCK_HEARTBEAT_MAX_SELF_STREAK ?? '0';
     if (!/^\d+$/.test(streak) || Number(streak) > 10) throw new Error('invalid max self streak');
     return {
-        ...settings, miner: PINNED_ADDRESSES[self],
-        rotation: { roster: ROSTER, self, stepMs: Number(step) * 1000, maxSkewMs: Number(skew) * 1000,
-            maxSelfStreak: Number(streak), pubkey: PINNED_PUBKEYS[self] },
+        ...settings, miner: pins.addresses[self],
+        rotation: { roster: pins.roster, self, stepMs: Number(step) * 1000, maxSkewMs: Number(skew) * 1000,
+            maxSelfStreak: Number(streak), pubkey: pins.pubkeys[self] },
     };
 }
 
