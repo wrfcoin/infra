@@ -82,20 +82,27 @@ function decide({ tip, tipMs, nowMs, intervalMs, rotation }) {
     return { action: age >= intervalMs + rank * stepMs ? 'mine' : 'wait', rank };
 }
 
-function getJson(settings, path) {
+// Response caps. The tip read is a bounded summary (no transactions), so a large tip block can never make
+// every producer discard it; the header read (producer key) is only made when the self-streak guard needs it.
+const TIP_CAP = 65536;
+const HEADER_CAP = 1048576;
+
+function getJson(settings, path, cap = TIP_CAP) {
     return new Promise((resolve) => {
         let finished = false;
         const done = (value) => { if (!finished) { finished = true; resolve(value); } };
         const request = http.request({ hostname: settings.host, port: settings.port, path, method: 'GET' },
             (response) => {
                 let data = '';
+                let over = false;
                 response.on('data', (chunk) => {
+                    if (over) return;
                     data += chunk;
-                    if (data.length > 262144) request.destroy(); // /network/upgrade is large; cap, never log
+                    if (data.length > cap) { over = true; data = ''; request.destroy(); } // cap, never log
                 });
                 response.on('error', () => done(null));
                 response.on('end', () => {
-                    if (response.statusCode !== 200) return done(null);
+                    if (over || response.statusCode !== 200) return done(null);
                     try { done(JSON.parse(data)); } catch { done(null); }
                 });
             });
@@ -119,42 +126,64 @@ function producerHex(value) {
     return hex && !/^0+$/.test(hex) ? hex : null;
 }
 
-async function readBlock(settings, height) {
-    const block = await getJson(settings, `/chain/block/${height}`);
-    const data = block && block.data;
-    const tipMs = Date.parse(data && data.timestamp);
-    if (!Number.isFinite(tipMs) || data.height !== height) return null;
-    return { tipMs, producer: producerHex(data.producer_pubkey) };
+function hashHex(value) {
+    return typeof value === 'string' && /^[0-9a-fA-F]{64}$/.test(value) ? value.toLowerCase() : null;
 }
 
-// GET /network/upgrade -> bare { tip_height }; GET /chain/block/{h} -> envelope { data: { timestamp } }.
+// GET /chain/blocks?limit=N -> { data: { chain_height, blocks: [{ height, hash, prev_block_hash, timestamp, ... }] } },
+// oldest first. A summary per block (no transactions, no metadata), so the response stays small.
+async function readSummaries(settings, limit) {
+    const body = await getJson(settings, `/chain/blocks?limit=${limit}`, TIP_CAP);
+    const data = body && body.data;
+    if (!data || !Array.isArray(data.blocks) || !Number.isSafeInteger(data.chain_height)) return null;
+    const blocks = [];
+    for (const b of data.blocks) {
+        const hash = hashHex(b && b.hash);
+        const prev = hashHex(b && b.prev_block_hash);
+        const tipMs = Date.parse(b && b.timestamp);
+        if (!hash || !prev || !Number.isFinite(tipMs) || !Number.isSafeInteger(b.height) || b.height < 0) return null;
+        blocks.push({ height: b.height, hash, prev, tipMs });
+    }
+    return { chainHeight: data.chain_height, blocks };
+}
+
+// The tip the rotation decision is made on: height, hash (sent back as expected_parent) and timestamp.
 async function readTip(settings) {
-    const upgrade = await getJson(settings, '/network/upgrade');
-    const tip = upgrade && upgrade.tip_height;
-    if (!Number.isSafeInteger(tip) || tip < 0) return null;
-    const block = await readBlock(settings, tip);
-    if (!block) return null;
-    return { tip, tipMs: block.tipMs, producer: block.producer };
+    const summary = await readSummaries(settings, 1);
+    const tip = summary && summary.blocks[summary.blocks.length - 1];
+    if (!tip || tip.height !== summary.chainHeight) return null;
+    return { tip: tip.height, tipMs: tip.tipMs, hash: tip.hash };
 }
 
-// True when the newest `count` blocks (tip, tip-1, ...) were all produced by `pubkey`. A block that
-// cannot be read counts as "not mine", so a read failure never blocks production (fail open on the
-// guard, fail closed on nothing else); the tip's producer is already in `state`.
-async function selfStreak(settings, state, count, pubkey, readAt) {
-    if (count < 1 || state.producer !== pubkey) return false;
-    for (let i = 1; i < count; i++) {
+// GET /chain/header/{h} -> { data: { header: { height, producer_pubkey, ... } } }: the producer key of one block.
+async function readProducer(settings, height) {
+    const body = await getJson(settings, `/chain/header/${height}`, HEADER_CAP);
+    const header = body && body.data && body.data.header;
+    if (!header || header.height !== height) return null;
+    return producerHex(header.producer_pubkey);
+}
+
+// True when the newest `count` blocks (tip, tip-1, ...) were all produced by `pubkey`. A block whose producer
+// cannot be read counts as "not mine", so a read failure never blocks production (the guard fails open).
+async function selfStreak(state, count, pubkey, producerAt) {
+    if (count < 1) return false;
+    for (let i = 0; i < count; i++) {
         const height = state.tip - i;
         if (height < 0) return false;
-        let block = null;
-        try { block = await readAt(height); } catch { block = null; }
-        if (!block || block.producer !== pubkey) return false;
+        let producer = null;
+        try { producer = await producerAt(height); } catch { producer = null; }
+        if (producer !== pubkey) return false;
     }
     return true;
 }
 
-function mine(settings) {
+// `parent` (rotation only): { hash, height } of the tip the decision was made on. A node with compare-and-mine
+// builds only on exactly that block (else 409); an older node ignores the two fields.
+function mine(settings, parent) {
     return new Promise((resolve) => {
-        const body = JSON.stringify({ miner_address: settings.miner });
+        const body = JSON.stringify(parent
+            ? { miner_address: settings.miner, expected_parent: parent.hash, expected_parent_height: parent.height }
+            : { miner_address: settings.miner });
         let finished = false;
         const done = (result) => {
             if (!finished) { finished = true; resolve(result); }
@@ -191,8 +220,9 @@ async function runRotation(settings, dependencies = {}) {
     const sleep = dependencies.sleep || ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     const wall = dependencies.wallNow || (() => Date.now());
     const read = dependencies.read || (() => readTip(settings));
-    const readAt = dependencies.readAt || ((height) => readBlock(settings, height));
-    const request = dependencies.mine || (() => mine(settings));
+    const producerAt = dependencies.producerAt || ((height) => readProducer(settings, height));
+    const summaries = dependencies.summaries || ((limit) => readSummaries(settings, limit));
+    const request = dependencies.mine || ((parent) => mine(settings, parent));
     const touch = dependencies.touch || (() => {
         fs.writeFileSync(HEALTH_FILE, JSON.stringify({ at: Date.now(), intervalMs: settings.intervalMs }));
     });
@@ -201,6 +231,7 @@ async function runRotation(settings, dependencies = {}) {
     let lastSkew = false;
     let lastStreak = false;
     let failedMines = 0;
+    let parentMismatches = 0;
     while (!stopped()) {
         let pause = POLL_MS;
         let state = null;
@@ -219,7 +250,7 @@ async function runRotation(settings, dependencies = {}) {
                 const { maxSelfStreak, pubkey } = settings.rotation;
                 let streak = false;
                 if (verdict.action === 'mine' && maxSelfStreak > 0) {
-                    streak = await selfStreak(settings, state, maxSelfStreak, pubkey, readAt);
+                    streak = await selfStreak(state, maxSelfStreak, pubkey, producerAt);
                 }
                 if (streak) {
                     if (!lastStreak) record({ status: 'self_streak' });
@@ -227,14 +258,26 @@ async function runRotation(settings, dependencies = {}) {
                 } else if (verdict.action === 'mine') {
                     lastStreak = false;
                     let result;
-                    try { result = await request(); } catch { result = { status: 'network_error' }; }
+                    try { result = await request({ hash: state.hash, height: state.tip }); } catch { result = { status: 'network_error' }; }
                     record({ status: result.status,
                         ...(Number.isSafeInteger(result.height) && result.height >= 0 ? { height: result.height } : {}) });
-                    if (result.status !== 201) {
+                    if (result.status === 201) {
+                        failedMines = 0;
+                        // A node without compare-and-mine ignores expected_parent: check what it actually built on.
+                        if (result.height === state.tip + 1) {
+                            let view = null;
+                            try { view = await summaries(4); } catch { view = null; }
+                            const mined = view && view.blocks.find((b) => b.height === result.height);
+                            if (mined && mined.prev !== state.hash) {
+                                parentMismatches += 1;
+                                record({ status: 'parent_mismatch', height: result.height, count: parentMismatches });
+                            }
+                        }
+                    } else if (result.status === 409) {
+                        // The tip moved (compare-and-mine refused, or a stale-tip race): decide again on the next poll.
+                    } else {
                         pause = RETRY_MS;
                         failedMines = Math.min(failedMines + 1, MAX_FAILED_MINES_HEALTHY);
-                    } else {
-                        failedMines = 0;
                     }
                 } else {
                     lastStreak = false;
@@ -296,5 +339,5 @@ if (require.main === module) {
     run(settings).catch(() => { console.log(JSON.stringify({ status: 'fatal' })); process.exit(1); });
 }
 
-module.exports = { config, mine, run, runRotation, decide, readTip, readBlock, producerHex, selfStreak, healthy,
+module.exports = { config, mine, run, runRotation, decide, readTip, readSummaries, readProducer, producerHex, selfStreak, healthy,
     ROSTER, PINNED_ADDRESSES, PINNED_PUBKEYS, MAX_FAILED_MINES_HEALTHY };
