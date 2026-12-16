@@ -218,7 +218,18 @@ def test_inspect_and_snapshot(monkeypatch):
         start = "2026-12-01T01:01:01" + (".1Z" if broker else ".09Z")
         return json.dumps(
             [
-                dict(state, started=start, devices=None),
+                dict(
+                    state,
+                    started=start,
+                    devices=[
+                        {
+                            "PathOnHost": "/dev/bus/usb/099/001",
+                            "PathInContainer": "/dev/bus/usb/099/001",
+                        }
+                    ]
+                    if broker
+                    else None,
+                ),
                 [
                     dict(mount, RW=broker)
                     if broker
@@ -228,6 +239,9 @@ def test_inspect_and_snapshot(monkeypatch):
         )
 
     monkeypatch.setitem(helper["inspect"].__globals__, "docker", docker)
+    monkeypatch.setattr(
+        Path, "is_char_device", lambda path: str(path) == "/dev/bus/usb/099/001"
+    )
     snap = helper["snapshot"]("demo", "node")
     assert snap.stale and snap.healthy and snap.node == "node" and snap.attester_healthy
     state["ready"] = "starting"
@@ -304,7 +318,11 @@ def test_broker_image_runs_only_the_foreground_daemon():
     ]
     assert "--auto-exit" not in source
     assert "COPY pcsc-health.py /usr/local/bin/pcsc-health" in source
-    assert 'CMD ["/usr/local/bin/pcsc-health"]' in source
+    assert [
+        line for line in source.splitlines() if line.startswith("HEALTHCHECK ")
+    ] == [
+        'HEALTHCHECK --interval=3s --timeout=2s --start-period=5s --retries=5 CMD ["/usr/local/bin/pcsc-health"]'
+    ]
 
 
 def test_ws_primary_guard():
@@ -363,6 +381,9 @@ def test_renumbered_usb_holds_even_before_broker_health(monkeypatch, capsys, tmp
     monkeypatch.setattr(Path, "is_char_device", lambda p: str(p) == path)
     with pytest.raises(RuntimeError, match="service stopped"):
         h["snapshot"]("demo", "node")
+    devices.clear()
+    with pytest.raises(h["UsbChanged"]):
+        h["snapshot"]("demo", "node")
     assert messages == [
         (
             syslog.LOG_ALERT,
@@ -400,3 +421,135 @@ def test_held_and_attester_alerts(monkeypatch):
     alerts.clear()
     alerts.hold(RuntimeError(), 700)
     assert len(messages) == 2
+
+
+def test_unhealthy_broker_holds_cli_recovery(monkeypatch):
+    import runpy
+    import sys
+    import syslog
+    import pytest
+    from unittest.mock import Mock
+
+    h = runpy.run_path(str(ROOT / "testnet/scripts/pcscd-recovery.py"))
+    g = h["main"].__globals__
+    snap = h["Snapshot"]("b", "2", False, "a", "n", True)
+    monkeypatch.setitem(g, "snapshot", lambda *_: snap)
+    monkeypatch.setattr(syslog, "openlog", lambda *a, **kw: None)
+    monkeypatch.setattr(syslog, "syslog", lambda *a: None)
+    docker = Mock()
+    hold = Mock()
+    monkeypatch.setitem(g, "docker", docker)
+    monkeypatch.setattr(h["Alerts"], "hold", hold)
+
+    def stop(_):
+        raise StopIteration
+
+    monkeypatch.setattr(h["time"], "sleep", stop)
+    for mode in ("--recover", "--watch"):
+        monkeypatch.setattr(
+            sys, "argv", ["watcher", "--project", "demo", "--guard", "/bin/false", mode]
+        )
+        if mode == "--recover":
+            assert h["main"]() == 1
+        else:
+            with pytest.raises(StopIteration):
+                h["main"]()
+        hold.assert_called_once()
+        assert str(hold.call_args.args[0]) == "broker is not healthy"
+        hold.reset_mock()
+    docker.assert_not_called()
+
+
+def test_restart_caps_stop_grace(monkeypatch):
+    import runpy
+    from unittest.mock import Mock
+
+    h = runpy.run_path(str(ROOT / "testnet/scripts/pcscd-recovery.py"))
+    docker = Mock()
+    monkeypatch.setitem(h["restart"].__globals__, "docker", docker)
+    h["restart"]("client")
+    docker.assert_called_once_with("restart", "--time", "30", "client")
+
+
+def test_local_verified_tip(monkeypatch):
+    import runpy
+    import pytest
+
+    h = runpy.run_path(str(ROOT / "testnet/scripts/pcscd-ws-guard.py"))
+    info = dict(
+        chain_id="888",
+        network_id="testnet",
+        sync_status="synced",
+        peer_count=1,
+        chain_height=101,
+        genesis_hash="0x" + h["GENESIS"],
+    )
+    block = dict(
+        height=101,
+        hash="cd" * 32,
+        timestamp="2026-12-16T07:28:00+00:00",
+        producer_pubkey=[171] * 32,
+    )
+    summary = dict(chain_height=101, blocks=[dict(block)])
+    routes = {
+        "/network/info": info,
+        "/chain/block/101": block,
+        "/chain/blocks?limit=1": summary,
+    }
+    monkeypatch.setitem(h["verified_tip"].__globals__, "get_local", routes.__getitem__)
+    assert h["verified_tip"]() == dict(
+        height=101, hash="cd" * 32, stamp=1797406080, producer="ab" * 32
+    )
+    for obj, field, bad in [
+        (info, "peer_count", 0),
+        (info, "sync_status", "syncing"),
+        (info, "chain_id", "111"),
+        (info, "network_id", "mainnet"),
+        (info, "genesis_hash", "0x" + "00" * 32),
+        (block, "producer_pubkey", [True] * 32),
+        (block, "producer_pubkey", [0] * 32),
+        (block, "hash", "ef" * 32),
+        (summary, "chain_height", 102),
+        (summary, "blocks", []),
+        (summary["blocks"][0], "timestamp", "2026-12-16T07:28:01Z"),
+    ]:
+        with monkeypatch.context() as m:
+            m.setitem(obj, field, bad)
+            with pytest.raises(ValueError):
+                h["verified_tip"]()
+    for bad in (1797406080000, "2026-12-16T07:28:00"):
+        block["timestamp"] = summary["blocks"][0]["timestamp"] = bad
+        with pytest.raises(ValueError):
+            h["verified_tip"]()
+
+
+def test_local_read_budget_and_redirect_refusal(monkeypatch, tmp_path):
+    import runpy
+    import pytest
+    from unittest.mock import Mock
+
+    path = str(ROOT / "testnet/scripts/pcscd-ws-guard.py")
+    http = Mock()
+    res = http.return_value.getresponse.return_value
+    res.status = 200
+    res.read.return_value = b'{"data":{"chain_id":"888"}}'
+    for _ in range(2):
+        h = runpy.run_path(path)
+        g = h["get_local"].__globals__
+        monkeypatch.setitem(g, "BUDGET", tmp_path / "reads")
+        monkeypatch.setitem(g, "HTTPConnection", http)
+        for _ in range(15):
+            assert h["get_local"]("/network/info") == {"chain_id": "888"}
+    with pytest.raises(ValueError):
+        h["get_local"]("/network/info")
+    assert http.call_count == 30
+    assert all(c.args == ("127.0.0.1", 8556) for c in http.call_args_list)
+    assert all(
+        c.args == ("GET", "/network/info")
+        for c in http.return_value.request.call_args_list
+    )
+    monkeypatch.setitem(g, "BUDGET", tmp_path / "redirect")
+    res.status = 302
+    with pytest.raises(ValueError):
+        h["get_local"]("/network/info")
+    assert http.call_count == 31
