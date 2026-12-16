@@ -5,7 +5,7 @@ The optional broker owns the selected USB readers. The node and oracle attester 
 Build locally from the repository root on the target architecture.
 
 ```sh
-docker build -t wrfcoin/pcscd-broker:local infra/docker/pcscd-broker
+docker build -t wrfcoin/pcscd-broker:local - < infra/docker/Dockerfile.pcscd-broker
 ```
 
 The image is local-only. Never pull it as a substitute for the reviewed build. The host needs Compose with support for `!reset` and `!override` (2.24.4 or newer). Use the deployment's full project, ordered Compose file list, profiles and environment file. Keep the desktop YubiKey overlays that select hardware custody. Append the following files last.

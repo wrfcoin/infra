@@ -74,7 +74,7 @@ def test_pcscd_broker_is_opt_in_and_owns_only_selected_devices(tmp_path):
 
 
 def test_broker_image_runs_only_the_foreground_daemon():
-    source = (ROOT / "infra/docker/pcscd-broker/Dockerfile").read_text()
+    source = (ROOT / "infra/docker/Dockerfile.pcscd-broker").read_text()
     assert "libccid" in source and "pcscd" in source
     assert 'ENTRYPOINT ["/usr/sbin/pcscd", "--foreground", "--disable-polkit"]' in source
     assert "--auto-exit" not in source
