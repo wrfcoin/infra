@@ -6,8 +6,71 @@ import json
 import re
 import subprocess
 import sys
+import syslog
 import time
+from pathlib import Path
 from typing import NamedTuple
+
+
+USB_SYS = Path("/sys/bus/usb/devices")
+
+
+class UsbChanged(RuntimeError):
+    """Only report topology drift. Never identify a replacement by number alone."""
+
+
+def new_reader(mapped):
+    try:
+        for reader in USB_SYS.glob("*/idVendor"):
+            if reader.read_text().strip() != "1050":
+                continue
+            bus = int(reader.with_name("busnum").read_text())
+            number = int(reader.with_name("devnum").read_text())
+            path = Path(f"/dev/bus/usb/{bus:03d}/{number:03d}")
+            if str(path) not in mapped and path.is_char_device():
+                return True
+    except (OSError, ValueError):
+        pass  # A detach during discovery still triggers the missing-device alert.
+    return False
+
+
+class AttesterTimeout(RuntimeError):
+    pass
+
+
+class Alerts:
+    """Journal transitions immediately and page once per reason per incident."""
+
+    def __init__(self):
+        self.clear()
+
+    def clear(self):
+        self.since = None
+        self.sent = set()
+
+    def notify(self, message):
+        if message not in self.sent:
+            print(message, file=sys.stderr, flush=True)
+            syslog.syslog(syslog.LOG_ALERT, message)
+            self.sent.add(message)
+
+    def hold(self, exc, now):
+        if self.since is None:
+            self.since = now
+            print("Recovery held:", type(exc).__name__, file=sys.stderr, flush=True)
+        if isinstance(exc, UsbChanged):
+            if new_reader(exc.args[0]):
+                self.notify(
+                    "USB mapping stale. New reader device number detected. Verify and recreate the broker."
+                )
+            else:
+                self.notify(
+                    "USB device missing. Verify attachment and broker mappings."
+                )
+        if isinstance(exc, AttesterTimeout):
+            self.notify("Attester health timeout. Node restart held.")
+        if now - self.since >= 300:
+            self.notify("Recovery held for at least 300 seconds.")
 
 
 class Snapshot(NamedTuple):
@@ -54,7 +117,7 @@ def recover(snapshot, restart, previous, guard=lambda: True):
             restart(current.node)
             return generation
         time.sleep(2)
-    raise RuntimeError("attester health timeout")
+    raise AttesterTimeout("attester health timeout")
 
 
 def docker(*args):
@@ -87,11 +150,23 @@ def inspect(project, service, readonly):
             "inspect",
             "--format",
             '[{"running":{{json .State.Running}},"started":{{json .State.StartedAt}},'
+            '"devices":{{json .HostConfig.Devices}},'
             '"ready":{{if .State.Health}}{{json .State.Health.Status}}{{else}}"none"{{end}}},'
             "{{json .Mounts}}]",
             ids[0],
         )
     )
+    # Check before state and mounts. Docker can refuse to start the broker
+    # after usbipd reattaches a reader under a different device number.
+    if service == "pcscd-broker":
+        for device in state["devices"] or []:
+            path = device["PathOnHost"]
+            if (
+                not re.fullmatch(r"/dev/bus/usb/[0-9]{3}/[0-9]{3}", path)
+                or path != device["PathInContainer"]
+                or not Path(path).is_char_device()
+            ):
+                raise UsbChanged({d["PathOnHost"] for d in state["devices"]})
     names = [
         m["Name"]
         for m in mounts
@@ -133,7 +208,9 @@ def main():
         "--node", choices=["wrfcoin-node", "node"], default="wrfcoin-node"
     )
     parser.add_argument(
-        "--guard", help="Host executable that exits zero only in a safe restart window"
+        "--guard",
+        required=True,
+        help="Host executable that exits zero only in a safe restart window",
     )
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--watch", action="store_true")
@@ -142,17 +219,20 @@ def main():
     if not re.fullmatch("[a-z0-9][a-z0-9_-]*", args.project):
         parser.error("invalid project")
     previous = () if args.recover else None
+    syslog.openlog("wrfcoin-pcscd", facility=syslog.LOG_DAEMON)
+    alerts = Alerts()
 
     def read():
-        return snapshot(args.project, args.node)
+        current = snapshot(args.project, args.node)
+        if not current.healthy:
+            raise RuntimeError("broker is not healthy")
+        return current
 
     def restart_client(cid):
         restart(cid)
         print("Restarted signing client", cid[:12], flush=True)
 
     def guard():
-        if not args.guard:
-            return True
         return (
             subprocess.run(
                 [args.guard],
@@ -167,14 +247,20 @@ def main():
     while True:
         try:
             previous = recover(read, restart_client, previous, guard)
+            alerts.clear()
             if args.recover:
-                if not previous:
-                    raise RuntimeError("broker is not healthy")
                 print("Both clients restarted in order. Check signing and peer health.")
                 return 0
-        except (RuntimeError, subprocess.SubprocessError, OSError, ValueError) as exc:
+        except (
+            RuntimeError,
+            subprocess.SubprocessError,
+            OSError,
+            ValueError,
+            KeyError,
+            TypeError,
+        ) as exc:
             # Never start an intentionally stopped container. Re-check on the next poll.
-            print("Recovery held:", type(exc).__name__, file=sys.stderr, flush=True)
+            alerts.hold(exc, time.monotonic())
             if args.recover:
                 return 1
         time.sleep(5)
