@@ -218,7 +218,7 @@ def test_inspect_and_snapshot(monkeypatch):
         start = "2026-12-01T01:01:01" + (".1Z" if broker else ".09Z")
         return json.dumps(
             [
-                dict(state, started=start),
+                dict(state, started=start, devices=None),
                 [
                     dict(mount, RW=broker)
                     if broker
@@ -288,3 +288,115 @@ def test_resume_when_window_closes_after_attester():
     snap = snap._replace(attester_stale=False)
     assert h["recover"](lambda: snap, calls.append, None) == ("b", "2")
     assert calls == ["a", "n"]
+
+
+def test_broker_image_runs_only_the_foreground_daemon():
+    source = (ROOT / "infra/docker/Dockerfile.pcscd-broker").read_text()
+    (entry,) = [
+        json.loads(line.removeprefix("ENTRYPOINT "))
+        for line in source.splitlines()
+        if line.startswith("ENTRYPOINT ")
+    ]
+    assert entry[:2] == ["/bin/sh", "-ec"]
+    assert entry[2].split("; ") == [
+        "rm -f /run/pcscd/pcscd.pid /run/pcscd/pcscd.comm",
+        "exec /usr/sbin/pcscd --foreground --disable-polkit",
+    ]
+    assert "--auto-exit" not in source
+    assert "COPY pcsc-health.py /usr/local/bin/pcsc-health" in source
+    assert 'CMD ["/usr/local/bin/pcsc-health"]' in source
+
+
+def test_ws_primary_guard():
+    import runpy
+
+    allowed = runpy.run_path(str(ROOT / "testnet/scripts/pcscd-ws-guard.py"))["allowed"]
+    key = "ab" * 32
+    point = dict(height=101, stamp=1000, hash="cd" * 32, producer=key)
+    assert allowed(point, 2, key, 1010)
+    for changes in [
+        dict(height=102),
+        dict(producer="ef" * 32),
+        dict(stamp=1003),
+        dict(hash=""),
+        dict(stamp=float("nan")),
+        dict(height=-1),
+    ]:
+        assert not allowed({**point, **changes}, 2, key, 1000)
+    assert not allowed(point, 2, key, 1011)
+    assert not allowed(point, 1, key, 1000)
+
+
+def test_renumbered_usb_holds_even_before_broker_health(monkeypatch, capsys, tmp_path):
+    import runpy
+    import pytest
+    import syslog
+
+    h = runpy.run_path(str(ROOT / "testnet/scripts/pcscd-recovery.py"))
+    g = h["inspect"].__globals__
+    monkeypatch.setitem(g, "USB_SYS", tmp_path)
+    reader = tmp_path / "reader"
+    reader.mkdir()
+    (reader / "idVendor").write_text("1050")
+    (reader / "busnum").write_text("99")
+    (reader / "devnum").write_text("9")
+    path = "/dev/bus/usb/099/003"
+    devices = [{"PathOnHost": path, "PathInContainer": path}]
+
+    def docker(*args):
+        if args[0] == "ps":
+            return "broker"
+        return json.dumps([{"running": False, "devices": devices}, []])
+
+    monkeypatch.setitem(g, "docker", docker)
+    monkeypatch.setattr(
+        Path, "is_char_device", lambda p: str(p) == "/dev/bus/usb/099/009"
+    )
+    messages = []
+    monkeypatch.setattr(syslog, "syslog", lambda *args: messages.append(args))
+    alerts = h["Alerts"]()
+    with pytest.raises(h["UsbChanged"]) as err:
+        h["snapshot"]("demo", "node")
+    alerts.hold(err.value, 0)
+    assert "USB" in capsys.readouterr().err
+    (reader / "devnum").write_text("3")
+    monkeypatch.setattr(Path, "is_char_device", lambda p: str(p) == path)
+    with pytest.raises(RuntimeError, match="service stopped"):
+        h["snapshot"]("demo", "node")
+    assert messages == [
+        (
+            syslog.LOG_ALERT,
+            "USB mapping stale. New reader device number detected. Verify and recreate the broker.",
+        )
+    ]
+
+
+def test_held_and_attester_alerts(monkeypatch):
+    import runpy
+    import syslog
+    import pytest
+
+    h = runpy.run_path(str(ROOT / "testnet/scripts/pcscd-recovery.py"))
+    alerts = h["Alerts"]()
+    messages = []
+    monkeypatch.setattr(
+        syslog, "syslog", lambda level, text: messages.append((level, text))
+    )
+    for t in (0, 299):
+        alerts.hold(RuntimeError("sensitive"), t)
+    assert not messages
+    alerts.hold(RuntimeError(), 300)
+    alerts.hold(RuntimeError(), 301)
+    assert messages == [(syslog.LOG_ALERT, "Recovery held for at least 300 seconds.")]
+    snap = h["Snapshot"]("b", "2", True, "a", "n", True, False)
+    monkeypatch.setattr(h["time"], "sleep", lambda _: None)
+    with pytest.raises(h["AttesterTimeout"]) as err:
+        h["recover"](lambda: snap, lambda _: None, None)
+    alerts.hold(err.value, 302)
+    assert messages[-1] == (
+        syslog.LOG_ALERT,
+        "Attester health timeout. Node restart held.",
+    )
+    alerts.clear()
+    alerts.hold(RuntimeError(), 700)
+    assert len(messages) == 2
