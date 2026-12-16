@@ -47,14 +47,17 @@ The independent timer checks every minute and emits a daemon.alert journal messa
 
 The watcher checks the mapped USB character devices even if the broker is stopped. A missing device or an unmapped Yubico reader alongside a stale path triggers an immediate journal message and daemon.alert. A new number cannot prove identity. The watcher never guesses a replacement. Attester health timeout alerts immediately. Other holds alert after five continuous minutes, allowing a normal three-block rotation. Each alert fires once per incident and resets on a successful poll.
 
-For a three-producer chain 888 deployment, use `testnet/scripts/pcscd-ws-guard.py` in the host guard wrapper. After verifying devices and agreement on network, height and block hash across all three peers, supply the **actual** tip producer and Unix timestamp from that block. Pin the expected producer public key and zero-based rotation slot independently. The helper checks height modulo three, rejects fallback producers and permits tip ages from −2 to 10 seconds, reserving 30 seconds of the 40-second window for shutdown. It cannot guarantee Docker completion time.
+For a three-producer chain 888 deployment use the built-in `verified_tip` reader. The guard executable receives no arguments from the watcher. In the wrapper, set SLOT and PUBLIC_KEY to the independently verified zero-based rotation index and lowercase 64-hex producer public key. Check the USB identities first, then finish with this command.
 
 ```sh
-set -eo pipefail
-verified_tip | /usr/local/libexec/pcscd-ws-guard.py --slot "$SLOT" --producer "$PUBLIC_KEY"
+exec /usr/local/libexec/pcscd-ws-guard.py --local --slot "$SLOT" --producer "$PUBLIC_KEY"
 ```
 
-Here `verified_tip` is the operator’s trusted reader. It emits one JSON object with integer `height`, numeric `stamp`, and lowercase 64-hex `hash` and `producer`. Fail closed if the reader or any check is unavailable.
+The reader makes only GETs to `127.0.0.1:8556`. It requires the expected genesis, testnet 888, synced status and at least one peer. It compares the full block at the reported height against the latest summary, including height, hash and UTC timestamp. This verifies a consistent local view. Independent peer agreement requires separate evidence. The reader converts the ISO 8601 timestamp to Unix seconds and the block producer bytes to hex. The guard checks the actual producer and height modulo three, rejecting fallback producers and tip ages outside −2 to 10 seconds.
+
+A locked rolling ledger at `~/.local/state/wrfcoin-pcscd/tip-reads` limits this account to 30 local reads per minute across guard invocations, including failed requests. Use a single supervisor account. An unreadable ledger, exhausted budget, malformed reply, redirect or timeout holds recovery. Without `--local`, the helper retains the trusted JSON stdin interface.
+
+The watcher refuses empty broker device mappings. Each restart uses an explicit `docker restart --time 30` to override the Compose stop grace. This reserves 30 seconds of the 40-second post-primary window for shutdown. It cannot guarantee Docker completion time.
 
 The watcher checks the broker ID, start time, socket volume and client mounts. On startup it detects older clients. After a healthy broker restart it restarts the stale attester, waits up to about a minute for Docker health and rechecks identities and health before restarting the node. A newer attester can stay running while the node waits. Stopped clients require operator attention. The watcher preserves the existing file set and mounts.
 

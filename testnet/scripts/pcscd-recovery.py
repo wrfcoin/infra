@@ -159,7 +159,9 @@ def inspect(project, service, readonly):
     # Check before state and mounts. Docker can refuse to start the broker
     # after usbipd reattaches a reader under a different device number.
     if service == "pcscd-broker":
-        for device in state["devices"] or []:
+        if not state["devices"]:
+            raise UsbChanged(set())
+        for device in state["devices"]:
             path = device["PathOnHost"]
             if (
                 not re.fullmatch(r"/dev/bus/usb/[0-9]{3}/[0-9]{3}", path)
@@ -198,6 +200,7 @@ def snapshot(project, node):
 
 
 def restart(cid):
+    # Explicit CLI override bounds stop grace independently of Compose defaults.
     docker("restart", "--time", "30", cid)
 
 
@@ -263,7 +266,7 @@ def main():
             alerts.hold(exc, time.monotonic())
             if args.recover:
                 return 1
-        time.sleep(5)
+        time.sleep(7)  # Three local reads per window check, plus the second guard.
 
 
 if __name__ == "__main__":
