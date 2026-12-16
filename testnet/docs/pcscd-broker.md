@@ -5,7 +5,8 @@ The optional broker owns the selected USB readers. The node and oracle attester 
 Build locally from the repository root on the target architecture.
 
 ```sh
-docker build -t wrfcoin/pcscd-broker:local - < infra/docker/Dockerfile.pcscd-broker
+docker build -t wrfcoin/pcscd-broker:local -f infra/docker/Dockerfile.pcscd-broker infra/docker
+bash testnet/scripts/test-pcscd-no-usb.sh wrfcoin/pcscd-broker:local
 ```
 
 The image is local-only. Never pull it as a substitute for the reviewed build. The host needs Compose with support for `!reset` and `!override` (2.24.4 or newer). Use the deployment's full project, ordered Compose file list, profiles and environment file. Keep the desktop YubiKey overlays that select hardware custody. Append the following files last.
@@ -25,20 +26,30 @@ The image is local-only. Never pull it as a substitute for the reviewed build. T
 
 **A broker crash or restart invalidates both existing client sessions.** Compose waits for health when starting dependencies. It does not restart existing clients when Docker restarts their dependency. Run the host watcher continuously under the operator's process supervisor whenever this overlay is active. Only the host needs Docker access. Never mount the Docker socket in the broker or either signer.
 
-From this repository, replace PROJECT with the exact Compose project. For a project naming the producer service `node`, append `--node node`. Use one watcher per project.
+### Supervise the watcher
+
+Use one instance per Compose project. The example assumes WSL with systemd enabled, Docker Engine managed by docker.service, and a local operator account named wrfcoin with Docker access. Set User in a systemd drop-in if the account differs. Docker access is privileged. Install only reviewed files and keep them root-owned. On WSL the units start when the distribution boots. They cannot start a stopped distribution.
+
+Set PROJECT to the exact lower-case Compose project. Install an executable at /usr/local/libexec/wrfcoin-pcscd-guard-$PROJECT that exits zero **only** during the safe post-production window for this host and with verified USB mappings. It receives no arguments. Failure, absence or timeout holds recovery. For a service named node add --node node to ExecStart. From the repository root run the following after configuring the guard.
 
 ```sh
-python3 testnet/scripts/pcscd-recovery.py --project PROJECT --watch
+sudo install -D -m 0755 testnet/scripts/pcscd-recovery.py /usr/local/libexec/wrfcoin-pcscd-recovery.py
+sudo install -m 0644 testnet/systemd/pcscd/* /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now "wrfcoin-pcscd-watch@$PROJECT.service" "wrfcoin-pcscd-alert@$PROJECT.timer"
+systemctl is-active "wrfcoin-pcscd-watch@$PROJECT.service" "wrfcoin-pcscd-alert@$PROJECT.timer"
 ```
 
-The watcher polls broker identity and start time. After a restart it waits for **broker healthy → restart oracle-attester → restart wrfcoin-node**. It rechecks identity and health between restarts. Both clients must be running and mount the same socket volume read-only. It uses container restarts, preserving the existing Compose file set and mounts. It holds recovery if a client is stopped or missing. On watcher startup, a client older than the broker also triggers recovery.
+The independent timer checks every minute and emits a daemon.alert journal message when the watcher is inactive. Route the wrfcoin-pcscd tag to local monitoring. Verify with journalctl -t wrfcoin-pcscd. Check the watcher journal for held recovery or unhealthy readers.
 
-If the watcher was offline during an incident, stop any remaining watcher instance, confirm both clients are running and use the same ordered recovery once. Resume supervision and verify new attestations, producer turns, peer agreement and clean logs.
+The watcher checks the broker ID, start time, socket volume and client mounts. On startup it detects older clients. After a healthy broker restart it restarts the stale attester, waits up to about a minute for Docker health and rechecks identities and health before restarting the node. A newer attester can stay running while the node waits. Stopped clients require operator attention. The watcher preserves the existing file set and mounts.
+
+**Without --guard both startup recovery and forced recovery can interrupt a producer turn.** Always use the guard on a producer. For one recovery stop the watcher first, check the project and both clients, then run the command below. Resume supervision after checking the result. If the producer cannot sign and the guard cannot establish a safe window, escalate to the operator for coordinated recovery.
 
 ```sh
-python3 testnet/scripts/pcscd-recovery.py --project PROJECT --recover
+python3 testnet/scripts/pcscd-recovery.py --project "$PROJECT" --guard "/usr/local/libexec/wrfcoin-pcscd-guard-$PROJECT" --recover
 ```
 
-On each start, the broker removes the stale PID and socket files from its own run volume before executing pcscd as PID 1. The health probe checks PID 1, the socket file and a live listening Unix stream at the expected path. It does not require a card or authenticate to one.
+On each start the broker removes stale PID and socket files from its own volume. Every three seconds the probe establishes a PC/SC context and lists readers through the socket. It requires exactly one reader, or two with the second overlay. Docker limits the probe to two seconds. The probe never opens a card. Check signing and peer agreement separately.
 
 After USB reattachment, reconfirm the device identities and paths. A restart retains the old device mapping. Pause the watcher, stop both clients, update the verified paths and **recreate the broker** using the full deployment file set. Wait for health and start the attester, then the node. Resume monitoring. Never share a socket volume across brokers.

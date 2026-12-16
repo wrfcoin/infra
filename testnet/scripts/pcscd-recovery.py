@@ -17,22 +17,44 @@ class Snapshot(NamedTuple):
     attester: str
     node: str
     stale: bool
+    attester_healthy: bool = False
+    attester_stale: bool = True
 
 
-def recover(snapshot, restart, previous):
-    """Advance the observed broker generation only after both restarts succeed."""
+def recover(snapshot, restart, previous, guard=lambda: True):
+    """Recheck generation, client identity and the host window before each restart."""
     current = snapshot()
-    generation = (current.broker, current.started)
+    generation = current[:2]
     if not current.healthy:
+        print(
+            "Broker unhealthy. Check USB mappings and reader availability.",
+            file=sys.stderr,
+            flush=True,
+        )
         return previous
     if generation == previous or (previous is None and not current.stale):
         return generation
-    for client in (current.attester, current.node):
+
+    def checked():
         fresh = snapshot()
         if not fresh.healthy or fresh[:2] != generation or fresh[3:5] != current[3:5]:
             raise RuntimeError("broker or client changed during recovery")
-        restart(client)
-    return generation
+        return fresh
+
+    # If recovery was interrupted after the first restart, leave the newer
+    # attester running while waiting for its health and the next safe window.
+    if current.attester_stale or previous == ():
+        if not guard():
+            raise RuntimeError("restart window closed")
+        restart(checked().attester)
+    for _ in range(31):
+        if checked().attester_healthy:
+            if not guard() or not checked().attester_healthy:
+                raise RuntimeError("attester or restart window no longer ready")
+            restart(current.node)
+            return generation
+        time.sleep(2)
+    raise RuntimeError("attester health timeout")
 
 
 def docker(*args):
@@ -95,6 +117,8 @@ def snapshot(project, node):
         oracle[0],
         producer[0],
         min(oracle[1], producer[1]) < broker[1],
+        oracle[2] == "healthy",
+        oracle[1] < broker[1],
     )
 
 
@@ -107,6 +131,9 @@ def main():
     parser.add_argument("--project", required=True)
     parser.add_argument(
         "--node", choices=["wrfcoin-node", "node"], default="wrfcoin-node"
+    )
+    parser.add_argument(
+        "--guard", help="Host executable that exits zero only in a safe restart window"
     )
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--watch", action="store_true")
@@ -123,9 +150,23 @@ def main():
         restart(cid)
         print("Restarted signing client", cid[:12], flush=True)
 
+    def guard():
+        if not args.guard:
+            return True
+        return (
+            subprocess.run(
+                [args.guard],
+                timeout=60,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            ).returncode
+            == 0
+        )
+
     while True:
         try:
-            previous = recover(read, restart_client, previous)
+            previous = recover(read, restart_client, previous, guard)
             if args.recover:
                 if not previous:
                     raise RuntimeError("broker is not healthy")
