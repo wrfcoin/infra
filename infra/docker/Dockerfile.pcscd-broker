@@ -5,4 +5,14 @@ FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5
 RUN apt-get update && apt-get install -y --no-install-recommends pcscd libccid \
     && rm -r /var/lib/apt/lists/* \
     && mkdir -p /run/pcscd
-ENTRYPOINT ["/usr/sbin/pcscd", "--foreground", "--disable-polkit"]
+
+# A leftover filesystem socket alone is not evidence of a listener. Require
+# foreground pcscd as PID 1 and a listening Unix stream in this net namespace.
+RUN printf '%s\n' '#!/bin/sh' 'set -eu' \
+    'test "$(cat /proc/1/comm)" = pcscd' \
+    'test -S /run/pcscd/pcscd.comm' \
+    'grep -Eq " 00010000 0001 01 [0-9]+ /run/pcscd/pcscd[.]comm$" /proc/net/unix' \
+    > /usr/local/bin/pcsc-health && chmod 0555 /usr/local/bin/pcsc-health
+HEALTHCHECK --interval=3s --timeout=2s --start-period=5s --retries=5 CMD ["/usr/local/bin/pcsc-health"]
+# Only this broker has write access to its dedicated run directory.
+ENTRYPOINT ["/bin/sh", "-ec", "rm -f /run/pcscd/pcscd.pid /run/pcscd/pcscd.comm; exec /usr/sbin/pcscd --foreground --disable-polkit"]

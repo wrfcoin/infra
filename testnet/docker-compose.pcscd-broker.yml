@@ -14,7 +14,7 @@ services:
     volumes:
       - pcscd-socket:/run/pcscd
     healthcheck:
-      test: ["CMD", "test", "-S", "/run/pcscd/pcscd.comm"]
+      test: ["CMD", "/usr/local/bin/pcsc-health"]
       interval: 3s
       timeout: 2s
       retries: 5
