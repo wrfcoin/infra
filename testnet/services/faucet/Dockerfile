@@ -4,7 +4,7 @@
 # keeps all secrets in environment variables.
 
 # Pinned 2026-07-09. Next CVE review: 2026-08-08 (see infra#336).
-FROM node:24-alpine@sha256:c20202e30389495313c0525dea9595a486ff2b09dda6bdf40bf95706e2498a54 AS deps
+FROM node:24-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4 AS deps
 
 WORKDIR /app
 
@@ -13,7 +13,7 @@ WORKDIR /app
 COPY testnet/services/faucet/package.json testnet/services/faucet/package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
 
-FROM node:24-alpine@sha256:c20202e30389495313c0525dea9595a486ff2b09dda6bdf40bf95706e2498a54 AS runtime
+FROM node:24-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4 AS runtime
 
 WORKDIR /app
 
