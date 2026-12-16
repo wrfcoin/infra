@@ -266,7 +266,8 @@ def main():
             alerts.hold(exc, time.monotonic())
             if args.recover:
                 return 1
-        time.sleep(7)  # Three local reads per window check, plus the second guard.
+        # Seven polls plus one extra pre-restart guard cost 24 of 30 reads.
+        time.sleep(9)
 
 
 if __name__ == "__main__":

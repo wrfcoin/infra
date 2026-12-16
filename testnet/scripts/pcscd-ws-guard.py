@@ -4,6 +4,7 @@
 import argparse
 import fcntl
 import json
+import os
 import re
 import sys
 import time
@@ -24,7 +25,16 @@ def require(ok):
 def reserve_read():
     # Shared by successive guard processes. Charge failed requests too.
     BUDGET.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with BUDGET.open("a+") as ledger:
+    # mkdir's mode only applies to a new directory. Keep the correction
+    # on the opened directory even if the pathname changes.
+    directory = os.open(BUDGET.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fchmod(directory, 0o700)
+        flags = os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW
+        fd = os.open(BUDGET.name, flags, 0o600, dir_fd=directory)
+    finally:
+        os.close(directory)
+    with os.fdopen(fd, "a+") as ledger:
         fcntl.flock(ledger, fcntl.LOCK_EX)
         now = time.time_ns()
         ledger.seek(0)
@@ -92,6 +102,8 @@ def verified_tip():
     )
     raw = block["timestamp"]
     require(isinstance(raw, str) and raw == summary["timestamp"])
+    # Chrono can emit nanoseconds. Python 3.10 accepts at most six digits.
+    raw = re.sub(r"(\.\d{6})\d{3}(?=Z$|\+00:00$)", r"\1", raw)
     stamp = datetime.fromisoformat(raw.replace("Z", "+00:00"))
     require(stamp.tzinfo == timezone.utc)
     return dict(

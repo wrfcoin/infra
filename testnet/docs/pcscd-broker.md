@@ -55,7 +55,9 @@ exec /usr/local/libexec/pcscd-ws-guard.py --local --slot "$SLOT" --producer "$PU
 
 The reader makes only GETs to `127.0.0.1:8556`. It requires the expected genesis, testnet 888, synced status and at least one peer. It compares the full block at the reported height against the latest summary, including height, hash and UTC timestamp. This verifies a consistent local view. Independent peer agreement requires separate evidence. The reader converts the ISO 8601 timestamp to Unix seconds and the block producer bytes to hex. The guard checks the actual producer and height modulo three, rejecting fallback producers and tip ages outside −2 to 10 seconds.
 
-A locked rolling ledger at `~/.local/state/wrfcoin-pcscd/tip-reads` limits this account to 30 local reads per minute across guard invocations, including failed requests. Use a single supervisor account. An unreadable ledger, exhausted budget, malformed reply, redirect or timeout holds recovery. Without `--local`, the helper retains the trusted JSON stdin interface.
+The reader supports Python 3.10 and later. It truncates nine-digit UTC fractions to microseconds before parsing.
+
+A locked rolling ledger at `~/.local/state/wrfcoin-pcscd/tip-reads` limits this account to 30 local reads per minute across guard invocations, including failed requests. Before each read the guard sets the ledger directory to mode 0700. During a sustained hold the watcher polls every nine seconds. Seven polls and one extra pre-restart check use 24 reads, leaving six for other checks. Use a single supervisor account. An unreadable ledger, exhausted budget, malformed reply, redirect or timeout holds recovery. Without `--local`, the helper retains the trusted JSON stdin interface.
 
 The watcher refuses empty broker device mappings. Each restart uses an explicit `docker restart --time 30` to override the Compose stop grace. This reserves 30 seconds of the 40-second post-primary window for shutdown. It cannot guarantee Docker completion time.
 

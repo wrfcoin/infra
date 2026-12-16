@@ -441,7 +441,10 @@ def test_unhealthy_broker_holds_cli_recovery(monkeypatch):
     monkeypatch.setitem(g, "docker", docker)
     monkeypatch.setattr(h["Alerts"], "hold", hold)
 
-    def stop(_):
+    def stop(seconds):
+        # At most seven polls plus one extra guard call in a minute.
+        assert 3 * (60 // seconds + 2) <= 24
+        assert seconds < 10  # keep polling inside the post-primary window
         raise StopIteration
 
     monkeypatch.setattr(h["time"], "sleep", stop)
@@ -471,11 +474,7 @@ def test_restart_caps_stop_grace(monkeypatch):
     docker.assert_called_once_with("restart", "--time", "30", "client")
 
 
-def test_local_verified_tip(monkeypatch):
-    import runpy
-    import pytest
-
-    h = runpy.run_path(str(ROOT / "testnet/scripts/pcscd-ws-guard.py"))
+def _tip_routes(h, timestamp="2026-12-16T07:28:00+00:00"):
     info = dict(
         chain_id="888",
         network_id="testnet",
@@ -487,15 +486,72 @@ def test_local_verified_tip(monkeypatch):
     block = dict(
         height=101,
         hash="cd" * 32,
-        timestamp="2026-12-16T07:28:00+00:00",
+        timestamp=timestamp,
         producer_pubkey=[171] * 32,
     )
     summary = dict(chain_height=101, blocks=[dict(block)])
-    routes = {
+    return {
         "/network/info": info,
         "/chain/block/101": block,
         "/chain/blocks?limit=1": summary,
     }
+
+
+def test_verified_tip_loopback_http(monkeypatch, tmp_path):
+    from http.client import HTTPConnection
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    import runpy
+    import threading
+
+    h = runpy.run_path(str(ROOT / "testnet/scripts/pcscd-ws-guard.py"))
+    g = h["verified_tip"].__globals__
+    routes = _tip_routes(h, "2026-12-16T07:28:00.123456789+00:00")
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(self.path)
+            body = json.dumps({"success": True, "data": routes[self.path]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    directory = tmp_path / "existing"
+    directory.mkdir()
+    directory.chmod(0o755)
+    ledger = directory / "tip-reads"
+    monkeypatch.setitem(g, "BUDGET", ledger)
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+
+        def connect(host, port, timeout):
+            assert (host, port) == ("127.0.0.1", 8556)
+            return HTTPConnection(*server.server_address, timeout=timeout)
+
+        monkeypatch.setitem(g, "HTTPConnection", connect)
+        thread = threading.Thread(target=server.serve_forever, args=(0.01,))
+        thread.start()
+        try:
+            point = h["verified_tip"]()
+        finally:
+            server.shutdown()
+            thread.join()
+    assert point == dict(
+        height=101, hash="cd" * 32, producer="ab" * 32, stamp=1797406080.123456
+    )
+    assert seen == list(routes)
+    assert len(ledger.read_text().splitlines()) == 3
+    assert directory.stat().st_mode & 0o777 == 0o700
+
+
+def test_local_verified_tip(monkeypatch):
+    import runpy
+    import pytest
+
+    h = runpy.run_path(str(ROOT / "testnet/scripts/pcscd-ws-guard.py"))
+    routes = _tip_routes(h)
+    info, block, summary = routes.values()
     monkeypatch.setitem(h["verified_tip"].__globals__, "get_local", routes.__getitem__)
     assert h["verified_tip"]() == dict(
         height=101, hash="cd" * 32, stamp=1797406080, producer="ab" * 32
