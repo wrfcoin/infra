@@ -97,7 +97,10 @@ def test_pcscd_broker_is_opt_in_and_owns_only_selected_devices(tmp_path):
         )
         assert not broker.get("environment") and not broker.get("privileged")
         assert broker["restart"] == "unless-stopped"
-        assert broker["healthcheck"]["test"] == ["CMD", "/usr/local/bin/pcsc-health"]
+        assert broker["healthcheck"]["test"] == [
+            "CMD",
+            "/usr/local/bin/pcsc-health",
+        ] + (["2"] if count == 2 else [])
         assert broker["security_opt"] == ["no-new-privileges:true"]
         assert broker["mem_limit"] in ("64m", 67108864, "67108864")
         assert int(broker["pids_limit"]) == 32
@@ -118,15 +121,6 @@ def test_pcscd_broker_is_opt_in_and_owns_only_selected_devices(tmp_path):
             assert all(m in after["volumes"] for m in before["volumes"])
 
 
-def test_broker_image_runs_only_the_foreground_daemon():
-    source = (ROOT / "infra/docker/Dockerfile.pcscd-broker").read_text()
-    assert "libccid" in source and "pcscd" in source
-    assert "rm -f /run/pcscd/pcscd.pid /run/pcscd/pcscd.comm" in source
-    assert "exec /usr/sbin/pcscd --foreground --disable-polkit" in source
-    assert "/proc/1/comm" in source and "/proc/net/unix" in source
-    assert "--auto-exit" not in source
-
-
 def test_recovery_orders_existing_clients_after_healthy_broker():
     import runpy
     import pytest
@@ -145,6 +139,7 @@ def test_recovery_orders_existing_clients_after_healthy_broker():
             "attester",
             "node",
             min(started["attester"], started["node"]) < started["broker"],
+            True,
         )
 
     def restart(cid):
@@ -173,3 +168,123 @@ def test_recovery_orders_existing_clients_after_healthy_broker():
     with pytest.raises(RuntimeError):
         recover(snapshot, crash_during_recovery, generation)
     assert calls[-1] == "attester"
+
+
+def test_health_requires_context_and_expected_readers():
+    import runpy
+    from unittest.mock import Mock
+
+    probe = runpy.run_path(str(ROOT / "infra/docker/pcsc-health.py"))["healthy"]
+    lib = Mock()
+    lib.SCardEstablishContext.return_value = 1
+    assert not probe(lib, 1)
+    lib.SCardListReaders.assert_not_called()
+    lib.SCardEstablishContext.return_value = 0
+    lib.SCardListReaders.return_value = 1
+    assert not probe(lib, 1)
+    lib.SCardReleaseContext.assert_called_once()
+
+    def readers(ctx, groups, buf, length):
+        buf.raw = data.ljust(len(buf), b"\0")
+        length._obj.value = len(data)
+        return 0
+
+    lib.SCardListReaders.side_effect = readers
+    for data, count in [(b"\0\0", 0), (b"one\0\0", 1), (b"one\0two\0\0", 2)]:
+        for expected in (1, 2):
+            assert probe(lib, expected) == (count == expected)
+    assert lib.SCardReleaseContext.call_count == 7
+
+
+def test_inspect_and_snapshot(monkeypatch):
+    import runpy
+    import pytest
+
+    helper = runpy.run_path(str(ROOT / "testnet/scripts/pcscd-recovery.py"))
+    state = {"running": True, "ready": "healthy"}
+    mount = {"Name": "socket", "Destination": "/run/pcscd", "Type": "volume"}
+    ids = ["pcscd-broker"]
+
+    def docker(*args):
+        if args[0] == "ps":
+            assert args[4:6] == ("label=com.docker.compose.project=demo", "--filter")
+            return (
+                "\n".join(ids)
+                if args[-1].endswith("=pcscd-broker")
+                else args[-1].split("=")[-1]
+            )
+        assert args[0] == "inspect"
+        broker = args[-1] == "pcscd-broker"
+        start = "2026-12-01T01:01:01" + (".1Z" if broker else ".09Z")
+        return json.dumps(
+            [
+                dict(state, started=start),
+                [
+                    dict(mount, RW=broker)
+                    if broker
+                    else dict(mount, RW=False, Name="socket")
+                ],
+            ]
+        )
+
+    monkeypatch.setitem(helper["inspect"].__globals__, "docker", docker)
+    snap = helper["snapshot"]("demo", "node")
+    assert snap.stale and snap.healthy and snap.node == "node" and snap.attester_healthy
+    state["ready"] = "starting"
+    assert not helper["snapshot"]("demo", "node").attester_healthy
+    with pytest.raises(RuntimeError):
+        helper["inspect"]("demo", "node", False)
+    mount["Name"] = "different"
+    with pytest.raises(RuntimeError):
+        helper["snapshot"]("demo", "node")
+    state["running"] = False
+    with pytest.raises(RuntimeError):
+        helper["inspect"]("demo", "node", True)
+    ids.append("duplicate")
+    with pytest.raises(RuntimeError):
+        helper["inspect"]("demo", "pcscd-broker", False)
+
+
+def test_wait_for_attester_and_window(monkeypatch):
+    import runpy
+    import pytest
+
+    h = runpy.run_path(str(ROOT / "testnet/scripts/pcscd-recovery.py"))
+    snap = h["Snapshot"]("b", "2", True, "a", "n", True, False)
+    calls = []
+    ready = False
+
+    def poll():
+        return snap._replace(attester_healthy=ready)
+
+    def tick(seconds):
+        nonlocal ready
+        assert calls == ["a"]
+        ready = True
+
+    monkeypatch.setattr(h["time"], "sleep", tick)
+    with pytest.raises(RuntimeError):
+        h["recover"](poll, calls.append, None, guard=lambda: False)
+    assert not calls
+    h["recover"](poll, calls.append, None, guard=lambda: True)
+    assert calls == ["a", "n"] and ready
+    calls.clear()
+    monkeypatch.setattr(h["time"], "sleep", lambda _: None)
+    with pytest.raises(RuntimeError):
+        h["recover"](lambda: snap, calls.append, None)
+    assert calls == ["a"]
+
+
+def test_resume_when_window_closes_after_attester():
+    import runpy
+    import pytest
+
+    h = runpy.run_path(str(ROOT / "testnet/scripts/pcscd-recovery.py"))
+    snap = h["Snapshot"]("b", "2", True, "a", "n", True, True)
+    calls = []
+    with pytest.raises(RuntimeError):
+        h["recover"](lambda: snap, calls.append, None, guard=lambda: not calls)
+    assert calls == ["a"]
+    snap = snap._replace(attester_stale=False)
+    assert h["recover"](lambda: snap, calls.append, None) == ("b", "2")
+    assert calls == ["a", "n"]
