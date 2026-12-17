@@ -8,14 +8,14 @@
 # is a read-only bind mount at run time.
 
 # node:24-slim (Debian bookworm): the CLI is a glibc binary and links libssl.
-FROM node:24-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS deps
+FROM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS deps
 
 WORKDIR /app
 
 COPY testnet/services/bond-admission/package.json testnet/services/bond-admission/package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
 
-FROM node:24-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS runtime
+FROM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS runtime
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 

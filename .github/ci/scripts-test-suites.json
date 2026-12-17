@@ -224,6 +224,10 @@
         "reason": "Portable source/fixture regression; no owner credentials or live host required."
       },
       {
+        "path": "scripts/tests/test_pcscd_broker.py",
+        "reason": "Render desktop PC/SC transport with synthetic device paths and no hardware."
+      },
+      {
         "path": "scripts/tests/test_weather_archive_profile.py",
         "reason": "Portable daemonless Compose render; retained unchanged, requires pinned Compose5.1.4 semantics."
       },
