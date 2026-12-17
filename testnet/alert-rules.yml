@@ -545,6 +545,63 @@ groups:
           summary: "chain-ops-exporter look-back covers under 65 minutes of chain time ({{ $labels.job }})"
           description: "A station that stops completely would never page. Raise LIVENESS_LOOKBACK_BLOCKS (blocks are faster than the 77 s it was sized for)."
 
+  # A second chain watched by this Prometheus. Both rules need a `chain` label, so
+  # they match nothing until a scrape target carries one (prometheus-scrape.d/README.md).
+  # For such a chain three faults page as three different alerts:
+  #   finality stalled while blocks come  -> BftFinalityStalled without ChainStalled
+  #   monitoring data missing             -> ServiceDown, or ChainDataMissing below
+  #   a collector stopped                 -> ChainCollectorInterrupted below
+  - name: labelled_chain
+    rules:
+      # A chain with any scrape target in the last day must serve the node's
+      # finality time and the exporter's tip time. This catches what `up == 0`
+      # cannot: a target dropped from the config, an exporter never added, a job
+      # name ServiceDown does not list, or a scrape that works but lacks the gauge.
+      # Quiet while ServiceDown pages for the same chain. One day after the last
+      # target is removed the chain counts as retired.
+      - alert: ChainDataMissing
+        expr: |
+          (
+            label_replace(
+              group by (chain) (last_over_time(up{chain!=""}[1d]))
+              unless on (chain) wrfcoin_chain_bft_last_advance_timestamp_seconds,
+              "reading", "finality", "", "")
+            or
+            label_replace(
+              group by (chain) (last_over_time(up{chain!=""}[1d]))
+              unless on (chain) wrfcoin_chain_tip_timestamp_seconds,
+              "reading", "block", "", "")
+          )
+          unless on (chain) ALERTS{alertname="ServiceDown", alertstate="firing"}
+        for: 5m
+        labels:
+          severity: critical
+          service: chain-monitoring
+        annotations:
+          summary: "Chain {{ $labels.chain }}: no {{ $labels.reading }} data for 5 minutes"
+          description: "Alerts that need this data cannot fire. The chain itself may be fine. finality = the node's /metrics; block = chain-ops-exporter with the liveness check. Check the scrape targets and their chain label."
+
+      # Faster than StationReadingsStale (1 h), for collectors that submit about
+      # every 5 minutes: 10 minutes of chain time without a reading, then 1 minute.
+      # Uses the watched stations, or any reading at all when none is watched
+      # (STATION_WATCH unset). Held off while the tip is stale, like the rules above.
+      - alert: ChainCollectorInterrupted
+        expr: |
+          (
+            wrfcoin_chain_station_reading_age_seconds{chain!=""} > 600
+            or
+            (wrfcoin_chain_reading_age_seconds{chain!=""} > 600
+              unless on (job, instance, chain) wrfcoin_chain_station_reading_age_seconds)
+          )
+          and on (job, instance, chain) (time() - wrfcoin_chain_tip_timestamp_seconds < 600)
+        for: 1m
+        labels:
+          severity: critical
+          service: station-readings
+        annotations:
+          summary: "Chain {{ $labels.chain }}: no reading from {{ if $labels.station }}station {{ $labels.station }}{{ else }}any station{{ end }} for {{ $value | humanizeDuration }}"
+          description: "Blocks are still coming, but readings are not reaching the chain. Runbook: collector down (check container DNS first), then the attester."
+
   # Optional probes. Their scrape jobs live in testnet/prometheus-scrape.optional/
   # and are enabled per deployment by copying the file into prometheus-scrape.d/
   # (Prometheus loads scrape.d/*.yml). Without the job these rules have no series.

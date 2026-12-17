@@ -240,6 +240,71 @@ class AlertIdentityFallbackTest(unittest.TestCase):
             generic_body["summary"]["alerts"][0]["alertname"], "BftFinalityInert"
         )
 
+    def test_chain_label_is_named_in_every_forward_format(self) -> None:
+        summary = summary_for(
+            {"alertname": "BftFinalityStalled", "instance": "node-b:8556", "chain": "111"}
+        )
+
+        for forward_format in receiver.FORWARD_FORMATS:
+            with self.subTest(forward_format=forward_format):
+                text = request_text(forward_format, summary)
+                self.assertIn("WRFCoin chain 111: 1 alert(s) firing", text)
+                self.assertIn(
+                    "[critical] chain 111 BftFinalityStalled (node-b:8556): operator action required",
+                    text,
+                )
+                self.assertNotIn("testnet", text)
+        request = receiver.build_forward_request(
+            "https://example.invalid/topic", "ntfy", summary
+        )
+        self.assertEqual(request.get_header("Title"), "WRFCoin chain 111 alert (firing)")
+
+    def test_alert_without_chain_label_keeps_the_testnet_wording(self) -> None:
+        for labels in ({}, {"chain": ""}):
+            with self.subTest(labels=labels):
+                summary = summary_for(
+                    {"alertname": "BftFinalityStalled", "instance": "node-a:8556", **labels}
+                )
+                self.assertEqual(
+                    receiver.format_alert_text(summary),
+                    "WRFCoin testnet: 1 alert(s) firing\n"
+                    "[critical] BftFinalityStalled (node-a:8556): operator action required",
+                )
+                request = receiver.build_forward_request(
+                    "https://example.invalid/topic", "ntfy", summary
+                )
+                self.assertEqual(request.get_header("Title"), "WRFCoin testnet alert (firing)")
+
+    def test_one_notification_for_two_chains_names_both(self) -> None:
+        alerts = [
+            {
+                "status": "firing",
+                "labels": {"alertname": "ChainStalled", "severity": "critical", **labels},
+                "annotations": {"summary": "stalled"},
+            }
+            for labels in ({"instance": "node-a:8556"}, {"instance": "node-b:8556", "chain": "111"})
+        ]
+        summary = receiver.build_summary({"status": "firing", "alerts": alerts}, alerts)
+        self.assertEqual(
+            receiver.format_alert_text(summary).splitlines(),
+            [
+                "WRFCoin testnet + chain 111: 2 alert(s) firing",
+                "[critical] ChainStalled (node-a:8556): stalled",
+                "[critical] chain 111 ChainStalled (node-b:8556): stalled",
+            ],
+        )
+
+    def test_malformed_chain_label_cannot_break_the_page(self) -> None:
+        for bad in ("111\nX-Injected: 1", "x" * 33, "\u0661\u0661", 111, ["111"]):
+            with self.subTest(bad=bad):
+                summary = summary_for({"alertname": "ChainStalled", "chain": bad})
+                request = receiver.build_forward_request(
+                    "https://example.invalid/topic", "ntfy", summary
+                )
+                self.assertEqual(
+                    request.get_header("Title"), "WRFCoin chain unknown alert (firing)"
+                )
+
     def test_job_is_used_when_service_and_instance_are_empty(self) -> None:
         summary = summary_for(
             {

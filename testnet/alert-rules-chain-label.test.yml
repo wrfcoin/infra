@@ -1,0 +1,516 @@
+# promtool rule unit tests for a second chain watched by the same Prometheus: series
+# with chain="111" next to unlabelled testnet series. Each fault must page as its own
+# alert, carry the chain label, and leave the unlabelled chain quiet.
+# Run: promtool test rules testnet/alert-rules-chain-label.test.yml
+rule_files:
+  - alert-rules.yml
+  - alert-rules-blockchain-health.yml
+
+evaluation_interval: 1m
+
+tests:
+  # Healthy labelled chain: nothing pages.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+        values: '1x40'
+      - series: 'up{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
+        values: '1x40'
+      - series: 'wrfcoin_blockchain_block_height{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+        values: '100+1x40'
+      - series: 'wrfcoin_chain_bft_last_advance_timestamp_seconds{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+        values: '1+60x40'
+      - series: 'wrfcoin_chain_bft_finality_active{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+        values: '1x40'
+      - series: 'wrfcoin_chain_tip_timestamp_seconds{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
+        values: '0+60x40'
+      - series: 'wrfcoin_chain_liveness_window_complete{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
+        values: '1x40'
+      - series: 'wrfcoin_chain_producer_missed_turns{job="chain-ops-exporter", instance="exporter-b:9202", chain="111", producer="a"}'
+        values: '0x40'
+      - series: 'wrfcoin_chain_reading_age_seconds{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
+        values: '300x40'
+      - series: 'wrfcoin_chain_station_reading_age_seconds{job="chain-ops-exporter", instance="exporter-b:9202", chain="111", station="roof"}'
+        values: '300x40'
+    alert_rule_test:
+      - {eval_time: 40m, alertname: ServiceDown, exp_alerts: []}
+      - {eval_time: 40m, alertname: ChainStalled, exp_alerts: []}
+      - {eval_time: 40m, alertname: ChainTipStale, exp_alerts: []}
+      - {eval_time: 40m, alertname: BftFinalityStalled, exp_alerts: []}
+      - {eval_time: 40m, alertname: BftFinalityInert, exp_alerts: []}
+      - {eval_time: 40m, alertname: ChainDataMissing, exp_alerts: []}
+      - {eval_time: 40m, alertname: ChainCollectorInterrupted, exp_alerts: []}
+      - {eval_time: 40m, alertname: ProducerMissedTurns, exp_alerts: []}
+      - {eval_time: 40m, alertname: StationReadingsStale, exp_alerts: []}
+      - {eval_time: 40m, alertname: NoStationReadings, exp_alerts: []}
+
+  # Finality stalls at the start while blocks keep coming: BftFinalityStalled alone.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+        values: '1x40'
+      - series: 'up{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
+        values: '1x40'
+      - series: 'wrfcoin_blockchain_block_height{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+        values: '100+1x40'
+      - series: 'wrfcoin_chain_bft_last_advance_timestamp_seconds{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+        values: '1x40'
+      - series: 'wrfcoin_chain_bft_finality_active{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+        values: '1x40'
+      - series: 'wrfcoin_chain_tip_timestamp_seconds{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
+        values: '0+60x40'
+      - series: 'wrfcoin_chain_liveness_window_complete{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
+        values: '1x40'
+      - series: 'wrfcoin_chain_producer_missed_turns{job="chain-ops-exporter", instance="exporter-b:9202", chain="111", producer="a"}'
+        values: '0x40'
+      - series: 'wrfcoin_chain_reading_age_seconds{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
+        values: '300x40'
+      - series: 'wrfcoin_chain_station_reading_age_seconds{job="chain-ops-exporter", instance="exporter-b:9202", chain="111", station="roof"}'
+        values: '300x40'
+    alert_rule_test:
+      - {eval_time: 12m, alertname: BftFinalityStalled, exp_alerts: []}
+      - eval_time: 13m
+        alertname: BftFinalityStalled
+        exp_alerts:
+          - exp_labels: {severity: critical, job: wrfcoin-node, instance: "node-b:8556", chain: "111"}
+            exp_annotations:
+              summary: "BFT finality has not advanced in 10+ minutes"
+              description: "The BFT-finalized height on this node has not advanced in more than 10 minutes (time() - wrfcoin_chain_bft_last_advance_timestamp_seconds > 600). Unlike FinalityStalled, this alert cannot be masked by the probabilistic `tip - MAX_REORG_DEPTH` fallback gauge. It fires even if `wrfcoin_chain_finalized_height` is still advancing. Investigate the BFT finality gadget, validator vote flow, and the `wrfcoin/finality-votes/1` gossip topic. See wrfcoin/core4#1399.\n"
+      - {eval_time: 40m, alertname: ServiceDown, exp_alerts: []}
+      - {eval_time: 40m, alertname: ChainStalled, exp_alerts: []}
+      - {eval_time: 40m, alertname: ChainTipStale, exp_alerts: []}
+      - {eval_time: 40m, alertname: BftFinalityInert, exp_alerts: []}
+      - {eval_time: 40m, alertname: ChainDataMissing, exp_alerts: []}
+      - {eval_time: 40m, alertname: ChainCollectorInterrupted, exp_alerts: []}
+      - {eval_time: 40m, alertname: ProducerMissedTurns, exp_alerts: []}
+      - {eval_time: 40m, alertname: StationReadingsStale, exp_alerts: []}
+      - {eval_time: 40m, alertname: NoStationReadings, exp_alerts: []}
+
+  # The whole chain stalls (old reading age included): ChainStalled, not a collector page.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+        values: '1x40'
+      - series: 'up{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
+        values: '1x40'
+      - series: 'wrfcoin_blockchain_block_height{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+        values: '500x40'
+      - series: 'wrfcoin_chain_bft_last_advance_timestamp_seconds{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+        values: '1+60x40'
+      - series: 'wrfcoin_chain_bft_finality_active{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+        values: '1x40'
+      - series: 'wrfcoin_chain_tip_timestamp_seconds{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
+        values: '0x40'
+      - series: 'wrfcoin_chain_liveness_window_complete{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
+        values: '1x40'
+      - series: 'wrfcoin_chain_producer_missed_turns{job="chain-ops-exporter", instance="exporter-b:9202", chain="111", producer="a"}'
+        values: '0x40'
+      - series: 'wrfcoin_chain_reading_age_seconds{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
+        values: '300x40'
+      - series: 'wrfcoin_chain_station_reading_age_seconds{job="chain-ops-exporter", instance="exporter-b:9202", chain="111", station="roof"}'
+        values: '700x40'
+    alert_rule_test:
+      - eval_time: 13m
+        alertname: ChainStalled
+        exp_alerts:
+          - exp_labels: {severity: critical, job: wrfcoin-node, instance: "node-b:8556", chain: "111"}
+            exp_annotations:
+              summary: "Block production has stalled"
+              description: "Block height has not changed in 10 minutes (5m range + 5m for). Current height: 0."
+      - {eval_time: 40m, alertname: ChainTipStale, exp_alerts: []}
+      - {eval_time: 40m, alertname: ChainCollectorInterrupted, exp_alerts: []}
+      - {eval_time: 40m, alertname: ChainDataMissing, exp_alerts: []}
+
+  # One producer stops signing.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+        values: '1x40'
+      - series: 'up{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
+        values: '1x40'
+      - series: 'wrfcoin_blockchain_block_height{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+        values: '100+1x40'
+      - series: 'wrfcoin_chain_bft_last_advance_timestamp_seconds{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+        values: '1+60x40'
+      - series: 'wrfcoin_chain_bft_finality_active{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+        values: '1x40'
+      - series: 'wrfcoin_chain_tip_timestamp_seconds{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
+        values: '0+60x40'
+      - series: 'wrfcoin_chain_liveness_window_complete{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
+        values: '1x40'
+      - series: 'wrfcoin_chain_producer_missed_turns{job="chain-ops-exporter", instance="exporter-b:9202", chain="111", producer="a"}'
+        values: '0x9 3x30'
+      - series: 'wrfcoin_chain_reading_age_seconds{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
+        values: '300x40'
+      - series: 'wrfcoin_chain_station_reading_age_seconds{job="chain-ops-exporter", instance="exporter-b:9202", chain="111", station="roof"}'
+        values: '300x40'
+    alert_rule_test:
+      - {eval_time: 14m, alertname: ProducerMissedTurns, exp_alerts: []}
+      - eval_time: 15m
+        alertname: ProducerMissedTurns
+        exp_alerts:
+          - exp_labels: {severity: critical, service: producer, producer: a, job: chain-ops-exporter, instance: "exporter-b:9202", chain: "111"}
+            exp_annotations:
+              summary: "Producer a has signed no block in 3 roster rounds (chain-ops-exporter)"
+              description: "Other producers are covering its turns, so blocks still come, but this host is not signing. Runbook: producer down (ws: YubiKey detached first)."
+      - {eval_time: 40m, alertname: ServiceDown, exp_alerts: []}
+      - {eval_time: 40m, alertname: ChainStalled, exp_alerts: []}
+      - {eval_time: 40m, alertname: ChainTipStale, exp_alerts: []}
+      - {eval_time: 40m, alertname: BftFinalityStalled, exp_alerts: []}
+      - {eval_time: 40m, alertname: BftFinalityInert, exp_alerts: []}
+      - {eval_time: 40m, alertname: ChainDataMissing, exp_alerts: []}
+      - {eval_time: 40m, alertname: ChainCollectorInterrupted, exp_alerts: []}
+      - {eval_time: 40m, alertname: StationReadingsStale, exp_alerts: []}
+      - {eval_time: 40m, alertname: NoStationReadings, exp_alerts: []}
+
+  # The collector's last reading lands at minute 0 and no more follow: the page comes at
+  # minute 12, inside 15 minutes. Another station's readings keep the chain-wide age low.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+        values: '1x40'
+      - series: 'up{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
+        values: '1x40'
+      - series: 'wrfcoin_blockchain_block_height{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+        values: '100+1x40'
+      - series: 'wrfcoin_chain_bft_last_advance_timestamp_seconds{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+        values: '1+60x40'
+      - series: 'wrfcoin_chain_bft_finality_active{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+        values: '1x40'
+      - series: 'wrfcoin_chain_tip_timestamp_seconds{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
+        values: '0+60x40'
+      - series: 'wrfcoin_chain_liveness_window_complete{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
+        values: '1x40'
+      - series: 'wrfcoin_chain_producer_missed_turns{job="chain-ops-exporter", instance="exporter-b:9202", chain="111", producer="a"}'
+        values: '0x40'
+      - series: 'wrfcoin_chain_reading_age_seconds{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
+        values: '300x40'
+      - series: 'wrfcoin_chain_station_reading_age_seconds{job="chain-ops-exporter", instance="exporter-b:9202", chain="111", station="roof"}'
+        values: '0+60x40'
+    alert_rule_test:
+      - {eval_time: 11m, alertname: ChainCollectorInterrupted, exp_alerts: []}
+      - eval_time: 12m
+        alertname: ChainCollectorInterrupted
+        exp_alerts:
+          - exp_labels: {severity: critical, service: station-readings, station: roof, job: chain-ops-exporter, instance: "exporter-b:9202", chain: "111"}
+            exp_annotations:
+              summary: "Chain 111: no reading from station roof for 12m 0s"
+              description: "Blocks are still coming, but readings are not reaching the chain. Runbook: collector down (check container DNS first), then the attester."
+      - {eval_time: 40m, alertname: ServiceDown, exp_alerts: []}
+      - {eval_time: 40m, alertname: ChainStalled, exp_alerts: []}
+      - {eval_time: 40m, alertname: ChainTipStale, exp_alerts: []}
+      - {eval_time: 40m, alertname: BftFinalityStalled, exp_alerts: []}
+      - {eval_time: 40m, alertname: BftFinalityInert, exp_alerts: []}
+      - {eval_time: 40m, alertname: ChainDataMissing, exp_alerts: []}
+      - {eval_time: 40m, alertname: ProducerMissedTurns, exp_alerts: []}
+      - {eval_time: 40m, alertname: StationReadingsStale, exp_alerts: []}
+      - {eval_time: 40m, alertname: NoStationReadings, exp_alerts: []}
+
+  # No watched station is configured: the chain-wide reading age is used instead.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+        values: '1x40'
+      - series: 'up{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
+        values: '1x40'
+      - series: 'wrfcoin_blockchain_block_height{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+        values: '100+1x40'
+      - series: 'wrfcoin_chain_bft_last_advance_timestamp_seconds{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+        values: '1+60x40'
+      - series: 'wrfcoin_chain_bft_finality_active{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+        values: '1x40'
+      - series: 'wrfcoin_chain_tip_timestamp_seconds{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
+        values: '0+60x40'
+      - series: 'wrfcoin_chain_liveness_window_complete{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
+        values: '1x40'
+      - series: 'wrfcoin_chain_producer_missed_turns{job="chain-ops-exporter", instance="exporter-b:9202", chain="111", producer="a"}'
+        values: '0x40'
+      - series: 'wrfcoin_chain_reading_age_seconds{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
+        values: '0+60x40'
+    alert_rule_test:
+      - {eval_time: 11m, alertname: ChainCollectorInterrupted, exp_alerts: []}
+      - eval_time: 12m
+        alertname: ChainCollectorInterrupted
+        exp_alerts:
+          - exp_labels: {severity: critical, service: station-readings, job: chain-ops-exporter, instance: "exporter-b:9202", chain: "111"}
+            exp_annotations:
+              summary: "Chain 111: no reading from any station for 12m 0s"
+              description: "Blocks are still coming, but readings are not reaching the chain. Runbook: collector down (check container DNS first), then the attester."
+
+  # The node scrape fails: ServiceDown pages with the chain label, ChainDataMissing stays quiet.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+        values: '1x9 0x30'
+      - series: 'up{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
+        values: '1x40'
+      - series: 'wrfcoin_blockchain_block_height{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+        values: '100+1x9 stale'
+      - series: 'wrfcoin_chain_bft_last_advance_timestamp_seconds{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+        values: '1+60x9 stale'
+      - series: 'wrfcoin_chain_bft_finality_active{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+        values: '1x9 stale'
+      - series: 'wrfcoin_chain_tip_timestamp_seconds{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
+        values: '0+60x40'
+      - series: 'wrfcoin_chain_liveness_window_complete{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
+        values: '1x40'
+      - series: 'wrfcoin_chain_producer_missed_turns{job="chain-ops-exporter", instance="exporter-b:9202", chain="111", producer="a"}'
+        values: '0x40'
+      - series: 'wrfcoin_chain_reading_age_seconds{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
+        values: '300x40'
+      - series: 'wrfcoin_chain_station_reading_age_seconds{job="chain-ops-exporter", instance="exporter-b:9202", chain="111", station="roof"}'
+        values: '300x40'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: ServiceDown
+        exp_alerts:
+          - exp_labels: {severity: critical, job: wrfcoin-node, instance: "node-b:8556", chain: "111"}
+            exp_annotations:
+              summary: "Service wrfcoin-node is down"
+              description: "Prometheus cannot scrape wrfcoin-node (target node-b:8556). The container may have crashed or failed its healthcheck."
+      - {eval_time: 40m, alertname: ChainStalled, exp_alerts: []}
+      - {eval_time: 40m, alertname: ChainTipStale, exp_alerts: []}
+      - {eval_time: 40m, alertname: BftFinalityStalled, exp_alerts: []}
+      - {eval_time: 40m, alertname: BftFinalityInert, exp_alerts: []}
+      - {eval_time: 40m, alertname: ChainDataMissing, exp_alerts: []}
+      - {eval_time: 40m, alertname: ChainCollectorInterrupted, exp_alerts: []}
+      - {eval_time: 40m, alertname: ProducerMissedTurns, exp_alerts: []}
+      - {eval_time: 40m, alertname: StationReadingsStale, exp_alerts: []}
+      - {eval_time: 40m, alertname: NoStationReadings, exp_alerts: []}
+
+  # Every target of the chain disappears from the configuration, so `up` is gone too.
+  # ServiceDown cannot see this.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+        values: '1x9 stale'
+      - series: 'up{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
+        values: '1x9 stale'
+      - series: 'wrfcoin_blockchain_block_height{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+        values: '100+1x9 stale'
+      - series: 'wrfcoin_chain_bft_last_advance_timestamp_seconds{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+        values: '1+60x9 stale'
+      - series: 'wrfcoin_chain_bft_finality_active{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+        values: '1x9 stale'
+      - series: 'wrfcoin_chain_tip_timestamp_seconds{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
+        values: '0+60x9 stale'
+      - series: 'wrfcoin_chain_liveness_window_complete{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
+        values: '1x9 stale'
+      - series: 'wrfcoin_chain_producer_missed_turns{job="chain-ops-exporter", instance="exporter-b:9202", chain="111", producer="a"}'
+        values: '0x9 stale'
+      - series: 'wrfcoin_chain_reading_age_seconds{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
+        values: '300x9 stale'
+      - series: 'wrfcoin_chain_station_reading_age_seconds{job="chain-ops-exporter", instance="exporter-b:9202", chain="111", station="roof"}'
+        values: '300x9 stale'
+    alert_rule_test:
+      - {eval_time: 14m, alertname: ChainDataMissing, exp_alerts: []}
+      - eval_time: 15m
+        alertname: ChainDataMissing
+        exp_alerts:
+          - exp_labels: {severity: critical, service: chain-monitoring, chain: "111", reading: block}
+            exp_annotations:
+              summary: "Chain 111: no block data for 5 minutes"
+              description: "Alerts that need this data cannot fire. The chain itself may be fine. finality = the node's /metrics; block = chain-ops-exporter with the liveness check. Check the scrape targets and their chain label."
+          - exp_labels: {severity: critical, service: chain-monitoring, chain: "111", reading: finality}
+            exp_annotations:
+              summary: "Chain 111: no finality data for 5 minutes"
+              description: "Alerts that need this data cannot fire. The chain itself may be fine. finality = the node's /metrics; block = chain-ops-exporter with the liveness check. Check the scrape targets and their chain label."
+      - {eval_time: 40m, alertname: ServiceDown, exp_alerts: []}
+      - {eval_time: 40m, alertname: ChainStalled, exp_alerts: []}
+      - {eval_time: 40m, alertname: ChainTipStale, exp_alerts: []}
+      - {eval_time: 40m, alertname: BftFinalityStalled, exp_alerts: []}
+      - {eval_time: 40m, alertname: BftFinalityInert, exp_alerts: []}
+      - {eval_time: 40m, alertname: ChainCollectorInterrupted, exp_alerts: []}
+      - {eval_time: 40m, alertname: ProducerMissedTurns, exp_alerts: []}
+      - {eval_time: 40m, alertname: StationReadingsStale, exp_alerts: []}
+      - {eval_time: 40m, alertname: NoStationReadings, exp_alerts: []}
+      - eval_time: 1440m
+        alertname: ChainDataMissing
+        exp_alerts:
+          - exp_labels: {severity: critical, service: chain-monitoring, chain: "111", reading: block}
+            exp_annotations:
+              summary: "Chain 111: no block data for 5 minutes"
+              description: "Alerts that need this data cannot fire. The chain itself may be fine. finality = the node's /metrics; block = chain-ops-exporter with the liveness check. Check the scrape targets and their chain label."
+          - exp_labels: {severity: critical, service: chain-monitoring, chain: "111", reading: finality}
+            exp_annotations:
+              summary: "Chain 111: no finality data for 5 minutes"
+              description: "Alerts that need this data cannot fire. The chain itself may be fine. finality = the node's /metrics; block = chain-ops-exporter with the liveness check. Check the scrape targets and their chain label."
+      - {eval_time: 1460m, alertname: ChainDataMissing, exp_alerts: []}
+
+  # The exporter answers but its liveness check fails, so it serves no chain gauges.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+        values: '1x40'
+      - series: 'up{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
+        values: '1x40'
+      - series: 'wrfcoin_blockchain_block_height{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+        values: '100+1x40'
+      - series: 'wrfcoin_chain_bft_last_advance_timestamp_seconds{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+        values: '1+60x40'
+      - series: 'wrfcoin_chain_bft_finality_active{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+        values: '1x40'
+      - series: 'wrfcoin_chain_tip_timestamp_seconds{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
+        values: '0+60x9 stale'
+      - series: 'wrfcoin_chain_liveness_window_complete{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
+        values: '1x9 stale'
+      - series: 'wrfcoin_chain_producer_missed_turns{job="chain-ops-exporter", instance="exporter-b:9202", chain="111", producer="a"}'
+        values: '0x9 stale'
+      - series: 'wrfcoin_chain_reading_age_seconds{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
+        values: '300x9 stale'
+      - series: 'wrfcoin_chain_station_reading_age_seconds{job="chain-ops-exporter", instance="exporter-b:9202", chain="111", station="roof"}'
+        values: '300x9 stale'
+    alert_rule_test:
+      - {eval_time: 14m, alertname: ChainDataMissing, exp_alerts: []}
+      - eval_time: 15m
+        alertname: ChainDataMissing
+        exp_alerts:
+          - exp_labels: {severity: critical, service: chain-monitoring, chain: "111", reading: block}
+            exp_annotations:
+              summary: "Chain 111: no block data for 5 minutes"
+              description: "Alerts that need this data cannot fire. The chain itself may be fine. finality = the node's /metrics; block = chain-ops-exporter with the liveness check. Check the scrape targets and their chain label."
+      - {eval_time: 40m, alertname: ServiceDown, exp_alerts: []}
+      - {eval_time: 40m, alertname: ChainStalled, exp_alerts: []}
+      - {eval_time: 40m, alertname: ChainTipStale, exp_alerts: []}
+      - {eval_time: 40m, alertname: BftFinalityStalled, exp_alerts: []}
+      - {eval_time: 40m, alertname: BftFinalityInert, exp_alerts: []}
+      - {eval_time: 40m, alertname: ChainCollectorInterrupted, exp_alerts: []}
+      - {eval_time: 40m, alertname: ProducerMissedTurns, exp_alerts: []}
+      - {eval_time: 40m, alertname: StationReadingsStale, exp_alerts: []}
+      - {eval_time: 40m, alertname: NoStationReadings, exp_alerts: []}
+
+  # A node job under a name ServiceDown does not list still pages when it is down.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="some-other-name", instance="node-b:8556", chain="111"}'
+        values: '0x40'
+      - series: 'up{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
+        values: '1x40'
+      - series: 'wrfcoin_chain_tip_timestamp_seconds{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
+        values: '0+60x40'
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: ChainDataMissing
+        exp_alerts:
+          - exp_labels: {severity: critical, service: chain-monitoring, chain: "111", reading: finality}
+            exp_annotations:
+              summary: "Chain 111: no finality data for 5 minutes"
+              description: "Alerts that need this data cannot fire. The chain itself may be fine. finality = the node's /metrics; block = chain-ops-exporter with the liveness check. Check the scrape targets and their chain label."
+      - {eval_time: 40m, alertname: ServiceDown, exp_alerts: []}
+
+  # An unlabelled testnet alone: the two labelled-chain rules stay inert, with a quiet
+  # station (its own rule waits for 1 h) and with all of its data gone.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="wrfcoin-node", instance="wrfcoin-node:8556"}'
+        values: '1x40'
+      - series: 'up{job="chain-ops-exporter", instance="chain-ops-exporter:9202"}'
+        values: '1x40'
+      - series: 'wrfcoin_blockchain_block_height{job="wrfcoin-node", instance="wrfcoin-node:8556"}'
+        values: '100+1x40'
+      - series: 'wrfcoin_chain_bft_last_advance_timestamp_seconds{job="wrfcoin-node", instance="wrfcoin-node:8556"}'
+        values: '1+60x40'
+      - series: 'wrfcoin_chain_bft_finality_active{job="wrfcoin-node", instance="wrfcoin-node:8556"}'
+        values: '1x40'
+      - series: 'wrfcoin_chain_tip_timestamp_seconds{job="chain-ops-exporter", instance="chain-ops-exporter:9202"}'
+        values: '0+60x40'
+      - series: 'wrfcoin_chain_liveness_window_complete{job="chain-ops-exporter", instance="chain-ops-exporter:9202"}'
+        values: '1x40'
+      - series: 'wrfcoin_chain_producer_missed_turns{job="chain-ops-exporter", instance="chain-ops-exporter:9202", producer="a"}'
+        values: '0x40'
+      - series: 'wrfcoin_chain_reading_age_seconds{job="chain-ops-exporter", instance="chain-ops-exporter:9202"}'
+        values: '300x40'
+      - series: 'wrfcoin_chain_station_reading_age_seconds{job="chain-ops-exporter", instance="chain-ops-exporter:9202", station="roof"}'
+        values: '0+60x40'
+    alert_rule_test:
+      - {eval_time: 40m, alertname: ChainDataMissing, exp_alerts: []}
+      - {eval_time: 40m, alertname: ChainCollectorInterrupted, exp_alerts: []}
+      - {eval_time: 40m, alertname: StationReadingsStale, exp_alerts: []}
+
+  # The unlabelled testnet loses all of its series.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="wrfcoin-node", instance="wrfcoin-node:8556"}'
+        values: '1x9 stale'
+      - series: 'up{job="chain-ops-exporter", instance="chain-ops-exporter:9202"}'
+        values: '1x9 stale'
+      - series: 'wrfcoin_blockchain_block_height{job="wrfcoin-node", instance="wrfcoin-node:8556"}'
+        values: '100+1x9 stale'
+      - series: 'wrfcoin_chain_bft_last_advance_timestamp_seconds{job="wrfcoin-node", instance="wrfcoin-node:8556"}'
+        values: '1+60x9 stale'
+      - series: 'wrfcoin_chain_bft_finality_active{job="wrfcoin-node", instance="wrfcoin-node:8556"}'
+        values: '1x9 stale'
+      - series: 'wrfcoin_chain_tip_timestamp_seconds{job="chain-ops-exporter", instance="chain-ops-exporter:9202"}'
+        values: '0+60x9 stale'
+      - series: 'wrfcoin_chain_liveness_window_complete{job="chain-ops-exporter", instance="chain-ops-exporter:9202"}'
+        values: '1x9 stale'
+      - series: 'wrfcoin_chain_producer_missed_turns{job="chain-ops-exporter", instance="chain-ops-exporter:9202", producer="a"}'
+        values: '0x9 stale'
+      - series: 'wrfcoin_chain_reading_age_seconds{job="chain-ops-exporter", instance="chain-ops-exporter:9202"}'
+        values: '300x9 stale'
+      - series: 'wrfcoin_chain_station_reading_age_seconds{job="chain-ops-exporter", instance="chain-ops-exporter:9202", station="roof"}'
+        values: '0+60x9 stale'
+    alert_rule_test:
+      - {eval_time: 40m, alertname: ChainDataMissing, exp_alerts: []}
+      - {eval_time: 40m, alertname: ChainCollectorInterrupted, exp_alerts: []}
+
+  # Both chains on one Prometheus, finality stalled on 111 only: one alert, labelled 111.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="wrfcoin-node", instance="wrfcoin-node:8556"}'
+        values: '1x40'
+      - series: 'up{job="chain-ops-exporter", instance="chain-ops-exporter:9202"}'
+        values: '1x40'
+      - series: 'wrfcoin_blockchain_block_height{job="wrfcoin-node", instance="wrfcoin-node:8556"}'
+        values: '100+1x40'
+      - series: 'wrfcoin_chain_bft_last_advance_timestamp_seconds{job="wrfcoin-node", instance="wrfcoin-node:8556"}'
+        values: '1+60x40'
+      - series: 'wrfcoin_chain_bft_finality_active{job="wrfcoin-node", instance="wrfcoin-node:8556"}'
+        values: '1x40'
+      - series: 'wrfcoin_chain_tip_timestamp_seconds{job="chain-ops-exporter", instance="chain-ops-exporter:9202"}'
+        values: '0+60x40'
+      - series: 'wrfcoin_chain_liveness_window_complete{job="chain-ops-exporter", instance="chain-ops-exporter:9202"}'
+        values: '1x40'
+      - series: 'wrfcoin_chain_producer_missed_turns{job="chain-ops-exporter", instance="chain-ops-exporter:9202", producer="a"}'
+        values: '0x40'
+      - series: 'wrfcoin_chain_reading_age_seconds{job="chain-ops-exporter", instance="chain-ops-exporter:9202"}'
+        values: '300x40'
+      - series: 'wrfcoin_chain_station_reading_age_seconds{job="chain-ops-exporter", instance="chain-ops-exporter:9202", station="roof"}'
+        values: '300x40'
+      - series: 'up{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+        values: '1x40'
+      - series: 'up{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
+        values: '1x40'
+      - series: 'wrfcoin_blockchain_block_height{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+        values: '100+1x40'
+      - series: 'wrfcoin_chain_bft_last_advance_timestamp_seconds{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+        values: '1x40'
+      - series: 'wrfcoin_chain_bft_finality_active{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+        values: '1x40'
+      - series: 'wrfcoin_chain_tip_timestamp_seconds{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
+        values: '0+60x40'
+      - series: 'wrfcoin_chain_liveness_window_complete{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
+        values: '1x40'
+      - series: 'wrfcoin_chain_producer_missed_turns{job="chain-ops-exporter", instance="exporter-b:9202", chain="111", producer="a"}'
+        values: '0x40'
+      - series: 'wrfcoin_chain_reading_age_seconds{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
+        values: '300x40'
+      - series: 'wrfcoin_chain_station_reading_age_seconds{job="chain-ops-exporter", instance="exporter-b:9202", chain="111", station="roof"}'
+        values: '300x40'
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: BftFinalityStalled
+        exp_alerts:
+          - exp_labels: {severity: critical, job: wrfcoin-node, instance: "node-b:8556", chain: "111"}
+            exp_annotations:
+              summary: "BFT finality has not advanced in 10+ minutes"
+              description: "The BFT-finalized height on this node has not advanced in more than 10 minutes (time() - wrfcoin_chain_bft_last_advance_timestamp_seconds > 600). Unlike FinalityStalled, this alert cannot be masked by the probabilistic `tip - MAX_REORG_DEPTH` fallback gauge. It fires even if `wrfcoin_chain_finalized_height` is still advancing. Investigate the BFT finality gadget, validator vote flow, and the `wrfcoin/finality-votes/1` gossip topic. See wrfcoin/core4#1399.\n"
+      - {eval_time: 40m, alertname: ServiceDown, exp_alerts: []}
+      - {eval_time: 40m, alertname: ChainStalled, exp_alerts: []}
+      - {eval_time: 40m, alertname: ChainTipStale, exp_alerts: []}
+      - {eval_time: 40m, alertname: BftFinalityInert, exp_alerts: []}
+      - {eval_time: 40m, alertname: ChainDataMissing, exp_alerts: []}
+      - {eval_time: 40m, alertname: ChainCollectorInterrupted, exp_alerts: []}
+      - {eval_time: 40m, alertname: ProducerMissedTurns, exp_alerts: []}
+      - {eval_time: 40m, alertname: StationReadingsStale, exp_alerts: []}
+      - {eval_time: 40m, alertname: NoStationReadings, exp_alerts: []}

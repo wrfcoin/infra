@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import socket
 import ssl
 import sys
@@ -47,6 +48,28 @@ def alert_identity(labels: dict[str, Any]) -> str:
         if isinstance(value, str) and value.strip():
             return value.strip()
     return "unknown"
+
+
+def alert_chain(labels: dict[str, Any]) -> str:
+    """Return the alert's `chain` label, or "" when it has none (the testnet).
+
+    The value reaches an HTTP header, so anything but a plain name is replaced:
+    a bad label must not stop the page.
+    """
+    value = labels.get("chain")
+    if value is None or value == "":
+        return ""
+    if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,32}", value):
+        return value
+    return "unknown"
+
+
+def network_name(summary: dict[str, Any]) -> str:
+    """Name the network(s) a notification is about; unlabelled alerts are the testnet."""
+    chains = {alert.get("chain", "") for alert in summary.get("alerts", [])} or {""}
+    names = ["testnet"] if "" in chains else []
+    names += [f"chain {chain}" for chain in sorted(chains - {""})]
+    return " + ".join(names)
 
 
 def parse_args() -> argparse.Namespace:
@@ -113,6 +136,7 @@ def build_summary(
                 "service": labels.get("service", "unknown"),
                 "instance": labels.get("instance", "unknown"),
                 "identity": alert_identity(labels),
+                "chain": alert_chain(labels),
                 "status": alert.get("status", "unknown"),
                 "summary": annotations.get("summary", ""),
                 "description": annotations.get("description", ""),
@@ -137,12 +161,13 @@ def format_alert_text(summary: dict[str, Any]) -> str:
     """Render a compact, phone-notification-friendly text for a webhook summary."""
     status = summary.get("status", "unknown")
     lines = [
-        f"WRFCoin testnet: {summary.get('alert_count', 0)} alert(s) {status}",
+        f"WRFCoin {network_name(summary)}: {summary.get('alert_count', 0)} alert(s) {status}",
     ]
     for alert in summary.get("alerts", []):
+        chain = f"chain {alert['chain']} " if alert.get("chain") else ""
         headline = alert.get("summary") or alert.get("alertname", "unknown")
         lines.append(
-            f"[{alert.get('severity', 'unknown')}] {alert.get('alertname', 'unknown')}"
+            f"[{alert.get('severity', 'unknown')}] {chain}{alert.get('alertname', 'unknown')}"
             f" ({alert.get('identity') or 'unknown'}): {headline}"
         )
         description = alert.get("description", "")
@@ -167,7 +192,7 @@ def build_forward_request(
 
     if forward_format == "ntfy":
         headers = {
-            "Title": f"WRFCoin testnet alert ({summary.get('status', 'unknown')})",
+            "Title": f"WRFCoin {network_name(summary)} alert ({summary.get('status', 'unknown')})",
             "Priority": "urgent"
             if has_firing_critical(summary)
             else ("high" if firing else "default"),
