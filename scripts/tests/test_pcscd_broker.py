@@ -5,6 +5,7 @@ import os
 import re
 from pathlib import Path
 import subprocess
+import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -609,3 +610,131 @@ def test_local_read_budget_and_redirect_refusal(monkeypatch, tmp_path):
     with pytest.raises(ValueError):
         h["get_local"]("/network/info")
     assert http.call_count == 31
+
+
+OTHER = dict(chain_id="111", network_id="mainnet", genesis="5a" * 32)
+
+
+def _guard_process(tmp_path, routes, *options):
+    """Run the real guard script against a loopback node. Returns (exit code, paths read)."""
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    import threading
+
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(self.path)
+            body = json.dumps({"success": True, "data": routes[self.path]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        port = str(server.server_address[1])
+        thread = threading.Thread(target=server.serve_forever, args=(0.01,))
+        thread.start()
+        try:
+            code = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "testnet/scripts/pcscd-ws-guard.py"),
+                    "--slot",
+                    "2",
+                    "--producer",
+                    "ab" * 32,
+                    *[port if o == "PORT" else o for o in options],
+                ],
+                env={"HOME": str(tmp_path)},
+                stdin=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=30,
+            ).returncode
+        finally:
+            server.shutdown()
+            thread.join()
+    return code, seen, port
+
+
+def _other_chain_routes():
+    import runpy
+    from datetime import datetime, timezone
+
+    h = runpy.run_path(str(ROOT / "testnet/scripts/pcscd-ws-guard.py"))
+    routes = _tip_routes(h, datetime.now(timezone.utc).isoformat())
+    routes["/network/info"].update(
+        chain_id=OTHER["chain_id"],
+        network_id=OTHER["network_id"],
+        genesis_hash="0x" + OTHER["genesis"],
+    )
+    return routes
+
+
+OTHER_OPTIONS = [
+    "--local",
+    "--chain-id",
+    OTHER["chain_id"],
+    "--network-id",
+    OTHER["network_id"],
+    "--genesis",
+    OTHER["genesis"],
+    "--port",
+    "PORT",
+]
+
+
+def test_guard_opens_for_an_explicitly_named_chain(tmp_path):
+    code, seen, port = _guard_process(tmp_path, _other_chain_routes(), *OTHER_OPTIONS)
+    assert code == 0
+    assert seen == ["/network/info", "/chain/block/101", "/chain/blocks?limit=1"]
+    # Its reads are charged to that node's own ledger, not to the chain 888 one.
+    ledgers = tmp_path / ".local/state/wrfcoin-pcscd"
+    assert [p.name for p in ledgers.iterdir()] == [f"tip-reads-{port}"]
+    assert len((ledgers / f"tip-reads-{port}").read_text().splitlines()) == 3
+
+
+def test_guard_holds_when_the_node_is_not_the_named_chain(tmp_path):
+    for field, reported in [
+        ("chain_id", "888"),
+        ("chain_id", 111),
+        ("chain_id", "0111"),
+        ("network_id", "testnet"),
+        ("genesis_hash", "0x" + "5b" * 32),
+        ("genesis_hash", None),
+        ("sync_status", "syncing"),
+        ("peer_count", 0),
+    ]:
+        routes = _other_chain_routes()
+        routes["/network/info"][field] = reported
+        code, seen, _ = _guard_process(tmp_path, routes, *OTHER_OPTIONS)
+        assert code == 1, (field, reported)
+        assert seen == ["/network/info"], (field, reported)
+
+
+def test_guard_refuses_partial_or_malformed_chain_options(tmp_path):
+    routes = _other_chain_routes()
+    full = OTHER_OPTIONS[1:]
+    partial = [
+        ["--local", *full[:i], *full[i + 2 :]] for i in range(0, len(full), 2)
+    ]
+    malformed = [
+        ["--local", *full[:i], flag, bad, *full[i + 2 :]]
+        for i, flag, bad in [
+            (0, "--chain-id", ""),
+            (2, "--network-id", ""),
+            (4, "--genesis", "0x" + OTHER["genesis"]),
+            (4, "--genesis", "5A" * 32),
+            (4, "--genesis", "00" * 32),
+            (6, "--port", "0"),
+            (6, "--port", "65536"),
+        ]
+    ]
+    without_local = [full]
+    for options in partial + malformed + without_local:
+        code, seen, _ = _guard_process(tmp_path, routes, *options)
+        assert code == 2, options
+        assert seen == [], options
