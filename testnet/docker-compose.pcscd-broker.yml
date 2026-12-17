@@ -1,0 +1,51 @@
+# Opt in by appending this AFTER both desktop YubiKey overlays. For two
+# readers append docker-compose.pcscd-broker-second-key.yml as well.
+services:
+  pcscd-broker:
+    image: wrfcoin/pcscd-broker:local
+    pull_policy: never
+    restart: unless-stopped
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    devices:
+      - "${PCSC_USB_1:?Select one USB device}:${PCSC_USB_1:?Select one USB device}:rw"
+    volumes:
+      - pcscd-socket:/run/pcscd
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/pcsc-health"]
+      interval: 3s
+      timeout: 2s
+      retries: 5
+      start_period: 5s
+    mem_limit: 64m
+    pids_limit: 32
+    logging:
+      driver: json-file
+      options: {max-size: "5m", max-file: "2"}
+
+  wrfcoin-node:
+    devices: !reset []
+    tmpfs: !override
+      - /tmp:noexec,nosuid,size=100m
+      - /app/logs:noexec,nosuid,size=200m
+    volumes:
+      - pcscd-socket:/run/pcscd:ro
+    depends_on:
+      pcscd-broker:
+        condition: service_healthy
+
+  oracle-attester:
+    devices: !reset []
+    tmpfs: !override
+      - /tmp:noexec,nosuid,size=16m
+      - /app/logs:noexec,nosuid,size=32m
+    volumes:
+      - pcscd-socket:/run/pcscd:ro
+    depends_on:
+      pcscd-broker:
+        condition: service_healthy
+
+volumes:
+  pcscd-socket: {}

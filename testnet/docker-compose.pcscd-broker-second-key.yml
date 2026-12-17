@@ -1,0 +1,7 @@
+# Append last for two separate tokens. Preserve the first device.
+services:
+  pcscd-broker:
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/pcsc-health", "2"]
+    devices:
+      - "${PCSC_USB_2:?Select a second USB device}:${PCSC_USB_2:?Select a second USB device}:rw"
