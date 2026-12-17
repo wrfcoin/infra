@@ -1,0 +1,18 @@
+[Unit]
+Description=PC/SC client recovery for %i
+After=docker.service
+Wants=docker.service
+PartOf=docker.service
+StartLimitIntervalSec=0
+
+[Service]
+User=wrfcoin
+SupplementaryGroups=docker
+ExecStart=/usr/bin/python3 -IB /usr/local/libexec/wrfcoin-pcscd-recovery.py --project %i --watch --guard /usr/local/libexec/wrfcoin-pcscd-guard-%i
+Restart=always
+RestartSec=10
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target docker.service

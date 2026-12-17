@@ -1,0 +1,6 @@
+[Unit]
+Description=Check PC/SC recovery supervisor for %i
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -ec 'systemctl is-active --quiet "wrfcoin-pcscd-watch@$$1.service" || logger -p daemon.alert -t wrfcoin-pcscd -- "PC/SC watcher inactive for $$1"' check %i

@@ -1,14 +1,14 @@
 # WRFCoin testnet claim mailbox (CLAIM_MAILBOX.md). Default OFF.
 # Holds no key and no chain client: it stores and serves public claim hex only.
 
-FROM node:24-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS deps
+FROM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS deps
 
 WORKDIR /app
 
 COPY testnet/services/claim-mailbox/package.json testnet/services/claim-mailbox/package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
 
-FROM node:24-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS runtime
+FROM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS runtime
 
 WORKDIR /app
 
