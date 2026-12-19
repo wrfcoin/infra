@@ -92,7 +92,10 @@ const n5env = base['block-heartbeat'].environment;
 assert.ok(!Object.keys(n5env).some((k) => ['BLOCK_HEARTBEAT_ROTATION', 'BLOCK_HEARTBEAT_SELF', 'BLOCK_HEARTBEAT_FALLBACK_STEP_SECONDS'].includes(k)));
 const rotEnv = read('n5rot').services['block-heartbeat'].environment;
 const added = Object.keys(rotEnv).filter((k) => !(k in n5env)).sort();
-assert.deepEqual(added, ['BLOCK_HEARTBEAT_FALLBACK_STEP_SECONDS', 'BLOCK_HEARTBEAT_ROTATION', 'BLOCK_HEARTBEAT_SELF']);
+assert.deepEqual(added, ['BLOCK_HEARTBEAT_FALLBACK_STEP_SECONDS', 'BLOCK_HEARTBEAT_MAX_SELF_STREAK', 'BLOCK_HEARTBEAT_MAX_SKEW_SECONDS', 'BLOCK_HEARTBEAT_ROTATION', 'BLOCK_HEARTBEAT_SELF']);
+// The streak and skew defaults are the heartbeat's own unset values, so the overlay changes nothing unless .env sets them.
+assert.equal(rotEnv.BLOCK_HEARTBEAT_MAX_SELF_STREAK, '0');
+assert.equal(rotEnv.BLOCK_HEARTBEAT_MAX_SKEW_SECONDS, '5');
 assert.equal(rotEnv.BLOCK_HEARTBEAT_SELF, 'n5-node-a');
 // The documented N5 enable path (base + rotation overlay) must start: the overlay carries chain 888's n5 payout,
 // and the heartbeat's own config() (the startup check) accepts the rendered environment.
@@ -101,6 +104,8 @@ assert.equal(rotEnv.WRFCOIN_MINER_ADDRESS, hb.PINNED_ADDRESSES['n5-node-a']);
 for (const k of Object.keys(n5env)) if (k !== 'WRFCOIN_MINER_ADDRESS') assert.equal(rotEnv[k], n5env[k]);
 assert.equal(hb.config(rotEnv).miner, hb.PINNED_ADDRESSES['n5-node-a']);
 assert.equal(hb.config(rotEnv).rotation.self, 'n5-node-a');
+{ const unset = { ...rotEnv }; delete unset.BLOCK_HEARTBEAT_MAX_SELF_STREAK; delete unset.BLOCK_HEARTBEAT_MAX_SKEW_SECONDS;
+  assert.deepEqual(hb.config(rotEnv), hb.config(unset)); }
 const ws = read('ws').services['block-heartbeat-ws'];
 const mango = read('mango').services['block-heartbeat-mango'];
 assert.deepEqual(ws.profiles, ['block-heartbeat-ws']);
