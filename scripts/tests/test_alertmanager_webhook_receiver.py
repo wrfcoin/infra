@@ -500,3 +500,30 @@ class AlertDeliveryCanaryTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class CollectorPathDeliveryTest(unittest.TestCase):
+    def test_both_paths_and_recovery_name_their_chain_without_operator_data(self):
+        import yaml
+
+        path = RECEIVER_PATH.parent / "alert-rules-collector-paths.test.yml"
+        tests = yaml.safe_load(path.read_text(encoding="utf-8"))["tests"]
+        seen = set()
+        for case in tests:
+            for check in case["alert_rule_test"]:
+                for example in check["exp_alerts"]:
+                    labels = {"alertname": check["alertname"], **example["exp_labels"]}
+                    self.assertFalse(set(labels) & {"instance", "station", "sender", "address"})
+                    for state in ("firing", "resolved"):
+                        alert = {"labels": labels, "annotations": example["exp_annotations"], "status": state}
+                        summary = receiver.build_summary({"status": state}, [alert])
+                        for fmt in receiver.FORWARD_FORMATS:
+                            text = request_text(fmt, summary)
+                            self.assertIn("chain 111", text)
+                            self.assertIn(state, text)
+                            self.assertNotIn("testnet", text)
+                            if labels["alertname"] == "CollectorPathSilent":
+                                alias = labels["collector"]
+                                self.assertIn("collector " + alias, text)
+                                seen.add((alias, state, fmt))
+        self.assertEqual(len(seen), 4 * len(receiver.FORWARD_FORMATS))

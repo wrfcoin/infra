@@ -1,0 +1,141 @@
+# Fabricated time series only. A collector may share its sender with other stations.
+rule_files:
+  - alert-rules.yml
+evaluation_interval: 30s
+tests:
+  - name: one_healthy_path_cannot_mask_the_other_or_hold_a_resolved_alarm
+    interval: 30s
+    input_series:
+      - series: 'up{chain="111",job="chain-ops-exporter",instance="fixture"}'
+        values: '1x40'
+      - series: 'wrfcoin_chain_tip_timestamp_seconds{chain="111",job="chain-ops-exporter",instance="fixture"}'
+        values: '0+30x40'
+      - series: 'wrfcoin_chain_reading_age_seconds{chain="111",job="chain-ops-exporter",instance="fixture"}'
+        values: '0x40'
+      - series: 'wrfcoin_collector_coverage_ready{chain="111",job="chain-ops-exporter",instance="fixture"}'
+        values: '1x40'
+      - series: 'wrfcoin_chain_ops_exporter_last_success_timestamp_seconds{chain="111",job="chain-ops-exporter",instance="fixture",check="collector_paths"}'
+        values: '0+30x40'
+      - series: 'wrfcoin_collector_reading_age_seconds{chain="111",job="chain-ops-exporter",instance="fixture",collector="A"}'
+        values: '0+30x25 30x14'
+      - series: 'wrfcoin_collector_reading_age_seconds{chain="111",job="chain-ops-exporter",instance="fixture",collector="B"}'
+        values: '15x25 620x14'
+      - series: 'wrfcoin_collector_reading_age_seconds{chain="888",job="other",collector="A"}'
+        values: '900x40'
+    alert_rule_test:
+      - {eval_time: 11m, alertname: CollectorPathSilent, exp_alerts: []}
+      - eval_time: 11m30s
+        alertname: CollectorPathSilent
+        exp_alerts:
+          - exp_labels: {severity: critical, service: station-readings, chain: "111", collector: "A"}
+            exp_annotations:
+              summary: "Chain 111 collector A has no recent verified reading"
+              description: "Check the collector, upstream link, pressure worker and oracle quorum. Confirm recovery on chain."
+      - {eval_time: 13m, alertname: CollectorPathSilent, exp_alerts: []}
+      - eval_time: 14m
+        alertname: CollectorPathSilent
+        exp_alerts:
+          - exp_labels: {severity: critical, service: station-readings, chain: "111", collector: "B"}
+            exp_annotations:
+              summary: "Chain 111 collector B has no recent verified reading"
+              description: "Check the collector, upstream link, pressure worker and oracle quorum. Confirm recovery on chain."
+      - {eval_time: 15m, alertname: CollectorCoverageMissing, exp_alerts: []}
+  - name: missing_watch_and_raw_gauge_are_telemetry_failures
+    interval: 30s
+    input_series:
+      - series: 'up{chain="111",job="chain-ops-exporter",instance="fixture"}'
+        values: '1x32'
+      - series: 'wrfcoin_chain_tip_timestamp_seconds{chain="111",job="chain-ops-exporter",instance="fixture"}'
+        values: '0+30x32'
+      - series: 'wrfcoin_collector_coverage_ready{chain="111",job="chain-ops-exporter",instance="fixture"}'
+        values: '1x32'
+      - series: 'wrfcoin_chain_ops_exporter_last_success_timestamp_seconds{chain="111",job="chain-ops-exporter",instance="fixture",check="collector_paths"}'
+        values: '0+30x32'
+      - series: 'wrfcoin_collector_reading_age_seconds{chain="111",job="chain-ops-exporter",instance="fixture",collector="A"}'
+        values: '10x32'
+      - series: 'wrfcoin_collector_reading_age_seconds{chain="111",job="chain-ops-exporter",instance="fixture",collector="B"}'
+        values: '15x9 stale _x11 30x9'
+      - series: 'wrfcoin_chain_bft_finality_active{chain="111",job="wrfcoin-node",instance="fixture"}'
+        values: '1x32'
+      - series: 'wrfcoin_chain_bft_last_advance_timestamp_seconds{chain="111",job="wrfcoin-node",instance="fixture"}'
+        values: '0+30x32'
+      - series: 'wrfcoin_chain_bft_finalized_height{chain="888",job="wrfcoin-node",instance="fixture"}'
+        values: '100+1x32'
+    alert_rule_test:
+      - {eval_time: 6m30s, alertname: CollectorCoverageMissing, exp_alerts: []}
+      - eval_time: 7m
+        alertname: CollectorCoverageMissing
+        exp_alerts:
+          - exp_labels: {severity: critical, service: chain-monitoring, chain: "111"}
+            exp_annotations:
+              summary: "Chain 111 is missing collector A or B monitoring"
+              description: "Restore both independent observations and verify the block-one pin. A quiet alarm cannot establish collection."
+      - {eval_time: 13m, alertname: CollectorCoverageMissing, exp_alerts: []}
+      - {eval_time: 15m, alertname: CollectorPathSilent, exp_alerts: []}
+      - eval_time: 3m
+        alertname: ChainRawFinalityMissing
+        exp_alerts:
+          - exp_labels: {severity: critical, service: chain-monitoring, chain: "111"}
+            exp_annotations:
+              summary: "Chain 111 is missing raw finality telemetry"
+              description: "Check the node scrape and finality metrics. Keep settlement on hold until raw BFT can be confirmed."
+  - name: stale_chain_uses_existing_chain_alarm_and_healthy_raw_data_stays_quiet
+    interval: 30s
+    input_series:
+      - series: 'up{chain="111",job="wrfcoin-node",instance="fixture"}'
+        values: '1x32'
+      - series: 'wrfcoin_chain_tip_timestamp_seconds{chain="111",job="chain-ops-exporter",instance="fixture"}'
+        values: '0x32'
+      - series: 'wrfcoin_collector_reading_age_seconds{chain="111",job="chain-ops-exporter",instance="fixture",collector="A"}'
+        values: '0+30x32'
+      - series: 'wrfcoin_chain_bft_finality_active{chain="111",job="wrfcoin-node",instance="fixture"}'
+        values: '1x32'
+      - series: 'wrfcoin_chain_bft_last_advance_timestamp_seconds{chain="111",job="wrfcoin-node",instance="fixture"}'
+        values: '0+30x32'
+      - series: 'wrfcoin_chain_bft_finalized_height{chain="111",job="wrfcoin-node",instance="fixture"}'
+        values: '200+1x32'
+    alert_rule_test:
+      - {eval_time: 15m, alertname: CollectorPathSilent, exp_alerts: []}
+      - {eval_time: 15m, alertname: ChainRawFinalityMissing, exp_alerts: []}
+
+  - name: pending_exporter_and_partial_node_data_cannot_appear_healthy
+    interval: 30s
+    input_series:
+      - series: 'up{chain="111",job="chain-ops-exporter",instance="fixture"}'
+        values: '1x32'
+      - series: 'wrfcoin_chain_tip_timestamp_seconds{chain="111",job="chain-ops-exporter",instance="fixture"}'
+        values: '0+30x32'
+      - series: 'wrfcoin_collector_coverage_ready{chain="111",job="chain-ops-exporter",instance="fixture"}'
+        values: '1x32'
+      - series: 'wrfcoin_collector_reading_age_seconds{chain="111",job="chain-ops-exporter",instance="fixture",collector="A"}'
+        values: '10x32'
+      - series: 'wrfcoin_collector_reading_age_seconds{chain="111",job="chain-ops-exporter",instance="fixture",collector="B"}'
+        values: '10x32'
+      - series: 'wrfcoin_chain_ops_exporter_last_success_timestamp_seconds{chain="111",job="chain-ops-exporter",instance="fixture",check="collector_paths"}'
+        values: '0x14 450+30x17'
+      - series: 'up{chain="111",job="wrfcoin-node",instance="one"}'
+        values: '1x32'
+      - series: 'up{chain="111",job="wrfcoin-node",instance="two"}'
+        values: '1x32'
+      - series: 'wrfcoin_chain_bft_finality_active{chain="111",job="wrfcoin-node",instance="one"}'
+        values: '1x32'
+      - series: 'wrfcoin_chain_bft_last_advance_timestamp_seconds{chain="111",job="wrfcoin-node",instance="one"}'
+        values: '0+30x32'
+      - series: 'wrfcoin_chain_bft_finalized_height{chain="111",job="wrfcoin-node",instance="one"}'
+        values: '200+1x32'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: CollectorCoverageMissing
+        exp_alerts:
+          - exp_labels: {severity: critical, service: chain-monitoring, chain: "111"}
+            exp_annotations:
+              summary: "Chain 111 is missing collector A or B monitoring"
+              description: "Restore both independent observations and verify the block-one pin. A quiet alarm cannot establish collection."
+      - {eval_time: 12m, alertname: CollectorCoverageMissing, exp_alerts: []}
+      - eval_time: 6m
+        alertname: ChainRawFinalityMissing
+        exp_alerts:
+          - exp_labels: {severity: critical, service: chain-monitoring, chain: "111"}
+            exp_annotations:
+              summary: "Chain 111 is missing raw finality telemetry"
+              description: "Check the node scrape and finality metrics. Keep settlement on hold until raw BFT can be confirmed."

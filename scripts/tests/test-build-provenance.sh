@@ -398,19 +398,20 @@ for path, service, reference, variable in cases:
 PY
 
 if [[ $HAVE_COMPOSE == 1 ]]; then
-  echo deployed_faucet_render_passes_infra_revision
-  # The CT101 file set, merged: the faucet build must receive the infra stamps.
-  COMPOSE_PROFILES=faucet WRFCOIN_FUNNEL_ORIGIN=https://fixture.invalid \
+  echo public_faucet_render_passes_infra_revision
+  # Render the public overlay on a disposable root. The private deployment
+  # file is excluded from this repository. No deployment is verified here.
+  WRFCOIN_ROOT="$TMP" COMPOSE_PROFILES=faucet WRFCOIN_FUNNEL_ORIGIN=https://fixture.invalid \
     WRFCOIN_INFRA_BUILD_REVISION=1111111111111111111111111111111111111111 WRFCOIN_BUILD_CREATED=2026-09-28T00:00:00Z \
     bash "$ROOT/testnet/tests/render-testnet-compose.sh" --env-file "$ROOT/testnet/.env.testnet.example" \
     -f "$ROOT/testnet/docker-compose.testnet.yml" -f "$ROOT/testnet/docker-compose.override.yml" \
-    -f "$ROOT/testnet/docker-compose.local-paths.yml" -f "$ROOT/testnet/docker-compose.funnel-edge.yml" \
+    -f "$ROOT/testnet/docker-compose.local-paths.example.yml" -f "$ROOT/testnet/docker-compose.funnel-edge.yml" \
     config --format json 2>/dev/null | python3 -c '
 import json, sys
 args = json.load(sys.stdin)["services"]["wrfcoin-faucet"]["build"].get("args") or {}
 assert args.get("WRFCOIN_BUILD_REVISION") == "1" * 40, args
 assert args.get("WRFCOIN_BUILD_CREATED") == "2026-09-28T00:00:00Z", args
-' || fail "the deployed render does not pass the infra stamps to the faucet build"
+' || fail "the public example render does not pass the infra stamps to the faucet build"
 fi
 
 echo foreign_repo_images_not_labelled_as_infra

@@ -194,21 +194,24 @@ groups:
       # time the raw BFT-finalized height advances (core4 #1399). The guard
       # `> 0` skips nodes that have never fired BFT (those are caught by the
       # separate `BftFinalityInert` alert on `wrfcoin_chain_bft_finality_active`).
+      # A restart may restore the same finalized block and reset or clear
+      # its local time gauge. Compare two observations of the raw height on
+      # the same node and chain too. Keep the timestamp guard for chains
+      # without that series, and the inert alarm for pre-vote zero heights.
       - alert: BftFinalityStalled
-        expr: time() - wrfcoin_chain_bft_last_advance_timestamp_seconds > 600 and wrfcoin_chain_bft_last_advance_timestamp_seconds > 0
+        expr: |
+          (time() - wrfcoin_chain_bft_last_advance_timestamp_seconds > 600
+            and wrfcoin_chain_bft_last_advance_timestamp_seconds > 0)
+          or
+          (wrfcoin_chain_bft_finalized_height > 0
+            and wrfcoin_chain_bft_finalized_height
+              <= wrfcoin_chain_bft_finalized_height offset 10m)
         for: 2m
         labels:
           severity: critical
         annotations:
           summary: "BFT finality has not advanced in 10+ minutes"
-          description: >
-            The BFT-finalized height on this node has not advanced in more
-            than 10 minutes (time() - wrfcoin_chain_bft_last_advance_timestamp_seconds > 600).
-            Unlike FinalityStalled, this alert cannot be masked by the
-            probabilistic `tip - MAX_REORG_DEPTH` fallback gauge. It fires
-            even if `wrfcoin_chain_finalized_height` is still advancing.
-            Investigate the BFT finality gadget, validator vote flow, and the
-            `wrfcoin/finality-votes/1` gossip topic. See wrfcoin/core4#1399.
+          description: "Raw BFT finality is stale. Check the last observed advance and compare raw finalized heights across producers. A rising tip, the depth fallback or a restart cannot establish fresh finality. Check validator votes and gossip before resuming settlement."
 
       # Critical: BFT finality has never fired on this node.
       #

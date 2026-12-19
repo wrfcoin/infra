@@ -309,7 +309,7 @@ test('mainnet opt-in preserves opaque chain id 111 end-to-end through owner proo
   const origGet = node.get;
   node.get = async (route) => {
     if (route === '/network/info') {
-      return { status: 200, body: { ok: true, data: { chain_id: '111', network_id: 'mainnet', chain_height: chain.height } } };
+      return { status: 200, body: { ok: true, data: { chain_id: '111', network_id: 'mainnet', genesis_hash: '0x' + s.config.genesisHash, chain_height: chain.height } } };
     }
     return origGet(route);
   };
@@ -369,6 +369,53 @@ test('mainnet opt-in preserves opaque chain id 111 end-to-end through owner proo
   assert.equal(cliCalls[1][cliCalls[1].indexOf('--key-label') + 1], 'station-registrar-111');
   assert.equal(cliCalls[1][cliCalls[1].indexOf('--pin-env') + 1], 'REGISTRAR_HSM_PIN');
   assert.equal(cliCalls[1].includes('--key-file'), false);
+});
+
+test('mainnet binds the node to the configured first block before admitting a phone', async () => {
+  const s = setup({ ...MAINNET_HSM_ENV, STATION_REGISTRAR_SOFT_CEILING: '1' });
+  const { chain, node } = fakeNode();
+  chain.stations = [{ hardware_model: 'phone-barometer', is_active: true }];
+  const original = node.get;
+  const info = { chain_id: '111', network_id: 'mainnet', genesis_hash: s.config.genesisHash, chain_height: chain.height };
+  let reported;
+  node.get = async (route) => route === '/network/info'
+    ? { status: 200, body: { ok: true, data: reported } }
+    : original(route);
+  const ownerAddr = owner();
+  const key = OWNER_KEYS.get(ownerAddr);
+  const stationId = policy.mobileStationId(ownerAddr, 0);
+  const sig = crypto.sign(null, policy.stationOwnershipMessage('111', 'mainnet', stationId, ownerAddr),
+    key.privateKey).toString('hex');
+  const body = row(ownerAddr, { station_id: stationId, owner_pubkey: key.pubkey, owner_signature: sig });
+  let calls = 0;
+  const svc = createService({ config: s.config, store: s.store, node, runCli: () => { calls += 1; },
+    now: () => s.clock.now, log: () => {} });
+  await withServer(svc, async (base) => {
+    for (const change of [{ genesis_hash: 'bc'.repeat(32) }, { genesis_hash: undefined },
+      { genesis_hash: 'unknown' }, { chain_id: 111 }]) {
+      s.clock.now += 31000;
+      reported = { ...info, ...change };
+      const r = await post(base, body);
+      assert.equal(r.status, 503);
+      assert.equal(r.body.error.code, 'REGISTRAR_WRONG_CHAIN');
+    }
+    s.clock.now += 31000;
+    reported = info;
+    const r = await post(base, body);
+    assert.equal(r.status, 409);
+    assert.equal(r.body.error.code, 'REGISTRAR_CEILING');
+    assert.match(r.body.error.message, /mainnet/i);
+  });
+  assert.equal(calls, 0);
+});
+
+test('no mixed network identity or placeholder Mainnet block pin', () => {
+  for (const change of [{ WRFCOIN_NETWORK_ID: 'testnet', STATION_REGISTRAR_KEY_FILE: KEY_FILE },
+    { STATION_REGISTRAR_GENESIS_HASH: '0'.repeat(64) }]) {
+    const s = setup({ ...MAINNET_HSM_ENV, ...change });
+    assert.equal(s.service.configured(), false);
+    assert.throws(() => validateStartupConfig(s.config));
+  }
 });
 
 test('mainnet opt-in requires chain id strictly "111" and a present network_id from the node', async () => {

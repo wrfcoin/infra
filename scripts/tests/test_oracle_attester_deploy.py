@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 DOCKERFILE = ROOT / "infra/docker/Dockerfile.core"
 OVERLAY = ROOT / "testnet/docker-compose.oracle-attester.yml"
 DESKTOP_YUBIKEY = ROOT / "testnet/docker-compose.oracle-attester-yubikey.desktop.yml"
-N5_YUBIKEY = ROOT / "testnet/docker-compose.oracle-attester-yubikey.n5.yml"
+HOST_PCSC = ROOT / "testnet/docker-compose.oracle-attester-yubikey.pcsc.example.yml"
 HSM_ENTRYPOINT = ROOT / "infra/docker/hsm-service-entrypoint.sh"
 IMAGE_WORKFLOW = ROOT / ".github/workflows/oracle-attester-image.yml"
 CUTOVER = ROOT / "testnet/ORACLE_ATTESTER_CUTOVER.md"
@@ -86,13 +86,18 @@ def test_core_image_has_a_separate_attester_target_without_changing_node_role():
     dockerfile = _without_comments(DOCKERFILE.read_text())
 
     builds = re.findall(
-        r"FROM builder-base AS (?P<stage>[^\n]+)\s+RUN cargo build(?P<body>.*?)(?=FROM)",
+        r"FROM builder-base AS (?P<stage>[^\n]+)\s+(?P<body>.*?)(?=FROM)",
         dockerfile,
         flags=re.DOTALL,
     )
     assert len(builds) == 2, "node and attester must use separate Cargo builds"
     node_build = next(body for stage, body in builds if stage == "node-builder")
     attester_build = next(body for stage, body in builds if stage == "attester-builder")
+    for body in (node_build, attester_build):
+        assert len(re.findall(r"^RUN ", body, re.MULTILINE)) == 1
+        assert body.count("cargo build --release --locked ") == 1
+    assert "--bin oracle_attester" not in node_build
+    assert "--bin launch_api" not in attester_build
     assert "--bin launch_api" in node_build
     assert "--bin oracle_attester" in attester_build
 
@@ -270,9 +275,9 @@ def test_reference_station_is_documented_and_env_completeness_requires_it(tmp_pa
 
 def test_yubikey_overlays_select_transport_without_changing_custody_identity():
     desktop = _load_compose(DESKTOP_YUBIKEY)["services"]["oracle-attester"]
-    n5 = _load_compose(N5_YUBIKEY)["services"]["oracle-attester"]
+    host = _load_compose(HOST_PCSC)["services"]["oracle-attester"]
 
-    for service in (desktop, n5):
+    for service in (desktop, host):
         assert service["user"] == "root"
         assert set(service["cap_add"]) == {"SETUID", "SETGID"}
         assert (
@@ -287,7 +292,12 @@ def test_yubikey_overlays_select_transport_without_changing_custody_identity():
 
     assert desktop["devices"] == ["/dev/bus/usb:/dev/bus/usb"]
     assert "/run/pcscd" in desktop["tmpfs"]
-    assert n5["volumes"] == ["/run/pcscd:/run/pcscd:ro"]
+    # The public example requires an explicit socket directory. Exercise the
+    # same read-only transport without relying on a private installation file.
+    volumes = host["volumes"]
+    assert len(volumes) == 1
+    assert re.fullmatch(r"\$\{WRFCOIN_PCSC_SOCKET_DIR:\?[^}]+\}:/run/pcscd:ro", volumes[0])
+    assert re.sub(r"\$\{[^}]+\}", "/run/pcscd", volumes[0]) == "/run/pcscd:/run/pcscd:ro"
 
     launcher = _without_comments(HSM_ENTRYPOINT.read_text())
     assert "--keypairgen" not in launcher
@@ -337,3 +347,24 @@ def test_reference_cap_renders_empty_when_unset_and_set_when_given(tmp_path):
     given = yaml.safe_load(_compose_config(tmp_path, env).stdout)["services"]["oracle-attester"]["environment"]
     assert given["WRFCOIN_ATTESTER_REFERENCE_MODE"] == "shadow"
     assert given["WRFCOIN_ATTESTER_MAX_REFERENCE_KM"] == "12.3"
+
+
+def test_example_transport_requires_an_explicit_read_only_socket(tmp_path):
+    # Only render a synthetic service. Never contact a broker or a signer.
+    base = tmp_path / "test.yml"
+    base.write_text("services:\n  oracle-attester: {image: example/attester}\n")
+    cmd = ["docker", "compose", "--env-file", os.devnull, "-f", str(base),
+           "-f", str(HOST_PCSC), "config", "--format", "json"]
+    clean = {k: v for k, v in os.environ.items() if k != "WRFCOIN_PCSC_SOCKET_DIR"}
+    absent = subprocess.run(cmd, env=clean, cwd=tmp_path, capture_output=True, text=True)
+    assert absent.returncode != 0
+    assert "WRFCOIN_PCSC_SOCKET_DIR" in absent.stderr
+    supplied = dict(clean, WRFCOIN_PCSC_SOCKET_DIR="/run/fixture-pcscd")
+    result = subprocess.run(cmd, env=supplied, cwd=tmp_path,
+                            capture_output=True, text=True, check=True)
+    svc = yaml.safe_load(result.stdout)["services"]["oracle-attester"]
+    assert not svc.get("devices")
+    [volume] = svc["volumes"]
+    assert volume["source"] == "/run/fixture-pcscd"
+    assert volume["target"] == "/run/pcscd"
+    assert volume["read_only"] is True

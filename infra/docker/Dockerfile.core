@@ -40,12 +40,22 @@ COPY core4/ .
 # that env var is ignored with a warning, so a later release's notice could
 # reach a node only as a file. Every core4 pin since #3140 (70d55b776) has it.
 FROM builder-base AS node-builder
-RUN cargo build --release -p wrfcoin-native-chain \
+# The runtime label alone does not set launch_api's compile-time node_build.
+# Pass the same full revision only on a pinned build. An unlabelled local
+# build retains the API's null value. Neither field is a source attestation.
+ARG WRFCOIN_BUILD_REVISION
+RUN set -eu; \
+    if [ -n "${WRFCOIN_BUILD_REVISION:-}" ]; then \
+      case "$WRFCOIN_BUILD_REVISION" in *[!0-9a-f]*|0000000000000000000000000000000000000000) exit 2 ;; esac; \
+      test "${#WRFCOIN_BUILD_REVISION}" -eq 40; \
+      export WRFCOIN_BUILD_COMMIT="$WRFCOIN_BUILD_REVISION"; \
+    fi; \
+    cargo build --release --locked -p wrfcoin-native-chain \
       --bin launch_api \
       --features "full-mining,p2p,hsm,upgrade-notice-fetch"
 
 FROM builder-base AS attester-builder
-RUN cargo build --release -p wrfcoin-native-chain \
+RUN cargo build --release --locked -p wrfcoin-native-chain \
       --bin oracle_attester \
       --features "hsm,attester"
 

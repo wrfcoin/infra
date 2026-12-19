@@ -119,6 +119,9 @@ for service_name in ("softhsm-init", "softhsm-seed-init"):
     # Compose keeps escaped dollars in `config` output, then passes a single
     # dollar to the container command at runtime.
     command = command.replace("$$", "$")
+    # The sync-only branch touches a readiness marker. Keep test markers private
+    # to this render, even when multiple offline jobs use the same machine.
+    command = command.replace("/tmp/softhsm-ready", '"$HSM_TEST_MARKER"')
     (output_dir / service_name).write_text(command, encoding="utf-8")
 PY
   echo "PASS: ${label}: no PIN value in any service environment, command or entrypoint"
@@ -162,6 +165,7 @@ PY
   set +e
   sync_output="$(
     timeout 1 env \
+      HSM_TEST_MARKER="${command_dir}/softhsm-ready" \
       WRFCOIN_SYNC_ONLY=1 \
       WRFCOIN_HSM_PIN='' \
       WRFCOIN_HSM_SO_PIN='' \
@@ -169,7 +173,7 @@ PY
   )"
   sync_status=$?
   set -e
-  if [ "${sync_status}" -ne 124 ] \
+  if [ "${sync_status}" -ne 124 ] || [ ! -f "${command_dir}/softhsm-ready" ] \
     || ! grep -q "Sync-only mode: no signing token will be created" <<<"${sync_output}"; then
     printf 'FAIL: %s: sync-only initializer did not stay healthy without HSM PINs (rc=%s)\n%s\n' \
       "$label" "${sync_status}" "${sync_output}" >&2

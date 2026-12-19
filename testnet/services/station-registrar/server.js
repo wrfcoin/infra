@@ -308,8 +308,8 @@ function createService({
     const networkAllowed = config.networkId === 'testnet'
       || (isMainnet && config.allowMainnet);
     const chainIdAllowed = isMainnet
-      ? config.chainId === '111'
-      : /^[0-9A-Za-z_-]{1,32}$/.test(config.chainId);
+      ? config.chainId === '111' && config.genesisHash !== '0'.repeat(64)
+      : config.chainId !== '111' && /^[0-9A-Za-z_-]{1,32}$/.test(config.chainId);
     const signerAllowed = isMainnet
       ? Boolean(
           config.mainnetBlockOne
@@ -402,7 +402,13 @@ function createService({
     const nodeNetworkId = config.networkId === 'mainnet'
       ? info?.network_id
       : (info?.network_id ?? config.networkId);
-    if (String(info?.chain_id) !== config.chainId
+    // Rehearsal and production have the same 111/mainnet labels. Require
+    // the independently pinned block-one hash on every Mainnet head check.
+    const wrongInstance = config.networkId === 'mainnet' && (
+      info?.chain_id !== config.chainId || typeof info.genesis_hash !== 'string'
+      || info.genesis_hash.replace(/^0x/, '').toLowerCase() !== config.genesisHash
+    );
+    if (wrongInstance || String(info?.chain_id) !== config.chainId
       || typeof nodeNetworkId !== 'string' || nodeNetworkId !== config.networkId) {
       throw new RegistrarError(503, 'REGISTRAR_WRONG_CHAIN', 'The node is on another chain');
     }
@@ -517,7 +523,7 @@ function createService({
     }
     const count = (await stationCounts(null, { counts: given })).phone;
     if (count >= config.softCeiling) {
-      throw new RegistrarError(409, 'REGISTRAR_CEILING', 'The testnet phone station ceiling is reached; no new phone stations for now', {
+      throw new RegistrarError(409, 'REGISTRAR_CEILING', `The ${config.networkId} phone station ceiling is reached. No new phone stations for now.`, {
         phoneStations: count, ceiling: config.softCeiling,
       });
     }
@@ -576,7 +582,7 @@ function createService({
     const code = policy.limitRefusal(limits, records, entry, at);
     if (!code) return;
     const status = ['ALREADY_REQUESTED', 'DUPLICATE_DEVICE'].includes(code) ? 409 : 429;
-    let message = 'Registration is refused by the testnet limits; try later';
+    let message = `Registration is refused by the ${config.networkId} limits. Try later.`;
     if (code === 'ALREADY_REQUESTED') message = 'This station was already requested';
     if (status === 409 && policy.kindOf(entry) === 'web') message = 'This station or device was already requested';
     throw new RegistrarError(status, code, message, {
@@ -1089,10 +1095,13 @@ function readRawBody(req) {
 
 function validateStartupConfig(config) {
   if (config.networkId === 'mainnet' || config.chainId === '111') {
+    if (config.networkId !== 'mainnet' || config.chainId !== '111') {
+      throw new Error('Mainnet registration requires exactly 111/mainnet');
+    }
     if (config.webEnabled) {
       throw new Error('STATION_REGISTRAR_WEB_ENABLED=true is refused on mainnet (chain 111); core4 does not support --web on mainnet');
     }
-    if (!HEX64.test(config.genesisHash)) {
+    if (!HEX64.test(config.genesisHash) || config.genesisHash === '0'.repeat(64)) {
       throw new Error('STATION_REGISTRAR_GENESIS_HASH (64 hex) is required on mainnet (chain 111)');
     }
     if (!config.mainnetBlockOne) {
