@@ -136,6 +136,10 @@
         "reason": "Current-main launch-path regression; source inspection confirms synthetic inputs, daemonless renders or stubbed external calls only."
       },
       {
+        "path": "scripts/tests/test_node_builder_revision.py",
+        "reason": "Check revision propagation with a temporary Cargo stub and synthetic revision values."
+      },
+      {
         "path": "scripts/tests/test_node_image_ship_features.py",
         "reason": "Portable source/fixture regression; no owner credentials or live host required."
       },
@@ -174,6 +178,10 @@
       {
         "path": "scripts/tests/test_public_runner_policy.py",
         "reason": "Portable source/fixture regression; no owner credentials or live host required."
+      },
+      {
+        "path": "scripts/tests/test_recovery_role.py",
+        "reason": "Check startup roles and Compose rendering with synthetic values and stub exits before token setup."
       },
       {
         "path": "scripts/tests/test_reference_shadow_owner.py",
