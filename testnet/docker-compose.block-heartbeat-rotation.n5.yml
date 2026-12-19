@@ -12,3 +12,7 @@ services:
       # this one.
       WRFCOIN_MINER_ADDRESS: '0x19147ee4e2057669db0d9ff98559266ebbff8cf9'
       BLOCK_HEARTBEAT_FALLBACK_STEP_SECONDS: ${BLOCK_HEARTBEAT_FALLBACK_STEP_SECONDS:-60}
+      # Defaults are the heartbeat's own unset values (0 = no self-streak cap, 5 s skew), so
+      # rendering is unchanged unless .env sets them.
+      BLOCK_HEARTBEAT_MAX_SELF_STREAK: ${BLOCK_HEARTBEAT_MAX_SELF_STREAK:-0}
+      BLOCK_HEARTBEAT_MAX_SKEW_SECONDS: ${BLOCK_HEARTBEAT_MAX_SKEW_SECONDS:-5}

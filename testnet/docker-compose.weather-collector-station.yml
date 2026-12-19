@@ -1,0 +1,35 @@
+# OPT-IN overlay: point the weather collectors at one real station and sign their submissions with a
+# dedicated collector key file. Add AFTER docker-compose.testnet.yml. Not part of any default compose set.
+#
+# Every value comes from .env: nothing that identifies a real station or its location belongs in this
+# repo. Empty station settings fall back to the collector's own defaults, as if they were unset.
+#
+#   PWS_STATION_ID, PWS_STATION_NAME, PWS_LOCATION, PWS_LAT, PWS_LON   the station being reported
+#   AMBIENT_DEVICE_MAC                                                 which Ambient Weather device is it
+#   NWS_STATION_ID                                                     NWS station used for comparison
+#   WRFCOIN_COLLECTOR_KEY_FILE         host path of the single collector's signing key file (read-only)
+#   WRFCOIN_MULTI_COLLECTOR_KEY_FILE   host path of the multi collector's signing key file (read-only)
+services:
+  weather-collector:
+    environment:
+      PWS_STATION_ID: ${PWS_STATION_ID:-}
+      PWS_STATION_NAME: ${PWS_STATION_NAME:-}
+      PWS_LOCATION: ${PWS_LOCATION:-}
+      PWS_LAT: ${PWS_LAT:-}
+      PWS_LON: ${PWS_LON:-}
+      AMBIENT_DEVICE_MAC: ${AMBIENT_DEVICE_MAC:-}
+      NWS_STATION_ID: ${NWS_STATION_ID:-}
+      COLLECTOR_SIGNING_KEY_FILE: /run/house-relay/house-relay.json
+    volumes:
+      - type: bind
+        source: ${WRFCOIN_COLLECTOR_KEY_FILE:?Set WRFCOIN_COLLECTOR_KEY_FILE to the single collector key file}
+        target: /run/house-relay/house-relay.json
+        read_only: true
+  weather-collector-multi:
+    environment:
+      COLLECTOR_SIGNING_KEY_FILE: /run/house-relay/house-relay.json
+    volumes:
+      - type: bind
+        source: ${WRFCOIN_MULTI_COLLECTOR_KEY_FILE:?Set WRFCOIN_MULTI_COLLECTOR_KEY_FILE to the multi collector key file}
+        target: /run/house-relay/house-relay.json
+        read_only: true

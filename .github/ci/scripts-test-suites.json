@@ -258,6 +258,10 @@
         "reason": "Portable source/fixture regression; no owner credentials or live host required."
       },
       {
+        "path": "scripts/tests/test-live-settings-in-compose.sh",
+        "reason": "Portable source/fixture regression; no owner credentials or live host required."
+      },
+      {
         "path": "scripts/tests/test-backend-metrics-scrape-auth.sh",
         "reason": "Portable source/fixture regression; no owner credentials or live host required."
       },
