@@ -7,6 +7,9 @@
 # WARNING: any change to this fixture means EVERY deployed N5 heartbeat is recreated on its next
 # `compose up` (config drift recreates the container; cf. the h41993 halt). That is owner-visible:
 # do not change it without owner sign-off.
+# The /app source is printed as <compose-project-dir>/... (the test rewrites the checkout's own testnet/ path).
+# It was ${WRFCOIN_ROOT}/infra/testnet/services/block-heartbeat until the mount became project-relative;
+# a deploy whose compose project dir IS $WRFCOIN_ROOT/infra/testnet renders the same absolute path, so no recreate.
 {
   "profiles": [
     "block-heartbeat-n5"
@@ -77,7 +80,7 @@
   "volumes": [
     {
       "type": "bind",
-      "source": "/path/to/wrfcoin-deploy/infra/testnet/services/block-heartbeat",
+      "source": "<compose-project-dir>/services/block-heartbeat",
       "target": "/app",
       "read_only": true,
       "bind": {}

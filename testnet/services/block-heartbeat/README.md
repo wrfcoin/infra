@@ -53,7 +53,9 @@ Existing default mounts, commands, roster and state volumes remain intact.
    or rebuild/recreate the node. Use the reviewed infra head to stage ONLY
    `testnet/docker-compose.block-heartbeat.yml` and
    `testnet/services/block-heartbeat/` into the existing deployment's infra
-   tree; the daemon's read-only bind mount uses that directory. Fetch/archive
+   tree; the daemon's read-only bind mount is `./services/block-heartbeat`,
+   relative to the Compose project directory (`testnet/`), so it always runs
+   the code beside the compose file it was rendered from. Fetch/archive
    or copy these exact paths from the reviewed infra release, rather than
    replacing the live Compose chain with a different stack.
 
