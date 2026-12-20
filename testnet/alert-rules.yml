@@ -605,6 +605,77 @@ groups:
   # Optional probes. Their scrape jobs live in testnet/prometheus-scrape.optional/
   # and are enabled per deployment by copying the file into prometheus-scrape.d/
   # (Prometheus loads scrape.d/*.yml). Without the job these rules have no series.
+      # 111 requires both privately mapped physical collection paths. Do not
+      # group by sender, which may be shared or change across rotations.
+      - alert: CollectorPathSilent
+        expr: |
+          max by (chain, collector) (
+            (wrfcoin_collector_reading_age_seconds{chain="111",collector=~"A|B"} > 600)
+            and on (job, instance, chain)
+              (time() - wrfcoin_chain_tip_timestamp_seconds{chain="111"} < 600)
+            and on (job, instance, chain)
+              (wrfcoin_collector_coverage_ready{chain="111"} == 1)
+            and on (job, instance, chain)
+              (time() - wrfcoin_chain_ops_exporter_last_success_timestamp_seconds{chain="111",check="collector_paths"} <= 180)
+            and on (job, instance, chain)
+              (time() - wrfcoin_chain_ops_exporter_last_success_timestamp_seconds{chain="111",check="collector_paths"} <= 180)
+          )
+        for: 1m
+        labels:
+          severity: critical
+          service: station-readings
+        annotations:
+          summary: "Chain 111 collector {{ $labels.collector }} has no recent verified reading"
+          description: "Check the collector, upstream link, pressure worker and oracle quorum. Confirm recovery on chain."
+
+      - alert: CollectorCoverageMissing
+        expr: |
+          group by (chain) (last_over_time(up{chain="111"}[1d]))
+          unless on (chain) (
+            (wrfcoin_collector_coverage_ready{chain="111"} == 1)
+            and on (job, instance, chain)
+              (time() - wrfcoin_chain_ops_exporter_last_success_timestamp_seconds{chain="111",check="collector_paths"} <= 180)
+            and on (job, instance, chain) (wrfcoin_collector_reading_age_seconds{chain="111",collector="A"} >= 0)
+            and on (job, instance, chain) (wrfcoin_collector_reading_age_seconds{chain="111",collector="B"} >= 0)
+            and on (job, instance, chain) wrfcoin_chain_tip_timestamp_seconds{chain="111"}
+          )
+        for: 2m
+        labels:
+          severity: critical
+          service: chain-monitoring
+        annotations:
+          summary: "Chain 111 is missing collector A or B monitoring"
+          description: "Restore both independent observations and verify the block-one pin. A quiet alarm cannot establish collection."
+
+      # A scraped timestamp alone cannot prove that the raw (unclamped)
+      # height and the signal-active flag are both still available.
+      - alert: ChainRawFinalityMissing
+        expr: |
+          group by (chain) (
+            last_over_time(up{chain="111",job="wrfcoin-node"}[1d])
+            unless on (job, instance, chain) (
+              (wrfcoin_chain_bft_finalized_height{chain="111"} >= 0)
+              and on (job, instance, chain) (wrfcoin_chain_bft_finality_active{chain="111"} >= 0)
+              and on (job, instance, chain) (wrfcoin_chain_bft_last_advance_timestamp_seconds{chain="111"} >= 0)
+            )
+          )
+          or
+          (
+            group by (chain) (last_over_time(up{chain="111"}[1d]))
+            unless on (chain) (
+              (wrfcoin_chain_bft_finalized_height{chain="111"} >= 0)
+              and on (job, instance, chain) (wrfcoin_chain_bft_finality_active{chain="111"} >= 0)
+              and on (job, instance, chain) (wrfcoin_chain_bft_last_advance_timestamp_seconds{chain="111"} >= 0)
+            )
+          )
+        for: 2m
+        labels:
+          severity: critical
+          service: chain-monitoring
+        annotations:
+          summary: "Chain 111 is missing raw finality telemetry"
+          description: "Check the node scrape and finality metrics. Keep settlement on hold until raw BFT can be confirmed."
+
   - name: optional_probes
     rules:
       # The website as a visitor reaches it (wrfcoin-public-web blackbox job).

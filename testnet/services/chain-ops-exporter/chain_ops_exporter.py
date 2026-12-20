@@ -57,6 +57,8 @@ Environment:
                            that signs the station's reading transactions;
                            WATCHED_STATIONS above watches by station id)
   READING_TX_TYPES         default ContributionReveal (comma list)
+  COLLECTOR_STATIONS       private A=<id>,B=<id> mapping for collector_paths on 111
+  WRFCOIN_GENESIS_HASH     pinned actual block one, required for collector_paths
   EXPORTER_CHECKS          default node_pay,index,stations (liveness is opt-in): which checks run
                            (a second chain's node with no backend or bonds yet
                            runs liveness only; a check left out is not served,
@@ -89,7 +91,7 @@ LOOKBACK = int(os.environ.get("LIVENESS_LOOKBACK_BLOCKS", "96"))
 MAX_LIVE_READS = int(os.environ.get("LIVENESS_MAX_READS_PER_POLL", "20"))
 READING_TX_TYPES = frozenset(t.strip() for t in os.environ.get("READING_TX_TYPES", "ContributionReveal").split(",")
                              if t.strip())
-ALL_CHECKS = ("node_pay", "index", "stations", "liveness")
+ALL_CHECKS = ("node_pay", "index", "stations", "liveness", "collector_paths")
 DEFAULT_CHECKS = "node_pay,index,stations"   # liveness is opt-in: a deployment that does not ask for it never pages on it
 CHECKS = tuple(c for c in ALL_CHECKS
                if c in {x.strip() for x in os.environ.get("EXPORTER_CHECKS", DEFAULT_CHECKS).split(",")})
@@ -169,6 +171,23 @@ def parse_alias_list(spec: str, what: str, pattern: re.Pattern, normalise) -> li
 
 def parse_roster(spec: str) -> list[tuple[str, str]]:
     return parse_alias_list(spec, "PRODUCER_ROSTER", _HEX64_LIVE, lambda v: v.lower())
+
+
+def parse_collector_paths(spec: str, genesis: str) -> tuple[str, str, str]:
+    """The two path labels are fixed and do not disclose the station or its owner."""
+    block_one = genesis.removeprefix("0x").lower()
+    if not _HEX64_LIVE.fullmatch(block_one) or not block_one.strip("0"):
+        raise ValueError("collector_paths requires the actual block-one pin")
+    paths = {}
+    for item in spec.split(","):
+        label, sep, name = item.strip().partition("=")
+        if (not sep or label not in ("A", "B") or label in paths or not _STATION_ID.fullmatch(name)
+                or name in (".", "..") or name.casefold() in {v.casefold() for v in paths.values()}):
+            raise ValueError("collector_paths requires two distinct private bindings")
+        paths[label] = name
+    if set(paths) != {"A", "B"}:
+        raise ValueError("collector_paths requires both A and B")
+    return paths["A"], paths["B"], block_one
 
 
 def parse_station_accounts(spec: str) -> list[tuple[str, str]]:
@@ -257,11 +276,13 @@ class Exporter:
         stations: list[tuple[str, str]] | None = None,
         roster: list[tuple[str, str]] | None = None,
         watch_accounts: list[tuple[str, str]] | None = None,
+        collector_paths: tuple[str, str, str] | None = None,
     ):
         self.bonds = bonds
         self.stations = list(stations or [])
         self.roster = list(roster or [])
         self.watch_accounts = list(watch_accounts or [])
+        self.collector_paths = collector_paths
         # liveness: height -> (hash, timestamp, producer hex or None, reading senders), window heights only
         self.live_blocks: dict[int, tuple[str, float, str | None, frozenset[str]]] = {}
         self.get = get or http_get
@@ -479,6 +500,86 @@ class Exporter:
             out.append(metric("wrfcoin_station_onchain_scan_lag_blocks", max(0, tip - int(st["cursor"])), labels))
         return out
 
+    def collect_collector_paths(self, token: str) -> list[str]:
+        """Bounded, read-only watch of the two committed station streams.
+
+        Do not infer collector health from the sender account. The operator
+        may change that account or relay more than one station through it.
+        Drop all output from a partial or inconsistent scan on either path.
+        """
+        def check(condition):
+            if not condition:
+                raise CollectError("collector path projection incomplete or inconsistent")
+
+        def get(route):
+            try:
+                status, raw = self.get(NODE_URL + route, token)
+            except Exception:
+                # No exception text, URLs, account data or response material.
+                raise CollectError("collector path read failed") from None
+            check(status == 200 and type(raw) is dict and raw.get("ok") is not False
+                  and raw.get("success") is not False)
+            data = raw.get("data", raw)
+            check(type(data) is dict)
+            return data
+
+        check(self.collector_paths is not None)
+        path_a, path_b, pin = self.collector_paths
+        info = get("/network/info")
+        tip = info.get("chain_height")
+        check(type(tip) is int and tip >= 1 and info.get("chain_id") == "111"
+              and info.get("network_id") == "mainnet" and info.get("sync_status") == "synced"
+              and str(info.get("genesis_hash")).removeprefix("0x").lower() == pin)
+        current = get(f"/chain/block/{tip}")
+        tip_hash = current.get("hash")
+        now = self.clock()
+        stamp = block_time(current.get("timestamp"))
+        check(current.get("height") == tip and isinstance(tip_hash, str) and _HEX64_LIVE.fullmatch(tip_hash)
+              and tip_hash.strip("0") and stamp is not None and 0 < stamp <= now + 120)
+        start = max(0, tip - 32)
+        out = []
+        floor = None
+        for label, station in (("A", path_a), ("B", path_b)):
+            # Re-read a short tail each time to avoid persisting orphaned
+            # headers or hanging on to an old sender. A cursor includes the
+            # offset within its next block when a transaction limit was hit.
+            newest = None
+            after, offset = start, 0
+            for _ in range(4):
+                name = urllib.parse.quote(station, safe="")
+                page = get(f"/transactions/contributions/{name}/observations?after={after}&offset={offset}&limit=100")
+                items = page.get("items")
+                end, pos = page.get("next_after"), page.get("next_offset")
+                check(page.get("chain_height") == tip and page.get("state_tip") == tip_hash
+                      and type(items) is list and len(items) <= 100 and type(end) is int and type(pos) is int
+                      and (after, offset) < (end, pos) and 0 <= end <= tip and pos >= 0
+                      and page.get("has_more") is (end < tip) and (end < tip or pos == 0))
+                for item in items:
+                    check(type(item) is dict and item.get("station_id") == station
+                          and item.get("provenance_class") == "real")
+                    cid, h, observed = item.get("commit_id"), item.get("height"), item.get("observed_at")
+                    check(isinstance(cid, str) and _HEX64_LIVE.fullmatch(cid) and cid.strip("0")
+                          and type(h) is int and after < h <= end + int(pos > 0) and h <= tip
+                          and type(observed) is int and 0 < observed <= min(now, stamp) + 120)
+                    newest = max(newest or 0, min(observed, stamp))
+                after, offset = end, pos
+                if after == tip:
+                    break
+            check(after == tip and offset == 0)
+            if newest is None and floor is None:
+                first = get(f"/chain/block/{start + 1}")
+                floor = block_time(first.get("timestamp"))
+                check(first.get("height") == start + 1 and floor is not None and 0 < floor <= stamp)
+                # An empty, short scan cannot disprove activity in the
+                # preceding ten minutes on an already-running network.
+                check(start == 0 or now - floor > 600)
+            age = max(0, now - (newest if newest is not None else floor))
+            labels = {"collector": label}
+            out.append(metric("wrfcoin_collector_reading_age_seconds", age, labels))
+            out.append(metric("wrfcoin_collector_reading_seen", int(newest is not None), labels))
+        out.append(metric("wrfcoin_collector_coverage_ready", 1))
+        return out
+
     # -- loop ------------------------------------------------------------------------------------
     # -- chain liveness --------------------------------------------------------------------------
     def _read_block(self, height: int, token: str) -> tuple[str, float, str | None, frozenset[str]]:
@@ -572,6 +673,7 @@ class Exporter:
             ("index", self.collect_index),
             ("stations", self.collect_stations),
             ("liveness", self.collect_liveness),
+            ("collector_paths", self.collect_collector_paths),
         ):
             if check not in self.sections:
                 continue
@@ -580,7 +682,10 @@ class Exporter:
             except Exception as e:  # noqa: BLE001 - one failing check must not stop the other
                 self.errors[check] += 1
                 lines = []  # never serve stale gauges; staleness has its own alert
-                log(f"{check} collection failed: {e}")
+                if check == "collector_paths":
+                    log("collector_paths unavailable or not on the expected chain")
+                else:
+                    log(f"{check} collection failed: {e}")
             else:
                 self.last_success[check] = self.clock()
             with self.lock:
@@ -625,6 +730,10 @@ def main() -> int:
         stations = parse_watched_stations(os.environ.get("WATCHED_STATIONS", ""))
         roster = parse_roster(os.environ.get("PRODUCER_ROSTER", ""))
         accounts = parse_station_accounts(os.environ.get("STATION_WATCH", ""))
+        paths = None
+        if "collector_paths" in CHECKS:
+            paths = parse_collector_paths(os.environ.get("COLLECTOR_STATIONS", ""),
+                                          os.environ.get("WRFCOIN_GENESIS_HASH", ""))
     except ValueError as e:
         log(str(e))
         return 2
@@ -632,7 +741,7 @@ def main() -> int:
     if unknown or not CHECKS:
         log(f"invalid EXPORTER_CHECKS (known: {', '.join(ALL_CHECKS)})")
         return 2
-    exporter = Exporter(bonds, stations=stations, roster=roster, watch_accounts=accounts)
+    exporter = Exporter(bonds, stations=stations, roster=roster, watch_accounts=accounts, collector_paths=paths)
     server = serve(exporter)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     log(

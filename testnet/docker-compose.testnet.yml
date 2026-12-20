@@ -163,6 +163,12 @@ services:
     command:
       - |
         set -eu
+        # Resolve the role before touching any signing material.
+        case "$$(printf '%s' "$${WRFCOIN_SYNC_ONLY:-0}" | LC_ALL=C tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$$//')" in
+          1|true|yes|on) WRFCOIN_SYNC_ONLY=1 ;;
+          0|false|no|off) WRFCOIN_SYNC_ONLY=0 ;;
+          *) echo 'FATAL: invalid sync-only switch.' >&2; exit 1 ;;
+        esac;
         if [ "$${WRFCOIN_SYNC_ONLY:-0}" = "1" ]; then
           echo "[softhsm-init] Sync-only mode: no signing token will be created."
           touch /tmp/softhsm-ready
@@ -241,6 +247,11 @@ services:
       test:
         - CMD-SHELL
         - >-
+          case "$$(printf '%s' "$${WRFCOIN_SYNC_ONLY:-0}" | LC_ALL=C tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$$//')" in
+            1|true|yes|on) WRFCOIN_SYNC_ONLY=1 ;;
+            0|false|no|off) WRFCOIN_SYNC_ONLY=0 ;;
+            *) echo 'FATAL: invalid sync-only switch.' >&2; exit 1 ;;
+          esac;
           if [ "$${WRFCOIN_SYNC_ONLY:-0}" = "1" ]; then
             test -f /tmp/softhsm-ready;
             exit $$?;
@@ -487,6 +498,11 @@ services:
       - /bin/sh
       - -ec
       - |
+        case "$$(printf '%s' "$${WRFCOIN_SYNC_ONLY:-0}" | LC_ALL=C tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$$//')" in
+          1|true|yes|on) WRFCOIN_SYNC_ONLY=1 ;;
+          0|false|no|off) WRFCOIN_SYNC_ONLY=0 ;;
+          *) echo 'FATAL: invalid sync-only switch.' >&2; exit 1 ;;
+        esac;
         if [ -z "$${WRFCOIN_P2P_EXTERNAL_ADDR:-}" ]; then
           if [ "$${WRFCOIN_SYNC_ONLY:-0}" != "1" ] || [ -n "$${WRFCOIN_SERVICE_ID:-}" ]; then
             echo "FATAL: WRFCOIN_P2P_EXTERNAL_ADDR is unset or empty on a non-sync-only peer." >&2
@@ -1333,6 +1349,8 @@ services:
       # PAYMASTER_CHAIN_ID and NETWORK_ID, so its challenge does not change.
       WRFCOIN_CHAIN_ID: "${WRFCOIN_CHAIN_ID:-777}"
       WRFCOIN_NETWORK_ID: testnet
+      # Bind public supply and station rewards to the actual block one.
+      WRFCOIN_GENESIS_HASH: "${WRFCOIN_GENESIS_HASH:-}"
       # Governance vote signing domain (backend#1329: server/utils/
       # governance-vote-signature.ts fails closed with 503 when unset).
       # Empty default, deliberately NOT `:?` (profiles do not scope interpolation).

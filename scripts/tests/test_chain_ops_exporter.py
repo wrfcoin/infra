@@ -465,3 +465,117 @@ class ChecksSelectionTest(unittest.TestCase):
         e.poll_once()
         self.assertNotIn('check="liveness"', e.render())
         self.assertNotIn("wrfcoin_chain_tip", e.render())
+
+
+class CollectorPathEvidenceTest(unittest.TestCase):
+    """Two synthetic committed observations, including a shared submitter."""
+    CUT = 'af'*32
+    WATCH = 'A=synthetic-left,B=synthetic-right'
+
+    def routes(self, a=850,b=70):
+        tip=100
+        now=T0+77*99
+        routes=live_routes(tip,readers_of=lambda h:(ST_1,) if h==99 else ())
+        routes[N+'/network/info']=(200,{'chain_id':'111','network_id':'mainnet',
+            'chain_height':tip,'genesis_hash':'0x'+self.CUT,'sync_status':'synced'})
+        for name,lag in [('synthetic-left',a),('synthetic-right',b)]:
+            url=f'{N}/transactions/contributions/{name}/observations?after=68&offset=0&limit=100'
+            items=[] if lag is None else [{'observed_at':now-lag,'station_id':name,
+                'commit_id':('01' if name.endswith('left') else '02')*32,
+                'provenance_class':'real','height':tip-lag//77}]
+            routes[url]=(200,{'ok':True,'data':{'chain_height':tip,'state_tip':f'{tip:064x}',
+                'next_after':tip,'next_offset':0,'has_more':False,'items':items}})
+        return routes
+
+    def load(self,routes):
+        return exp.Exporter([],get=Fake(routes),clock=lambda:T0+77*99,
+            collector_paths=exp.parse_collector_paths(self.WATCH,self.CUT))
+
+    def test_shared_sender_cannot_keep_a_silent_path_green(self):
+        for a,b in [(850,70),(70,850),(1140,1200),(60,20)]:
+            e=self.load(self.routes(a,b))
+            text='\n'.join(e.collect_collector_paths('fixture'))
+            self.assertNotIn('synthetic-',text)
+            self.assertNotIn(ST_1,text)
+            self.assertNotIn('fixture',text)
+            v=values(text)
+            self.assertEqual(v['wrfcoin_collector_reading_age_seconds{collector="A"}'],a)
+            self.assertEqual(v['wrfcoin_collector_reading_age_seconds{collector="B"}'],b)
+            self.assertEqual(v['wrfcoin_collector_coverage_ready'],1)
+            self.assertLessEqual(len(e.get.calls),6)
+
+    def test_path_without_a_reading_has_a_measured_lower_bound(self):
+        v=values('\n'.join(self.load(self.routes(None,68)).collect_collector_paths('fixture')))
+        self.assertEqual(v['wrfcoin_collector_reading_age_seconds{collector="A"}'],31*77)
+        self.assertEqual(v['wrfcoin_collector_reading_seen{collector="A"}'],0)
+
+    def test_both_explicit_bindings_and_the_cut_are_required(self):
+        for spec in ['', 'A=synthetic-left','A=x,A=y','A=x,B=x','A=x,B=y,C=z','name=x,B=y',
+                     'A=/,B=x','A=x,,B=y','A=x,B=y?','A=x,B=Y,X=other']:
+            with self.assertRaises(ValueError) as err:
+                exp.parse_collector_paths(spec,self.CUT)
+            self.assertNotIn('synthetic-',str(err.exception))
+        for bad in ['0'*64,'','invalid']:
+            with self.assertRaises(ValueError):
+                exp.parse_collector_paths(self.WATCH,bad)
+
+    def test_no_tip_or_untrusted_projection_can_report_health(self):
+        for change in [dict(chain_id='888'),dict(network_id='testnet'),dict(sync_status='syncing'),
+                       dict(genesis_hash='0x'+'aa'*32),dict(chain_height=True)]:
+            routes=self.routes()
+            routes[N+'/network/info'][1].update(change)
+            with self.assertRaises(exp.CollectError):
+                self.load(routes).collect_collector_paths('fixture')
+        for field,value in [('next_after',0),('has_more',True),('chain_height',101),('state_tip','aa'*32),
+                ('items',None),('next_offset',1)]:
+            routes=self.routes()
+            url=next(k for k in routes if 'synthetic-left' in k)
+            routes[url][1]['data'][field]=value
+            with self.assertRaises(exp.CollectError):
+                self.load(routes).collect_collector_paths('fixture')
+        for field,value in [('station_id','synthetic-right'),('observed_at',T0+100000),
+                ('height',-1),('height',101),('provenance_class','synthetic'),('commit_id',None)]:
+            routes=self.routes()
+            url=next(k for k in routes if 'synthetic-left' in k)
+            routes[url][1]['data']['items'][0][field]=value
+            with self.assertRaises(exp.CollectError):
+                self.load(routes).collect_collector_paths('fixture')
+
+    def test_no_url_or_station_id_in_error(self):
+        e=self.load(self.routes())
+        def fail(url,token):
+            raise OSError('synthetic-left private fixture details '+url)
+        e.get=fail
+        with self.assertRaises(exp.CollectError) as exc:
+            e.collect_collector_paths('fixture')
+        self.assertNotIn('synthetic-',str(exc.exception))
+        self.assertNotIn(N,str(exc.exception))
+
+    def test_cursor_advances_across_a_busy_block_and_checks_complete_coverage(self):
+        routes=self.routes()
+        url=next(k for k in routes if 'synthetic-left' in k)
+        original=routes[url]
+        next_page=url.replace('after=68&offset=0', 'after=68&offset=20')
+        routes[next_page]=original
+        routes[url]=(200,{'ok':True,'data':{'chain_height':100,'state_tip':f'{100:064x}',
+            'next_after':68,'next_offset':20,'has_more':True,'items':[]}})
+        out=self.load(routes).collect_collector_paths('fixture')
+        self.assertEqual(values('\n'.join(out))['wrfcoin_collector_reading_age_seconds{collector="A"}'],850)
+        routes[next_page]=routes[url]
+        with self.assertRaises(exp.CollectError):
+            self.load(routes).collect_collector_paths('fixture')
+
+    def test_prior_success_is_removed_on_inconsistent_or_missing_data(self):
+        from unittest.mock import patch
+        routes=self.routes()
+        with patch.object(exp,'read_token',return_value='fixture'), patch.object(exp,'CHECKS',('collector_paths',)):
+            e=self.load(routes)
+            e.poll_once()
+            self.assertIn('wrfcoin_collector_coverage_ready 1',e.render())
+            routes[N+'/network/info'][1]['chain_id']='888'
+            with patch.object(exp,'log') as send:
+                e.poll_once()
+                self.assertNotIn('synthetic-',str(send.call_args))
+            self.assertNotIn('wrfcoin_collector_coverage_ready',e.render())
+            self.assertNotIn('wrfcoin_collector_reading_age',e.render())
+            self.assertIn('errors_total{check="collector_paths"} 1',e.render())

@@ -66,7 +66,7 @@ def test_public_still_refuses_enabled_surfaces(tmp_path, name):
     assert result.returncode == 1 and "variant=public" in result.stderr
 
 
-def render(**values):
+def render_services(**values):
     result = subprocess.run(
         ["docker", "compose", "--env-file", str(ROOT / "testnet/.env.testnet.example"),
          "-f", str(ROOT / "testnet/docker-compose.testnet.yml"),
@@ -78,7 +78,28 @@ def render(**values):
         capture_output=True, text=True, timeout=30,
     )
     assert result.returncode == 0, result.stderr
-    return json.loads(result.stdout)["services"]["wrfcoin-frontend"]
+    return json.loads(result.stdout)["services"]
+
+
+def render(**values):
+    return render_services(**values)["wrfcoin-frontend"]
+
+
+@pytest.mark.parametrize("genesis", ["", "ab"*32])
+def test_progress_receipt_services_share_the_explicit_block_one_pin(genesis):
+    # Empty pins are meaningful on legacy test fixtures only. The current
+    # 888 bootstrap requires all its cut variables before compose can render.
+    bootstrap = (ROOT / "testnet/bootstrap.888.env").read_text()
+    values = {key: "fixture" for key in re.findall(r"\$\{(WRFCOIN_[A-Z0-9_]+):\?", bootstrap)}
+    values.update(WRFCOIN_CHAIN_ID="888" if genesis else "777", WRFCOIN_GENESIS_HASH=genesis,
+                  VITE_WRFCOIN_GENESIS_HASH="cd"*32)
+    services = render_services(**values)
+    args = services["wrfcoin-frontend"]["build"]["args"]
+    env = services["wrfcoin-backend"]["environment"]
+    assert args["VITE_WRFCOIN_GENESIS_HASH"] == env["WRFCOIN_GENESIS_HASH"] == genesis
+    dockerfile=(ROOT/"testnet/Dockerfile.frontend").read_text()
+    assert "ARG VITE_WRFCOIN_GENESIS_HASH=" in dockerfile
+    assert "ENV VITE_WRFCOIN_GENESIS_HASH=$VITE_WRFCOIN_GENESIS_HASH" in dockerfile
 
 
 def test_default_render_and_guard_remain_public_off(tmp_path):

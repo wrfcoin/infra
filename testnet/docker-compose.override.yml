@@ -182,6 +182,7 @@ services:
         # must match the backend's wallet-auth chain ID and network.
         VITE_WRFCOIN_CHAIN_ID: ${WRFCOIN_CHAIN_ID:-777}
         VITE_WRFCOIN_NETWORK_ID: ${VITE_WRFCOIN_NETWORK_ID:-testnet}
+        VITE_WRFCOIN_GENESIS_HASH: "${WRFCOIN_GENESIS_HASH:-}"
         # Same expression as wrfcoin-backend's WRFCOIN_WALLET_AUTH_ORIGIN in
         # docker-compose.testnet.yml, so the origin the wallet expects in the
         # login challenge can never diverge from the one the backend binds.

@@ -46,6 +46,41 @@ validate_genesis_bootstrap() {
 }
 validate_genesis_bootstrap
 
+# Resolve the same switch words and implied sentry role as launch_api before
+# any software-token setup. Invalid or contradictory input must stop here.
+role_word() {
+  word=$1
+  word="${word#"${word%%[![:space:]]*}"}"
+  word="${word%"${word##*[![:space:]]}"}"
+  printf '%s' "$word" | LC_ALL=C tr '[:upper:]' '[:lower:]'
+}
+
+resolve_startup_role() {
+  sync_word=$(role_word "${WRFCOIN_SYNC_ONLY:-}")
+  topology=$(role_word "${WRFCOIN_P2P_NODE_ROLE:-}")
+  case "$sync_word" in
+    1|true|yes|on) sync_role=1 ;;
+    0|false|no|off) sync_role=0 ;;
+    '') sync_role= ;;
+    *) echo 'FATAL: invalid sync-only switch.' >&2; return 1 ;;
+  esac
+  case "$topology" in
+    sentry)
+      [ "$sync_role" != 0 ] || { echo 'FATAL: contradictory sentry role.' >&2; return 1; }
+      sync_role=1 ;;
+    validator)
+      [ "$sync_role" != 1 ] || { echo 'FATAL: contradictory validator role.' >&2; return 1; } ;;
+    public|'') ;;
+    *) echo 'FATAL: unknown peer role.' >&2; return 1 ;;
+  esac
+  if [ "$sync_role" = 1 ] && [ "${WRFCOIN_CUTTER_PREGENESIS:-0}" = 1 ]; then
+    echo 'FATAL: a non-producing role cannot cut genesis.' >&2
+    return 1
+  fi
+  export WRFCOIN_SYNC_ONLY="${sync_role:-0}"
+}
+resolve_startup_role
+
 HSM_DIR="/app/data/hsm"
 SOFTHSM2_CONF="${HSM_DIR}/softhsm2.conf"
 TOKEN_LABEL="${WRFCOIN_HSM_TOKEN_LABEL:-wrfcoin-validator}"
