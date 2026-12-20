@@ -431,6 +431,10 @@
         "reason": "Portable source/fixture regression; no owner credentials or live host required."
       },
       {
+        "path": "scripts/tests/test-iot-compose-logs-tmpfs.sh",
+        "reason": "Portable compose render check; render-only env values, no live host required."
+      },
+      {
         "path": "scripts/tests/test-station-registrar-compose.sh",
         "reason": "Portable compose render and Dockerfile source check; render-only env values, no key, no live host required."
       },

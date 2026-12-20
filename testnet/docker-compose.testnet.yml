@@ -1711,6 +1711,11 @@ services:
     tmpfs:
       - /tmp:noexec,nosuid,size=100m
       - /app/logs:noexec,nosuid,size=100m
+      # iot_sensor_networks_server.js always adds winston File transports at logs/iot-error.log and
+      # logs/iot-combined.log, relative to the working dir /app/backend. winston creates that dir when the
+      # transport is built, so on this read-only root the server exits at start (ENOENT mkdir 'logs')
+      # unless /app/backend/logs is writable.
+      - /app/backend/logs:noexec,nosuid,size=50m
     deploy:
       resources:
         limits:
