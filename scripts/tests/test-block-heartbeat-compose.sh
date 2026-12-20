@@ -33,6 +33,14 @@ render() {
         -f "$repo/testnet/docker-compose.cut-miner.yml" \
         "${overlay_args[@]}" config --format json
 }
+# The heartbeat code is mounted from the compose project dir (testnet/), so the rendered source is the
+# checkout's own absolute path: print it as <compose-project-dir>/... so the golden fixture is machine-independent.
+# shellcheck disable=SC2016  # the ${...} below are JavaScript template literals, not shell expansions
+extract_n5() {
+    node -e 'const [repo, file] = process.argv.slice(1); const s = JSON.parse(require("fs").readFileSync(file)).services["block-heartbeat"];
+for (const v of s.volumes || []) if (v.source && v.source.startsWith(`${repo}/testnet/`)) v.source = `<compose-project-dir>/${v.source.slice(repo.length + "/testnet/".length)}`;
+console.log(JSON.stringify(s, null, 2))' "$1" "$2"
+}
 render > "$scratch/default.json"
 render off > "$scratch/off.json"
 render base > "$scratch/base.json"
@@ -42,16 +50,19 @@ render n5rot > "$scratch/n5rot.json"
 fixture="$repo/scripts/tests/fixtures/block-heartbeat-n5-default.render.yml"
 if [[ -n "${BASELINE_OVERLAY:-}" ]]; then
     render baseline > "$scratch/baseline.json"; src="$scratch/baseline.json"
-    node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1])).services["block-heartbeat"];console.log(JSON.stringify(s,null,2))' "$src"
+    extract_n5 "$repo" "$src"
     exit 0
 fi
 [[ -f "$fixture" ]] || { echo "missing golden fixture $fixture" >&2; exit 1; }
-node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1])).services["block-heartbeat"];console.log(JSON.stringify(s,null,2))' "$scratch/default.json" > "$scratch/n5-default.render"
+extract_n5 "$repo" "$scratch/default.json" > "$scratch/n5-default.render"
 grep -v '^#' "$fixture" > "$scratch/fixture.body"
 diff "$scratch/fixture.body" "$scratch/n5-default.render" || { echo "N5 default block-heartbeat render differs from golden fixture" >&2; exit 1; }
 echo "N5 default render matches golden fixture"
 render ws > "$scratch/ws.json"
 render mango > "$scratch/mango.json"
+for host in n5 ws mango; do
+    WRFCOIN_ROOT=/elsewhere/root WRFCOIN_DEPLOY_ROOT=/elsewhere/deploy render "$host" > "$scratch/roots-$host.json"
+done
 COLLECTOR_CORE4_PATH=/reviewed/core4 WEATHER_COLLECTOR_MINE=false render > "$scratch/first.json"
 COLLECTOR_CORE4_PATH=/reviewed/core4 COLLECTOR_MINE=false render > "$scratch/both.json"
 node - "$scratch" "$repo" <<'JS'
@@ -122,7 +133,18 @@ for (const svc of [ws, mango]) {
     assert.equal(svc.read_only, true);
     assert.equal(hb.config(svc.environment).miner, svc.environment.WRFCOIN_MINER_ADDRESS); // starts as rendered
 }
-console.log('Compose: five render controls + tmpfs shape passed');
+// The heartbeat code must come from the compose project that was rendered (testnet/services/block-heartbeat),
+// never from ${WRFCOIN_ROOT}/infra: a deploy rendered from any other checkout would otherwise run different code.
+const projectHeartbeat = `${process.argv[3]}/testnet/services/block-heartbeat`;
+for (const [file, name] of [['default', 'block-heartbeat'], ['ws', 'block-heartbeat-ws'], ['mango', 'block-heartbeat-mango'],
+    ['roots-n5', 'block-heartbeat'], ['roots-ws', 'block-heartbeat-ws'], ['roots-mango', 'block-heartbeat-mango']]) {
+    const app = read(file).services[name].volumes.filter((v) => v.target === '/app');
+    assert.equal(app.length, 1, `${file}/${name}: exactly one /app mount`);
+    assert.equal(app[0].type, 'bind');
+    assert.equal(app[0].read_only, true);
+    assert.equal(app[0].source, projectHeartbeat, `${file}/${name}: /app must be mounted from the rendered compose project`);
+}
+console.log('Compose: five render controls + tmpfs shape + project-relative heartbeat mount passed');
 JS
 # The heartbeat's own unit tests (turn rule, fallback ranks, payout pinning, self-streak guard, health).
 node --test "$repo/testnet/services/block-heartbeat/heartbeat.test.cjs"
