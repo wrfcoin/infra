@@ -617,8 +617,6 @@ groups:
               (wrfcoin_collector_coverage_ready{chain="111"} == 1)
             and on (job, instance, chain)
               (time() - wrfcoin_chain_ops_exporter_last_success_timestamp_seconds{chain="111",check="collector_paths"} <= 180)
-            and on (job, instance, chain)
-              (time() - wrfcoin_chain_ops_exporter_last_success_timestamp_seconds{chain="111",check="collector_paths"} <= 180)
           )
         for: 1m
         labels:
