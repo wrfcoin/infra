@@ -32,10 +32,12 @@
 #   if a native build ever fails.
 #
 # Usage:
-#   bash join-testnet-sync-node.sh [--root <WRFCOIN_ROOT>] [--bootstrap <multiaddr>] [--snapshot <url|dir>] [--emulate] [--yes] [--preflight]
+#   bash join-testnet-sync-node.sh [--root <WRFCOIN_ROOT>] [--bootstrap <multiaddr[,multiaddr...]>] [--snapshot <url|dir>] [--emulate] [--yes] [--preflight]
 #
 #   --root       Dir containing infra/ and core4/. Default: parent of this repo.
-#   --bootstrap  Override the bootstrap peer multiaddr. Default: the public seed
+#   --bootstrap  Override the bootstrap peers (one multiaddr or a comma-separated
+#                list, passed to the node as given). Beats BOOTSTRAP_PEERS from
+#                the environment. Default: the public seed list
 #                pinned in cut-pins.env (WRFCOIN_CUT_BOOTSTRAP,
 #                /dns4/seed.wrfcoin.com/tcp/9000/p2p/...). Also via BOOTSTRAP_PEERS.
 #   --snapshot   OPTIONAL. Base URL (or local dir) of a join snapshot
@@ -266,14 +268,27 @@ if [ "${PREFLIGHT}" = "1" ] && { [ "${ARCH}" = "x86_64" ] || [ "${ARCH}" = "amd6
 fi
 
 # Only an explicit tailnet bootstrap (a 100.64.0.0/10 address or a *.ts.net
-# name) selects automatic Tailscale advertising. The default public seed never
-# does: a sync-only node over the internet needs no advertised address at all.
-bootstrap_is_tailnet() {
+# name) selects automatic Tailscale advertising, and only when EVERY entry of
+# the comma-separated list is one. A public or mixed list never does: a
+# sync-only node over the internet needs no advertised address at all.
+bootstrap_entry_is_tailnet() {
   case "$1" in
     /ip4/100.6[4-9].*|/ip4/100.[7-9][0-9].*|/ip4/100.1[01][0-9].*|/ip4/100.12[0-7].*) return 0 ;;
     /dns4/*.ts.net/*|/dns/*.ts.net/*) return 0 ;;
     *) return 1 ;;
   esac
+}
+bootstrap_is_tailnet() {
+  local entries entry result=1
+  IFS=',' read -r -a entries <<<"$1"
+  # The ${entries[@]+...} form keeps an empty list safe under `set -u` on bash 3.2.
+  for entry in ${entries[@]+"${entries[@]}"}; do
+    entry="${entry//[[:space:]]/}"
+    [ -n "${entry}" ] || continue
+    bootstrap_entry_is_tailnet "${entry}" || return 1
+    result=0
+  done
+  return "${result}"
 }
 TS_IP=""
 if bootstrap_is_tailnet "${BOOTSTRAP_PEERS}"; then

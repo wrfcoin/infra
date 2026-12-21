@@ -153,6 +153,15 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash testnet/tests/test_onboarding_env_warns.sh
 
+      - name: Bootstrap seed list and pin parity
+        # testnet/check-seeds.sh on the shipped seeds.txt and cut-pins.env, plus
+        # its two fixture suites. Offline: nothing is resolved or dialed.
+        if: ${{ !cancelled() }}
+        run: |
+          bash testnet/tests/test_check_seeds.sh
+          bash testnet/tests/test_check_seeds_list.sh
+          bash testnet/check-seeds.sh
+
       - name: Shell suites (explicit public list)
         # Retain independent execution after pytest failure. Any suite failure
         # still fails this worker and the independent always() terminal.
