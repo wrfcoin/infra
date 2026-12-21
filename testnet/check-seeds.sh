@@ -51,6 +51,14 @@ while IFS= read -r raw_line || [ -n "$raw_line" ]; do
       ;;
   esac
 
+  # One address per line: a comma would let two addresses pass as one entry.
+  case "$line" in
+    *,*)
+      echo "ERROR: ${SEEDS_FILE}:${line_no} holds more than one address; use one per line: ${line}" >&2
+      exit 1
+      ;;
+  esac
+
   case "$line" in
     /ip4/*|/ip6/*|/dns4/*|/dns6/*|/dnsaddr/*)
       ;;
@@ -82,23 +90,7 @@ while IFS= read -r raw_line || [ -n "$raw_line" ]; do
 done < "$SEEDS_FILE"
 
 if [ "${#seed_lines[@]}" -eq 0 ]; then
-  echo "WARNING: no seed entries found in ${SEEDS_FILE}." >&2
-  echo "Add peer multiaddrs there or set BOOTSTRAP_PEERS manually in .env." >&2
-  if [ "$PRINT_ONLY" -eq 1 ]; then
-    exit 1
-  fi
-  exit 0
-fi
-
-pinned_bootstrap_listed=0
-for seed in "${seed_lines[@]}"; do
-  if [ "$seed" = "$WRFCOIN_CUT_BOOTSTRAP" ]; then
-    pinned_bootstrap_listed=1
-    break
-  fi
-done
-if [ "$pinned_bootstrap_listed" -ne 1 ]; then
-  echo "ERROR: pinned WRFCOIN_CUT_BOOTSTRAP from ${CUT_PINS_FILE} is not listed in ${SEEDS_FILE}: ${WRFCOIN_CUT_BOOTSTRAP}" >&2
+  echo "ERROR: no seed entries found in ${SEEDS_FILE}, but ${CUT_PINS_FILE} pins WRFCOIN_CUT_BOOTSTRAP." >&2
   exit 1
 fi
 
@@ -110,6 +102,15 @@ if [ "$unique_count" -ne "${#seed_lines[@]}" ]; then
 fi
 
 bootstrap_peers=$(IFS=,; printf '%s' "${seed_lines[*]}")
+
+# The pin is an ordered comma-separated list and must be exactly the seed lines,
+# in the same order. A single seed is a list of one.
+if [ "$bootstrap_peers" != "$WRFCOIN_CUT_BOOTSTRAP" ]; then
+  echo "ERROR: pinned WRFCOIN_CUT_BOOTSTRAP from ${CUT_PINS_FILE} does not match the seed lines in ${SEEDS_FILE} (same entries, same order)." >&2
+  echo "  pinned: ${WRFCOIN_CUT_BOOTSTRAP}" >&2
+  echo "  seeds:  ${bootstrap_peers}" >&2
+  exit 1
+fi
 
 if [ "$PRINT_ONLY" -eq 1 ]; then
   printf 'BOOTSTRAP_PEERS=%s\n' "$bootstrap_peers"

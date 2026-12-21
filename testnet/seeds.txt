@@ -27,6 +27,6 @@
 # dead peers. If this file is empty, there are no published seeds yet; coordinate
 # with the WRFCoin team or another operator for fresh peer addresses.
 
-# Chain 888 public seed. Must equal WRFCOIN_CUT_BOOTSTRAP in cut-pins.env
-# (check-seeds.sh refuses a mismatch).
+# Chain 888 public seeds. The lines below, joined by commas in this order, must
+# equal WRFCOIN_CUT_BOOTSTRAP in cut-pins.env (check-seeds.sh refuses a mismatch).
 /dns4/seed.wrfcoin.com/tcp/9000/p2p/12D3KooWMM7ukbQrn4BH2SjSNvyvAW2SaKUkHmDRng9KnifgYeWr

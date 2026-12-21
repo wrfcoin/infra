@@ -39,7 +39,7 @@ for arg in "$@"; do
         'Options are forwarded to testnet/join-testnet-sync-node.sh.' \
         '  -h, --help              Print this help without starting setup.' \
         '  --emulate               Use the x86_64 emulation build.' \
-        '  --bootstrap <multiaddr> Override the bootstrap peer (default: the pinned public seed).' \
+        '  --bootstrap <multiaddr[,multiaddr...]> Override the bootstrap peers (default: the pinned public seed list).' \
         '  --snapshot <url|dir>    Optional: start from a verified snapshot instead of genesis.' \
         'See testnet/JOIN_TESTNET.md for prerequisites and operator guidance.'
       exit 0

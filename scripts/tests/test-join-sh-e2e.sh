@@ -80,7 +80,7 @@ check "genesis hash is 64-hex, unprefixed" bash -c "[[ '${CUT_GENESIS}' =~ ^[0-9
 check "chain id is a decimal string" bash -c "[[ '${CUT_CHAIN}' =~ ^[0-9]+$ ]]"
 check "network id is set" bash -c "[ -n '${CUT_NETWORK}' ]"
 check "bootstrap is /ip4|dns4/<host>/tcp/<port>/p2p/<peer id>" \
-  bash -c "[[ '${CUT_BOOTSTRAP}' =~ ^/(ip4|dns4)/[^/]+/tcp/[0-9]{1,5}/p2p/12D3KooW[1-9A-HJ-NP-Za-km-z]{44}$ ]]"
+  bash -c "entry='/(ip4|dns4)/[^/,]+/tcp/[0-9]{1,5}/p2p/12D3KooW[1-9A-HJ-NP-Za-km-z]{44}'; [[ '${CUT_BOOTSTRAP}' =~ ^\${entry}(,\${entry})*$ ]]"
 check "exactly one assignment per pin (no drifted duplicate)" bash -c "
   for k in WRFCOIN_CUT_CORE4_COMMIT WRFCOIN_CUT_GENESIS_HASH WRFCOIN_CUT_CHAIN_ID WRFCOIN_CUT_NETWORK_ID WRFCOIN_CUT_BOOTSTRAP; do
     [ \"\$(grep -c \"^\${k}=\" '${REAL_PINS}')\" = 1 ] || exit 1; done"
@@ -153,6 +153,7 @@ with open(sys.argv[1], 'w') as handle:
     json.dump({key: os.environ.get(key) for key in keys}, handle)
 PY
   fi
+  printf '%s' "${BOOTSTRAP_PEERS-unset}" > "${S}/compose-bootstrap"
   echo started > "${S}/compose-up"; exit 0
 fi
 [ "$1" = run ] || unexpected "$@"
@@ -220,7 +221,7 @@ esac
 EOF
 cat > "${BIN}/tailscale" <<'EOF'
 #!/usr/bin/env bash
-case "$1" in status) echo "100.64.0.1 wrfcoin-testnet tagged-devices linux -" ;; ip) : ;; esac
+case "$1" in status) echo "100.64.0.1 wrfcoin-testnet tagged-devices linux -" ;; ip) echo "${E2E_TS_IP:-}" ;; esac
 EOF
 chmod +x "${BIN}/docker" "${BIN}/curl" "${BIN}/tailscale"
 
@@ -630,6 +631,45 @@ sync_only_no_inbound() {
 }
 check "sync-only, no inbound address, no snapshot: pinned seed, genesis sync, node started" sync_only_no_inbound
 
+echo "== e2e: bootstrap as a comma-separated list =="
+# Synthetic names; no lookup or dial of them happens (docker is a stub).
+SEED_A=/dns4/seed-a.example.com/tcp/9000/p2p/12D3KooWSyntheticA
+SEED_B=/dns4/seed-b.example.net/tcp/9000/p2p/12D3KooWSyntheticB
+TAIL_IP4=/ip4/100.64.0.2/tcp/9000/p2p/12D3KooWSyntheticTailA
+TAIL_DNS=/dns4/peer.example.ts.net/tcp/9000/p2p/12D3KooWSyntheticTailB
+TS_SELF=100.64.0.9
+
+# list_case <ws> <expected list> <expected advertise|''> [join args...]
+# E2E_BOOTSTRAP is what the operator exported ('' = nothing).
+list_case() {
+  local ws="$1" want="$2" adv="$3"; shift 3
+  E2E_ADVERTISE='' E2E_TS_IP="${TS_SELF}" run_join "${ws}" --yes "$@" \
+    || { tail -5 "${ws}/out.log" >&2; return 1; }
+  [ "$(env_val "${ws}" BOOTSTRAP_PEERS)" = "${want}" ] \
+    || { echo "    (.env list: $(env_val "${ws}" BOOTSTRAP_PEERS))" >&2; return 1; }
+  [ "$(cat "${ws}/state/compose-bootstrap")" = "${want}" ] || [ "$(cat "${ws}/state/compose-bootstrap")" = unset ] \
+    || { echo "    (compose inherits: $(cat "${ws}/state/compose-bootstrap"))" >&2; return 1; }
+  [ "$(env_val "${ws}" WRFCOIN_P2P_EXTERNAL_ADDR)" = "${adv}" ] \
+    || { echo "    (advertised: $(env_val "${ws}" WRFCOIN_P2P_EXTERNAL_ADDR))" >&2; return 1; }
+}
+list_from_env() { E2E_BOOTSTRAP="$2" list_case "$(make_ws "$1")" "$2" "$3"; }
+check "two public seeds pass intact and stay outbound-only" list_from_env list-public "${SEED_A},${SEED_B}" ''
+check "mixed list, public first: outbound-only" list_from_env list-mixed "${SEED_A},${TAIL_IP4}" ''
+check "mixed list, tailnet first: outbound-only" list_from_env list-mixed-rev "${TAIL_IP4},${SEED_A}" ''
+check "public name before a ts.net name: outbound-only" list_from_env list-mixed-dns "${SEED_A},${TAIL_DNS}" ''
+check "tailnet-only list advertises the tailnet address" \
+  list_from_env list-tail "${TAIL_DNS},${TAIL_IP4}" "/ip4/${TS_SELF}/tcp/9000"
+list_cli_wins() {
+  E2E_BOOTSTRAP="${TAIL_IP4}" list_case "$(make_ws list-cli)" "${SEED_B},${SEED_A}" '' --bootstrap "${SEED_B},${SEED_A}"
+}
+check "--bootstrap list beats the exported one, in .env and for compose" list_cli_wins
+list_default_intact() {
+  local ws; ws="$(make_ws list-default)"
+  sed -i "s|^WRFCOIN_CUT_BOOTSTRAP=.*|WRFCOIN_CUT_BOOTSTRAP=\"${SEED_A},${SEED_B}\"|" "${ws}/infra/testnet/cut-pins.env"
+  E2E_BOOTSTRAP='' list_case "${ws}" "${SEED_A},${SEED_B}" ''
+}
+check "a two-seed pin is the default, intact" list_default_intact
+
 # An advertised address that does not answer is a WARNING for a sync-only
 # node, and the dial happens only AFTER the node was started.
 unreachable_advertise_warns() {
@@ -823,6 +863,38 @@ red_wrong_volume() {
   ! happy_path_holds "${ws}" 2>/dev/null
 }
 check "RED restore: unpack into a volume other than the node's -> refused by the stub (unknown volume) / not restored" red_wrong_volume
+
+echo "== e2e: deliberate breaks for the list cases =="
+# Deliberate breaks, so no list case can pass vacuously. Each must fail for
+# the expected reason, not for something incidental.
+red_list() {
+  # red_list <name> <pattern> <replacement> <expected reason> <case function>
+  local name="$1" pat="$2" rep="$3" why="$4" case_fn="$5" ws
+  ws="$(make_ws "red-${name}")"
+  mutate "${ws}" join-testnet-sync-node.sh "${pat}" "${rep}" || return 1
+  if "${case_fn}" "${ws}" 2>"${ws}/why.log"; then echo "    (mutant ${name} survived)" >&2; return 1; fi
+  grep -qF -- "${why}" "${ws}/why.log" || { echo "    (mutant ${name} failed for another reason: $(tail -3 "${ws}/why.log"))" >&2; return 1; }
+}
+public_list_case() { E2E_BOOTSTRAP="${SEED_A},${SEED_B}" list_case "$1" "${SEED_A},${SEED_B}" ''; }
+tail_list_case() { E2E_BOOTSTRAP="${TAIL_DNS},${TAIL_IP4}" list_case "$1" "${TAIL_DNS},${TAIL_IP4}" "/ip4/${TS_SELF}/tcp/9000"; }
+cli_list_case() {
+  E2E_BOOTSTRAP="${TAIL_IP4}" list_case "$1" "${SEED_B},${SEED_A}" '' --bootstrap "${SEED_B},${SEED_A}"
+}
+default_list_case() {
+  sed -i "s|^WRFCOIN_CUT_BOOTSTRAP=.*|WRFCOIN_CUT_BOOTSTRAP=\"${SEED_A},${SEED_B}\"|" "$1/infra/testnet/cut-pins.env"
+  E2E_BOOTSTRAP='' list_case "$1" "${SEED_A},${SEED_B}" ''
+}
+FIRST_ONLY='set_env BOOTSTRAP_PEERS "${BOOTSTRAP_PEERS%%,*}"'
+check "RED list: only the first entry written to .env" \
+  red_list first-only '^set_env BOOTSTRAP_PEERS .*$' "${FIRST_ONLY}" '(.env list:' public_list_case
+check "RED list: only the first entry of the default pin written" \
+  red_list first-default '^set_env BOOTSTRAP_PEERS .*$' "${FIRST_ONLY}" '(.env list:' default_list_case
+check "RED list: --bootstrap ignored when the variable is exported" \
+  red_list env-wins '^    --bootstrap\) BOOTSTRAP_PEERS="\$2"; shift 2 ;;$' '    --bootstrap) shift 2 ;;' '(.env list:' cli_list_case
+check "RED list: every list treated as tailnet advertises for public seeds" \
+  red_list all-tail '^if bootstrap_is_tailnet "\$\{BOOTSTRAP_PEERS\}"; then$' 'if true; then' '(advertised:' public_list_case
+check "RED list: no list treated as tailnet never advertises" \
+  red_list no-tail '^if bootstrap_is_tailnet "\$\{BOOTSTRAP_PEERS\}"; then$' 'if false; then' '(advertised:' tail_list_case
 
 echo ""
 echo "${assertions} assertions, ${fails} failures"

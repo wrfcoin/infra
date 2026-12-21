@@ -83,13 +83,16 @@ x86_64-under-emulation build on an arm64 Mac).
 
 ## 1. Network: outbound is enough
 
-The default bootstrap peer is the public seed pinned in
+The default bootstrap list is the public seeds pinned in
 [`cut-pins.env`](cut-pins.env) (`WRFCOIN_CUT_BOOTSTRAP`) and listed in
 [`seeds.txt`](seeds.txt):
 
 ```
 /dns4/seed.wrfcoin.com/tcp/9000/p2p/12D3KooWMM7ukbQrn4BH2SjSNvyvAW2SaKUkHmDRng9KnifgYeWr
 ```
+
+To use other or several peers, pass `--bootstrap` or set `BOOTSTRAP_PEERS` to a
+comma-separated list (`--bootstrap` wins, then `BOOTSTRAP_PEERS`, then the pin).
 
 A **sync-only node only dials out**. It finds the seed, downloads blocks and
 follows the chain without anyone needing to reach it, so you do not set
@@ -137,7 +140,8 @@ Running a sync node does not itself grant producer, bond or reward eligibility.
 Some team testers also have tailnet access. If you were given it and want to
 peer over the tailnet, pass a tailnet bootstrap (a `100.64.0.0/10` address or a
 `*.ts.net` name); the script then advertises your `tailscale ip -4` address
-automatically. Peers and sync over that route show **tailnet** connectivity,
+automatically, but only if every entry in the list is a tailnet one. A list that
+also names a public peer stays outbound-only. Peers and sync over that route show **tailnet** connectivity,
 not public reachability. Keep enrollment keys out of issues, screenshots and
 repository files.
 
@@ -457,10 +461,12 @@ For operator help, use [testnet support](https://github.com/wrfcoin/testnet-supp
 
 ## Seed operators
 
-The public seed is published: it is `WRFCOIN_CUT_BOOTSTRAP` in
-[`cut-pins.env`](cut-pins.env) and the entry in [`seeds.txt`](seeds.txt)
-(`bash check-seeds.sh` refuses a mismatch between the two). Changing the seed
-is a one-line edit to `cut-pins.env` plus the matching `seeds.txt` line. The
+The public seeds are published: `WRFCOIN_CUT_BOOTSTRAP` in
+[`cut-pins.env`](cut-pins.env) is an ordered comma-separated list, and
+[`seeds.txt`](seeds.txt) holds the same addresses, one per line, in the same
+order (`bash check-seeds.sh` refuses any difference). To add a seed, append it
+to both. To roll back to one seed, remove the other from both. The Windows
+package is generated from the same pin and must be rebuilt after a change. The
 pre-launch owner runbook for publishing it (chain-777-era placeholders) is in
 this file's git history.
 
