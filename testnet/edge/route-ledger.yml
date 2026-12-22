@@ -227,11 +227,12 @@ services:
       (Epic 21, station uptime) GET /api/stations/st_<12 hex>/uptime is admitted behind the
       same gate and public-read limiter: alias only and no query string; it returns hour
       counts for 7 and 30 days only, never a timestamp, location, reading or station id.
-      (Epic 8, station owner only) GET /api/stations/st_<12 hex>/compare/history and
-      /site-check are admitted behind the same gate and public-read limiter, only with an
+      (Epic 8, station owner only) GET /api/stations/st_<12 hex>/compare/history,
+      /site-check and /reading-check are admitted behind the same gate and public-read limiter, only with an
       Authorization Bearer header: alias only, exact path, GET only, no query string. The
       backend answers only the wallet that owns the station (a 30-day comparison with the
-      nearest NWS station, and a private hint that the station looks moved).
+      nearest NWS station, a private hint that the station looks moved, and
+      private advice when its readings look like a sensor problem).
       (backend#1456, owner ruling 2026-10-06) GET /api/weather/leaderboard is admitted
       read-only behind the same PUBLIC_READONLY_API gate and public-read limiter, with
       the query locked to exactly

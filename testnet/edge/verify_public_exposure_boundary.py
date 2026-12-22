@@ -224,6 +224,11 @@ EXPECTED = {
         "path_regexp ^/api/stations/st_[0-9a-f]{12}/site-check$",
         BACKEND,
     ),
+    "station_owner_reading_check": (
+        "GET",
+        "path_regexp ^/api/stations/st_[0-9a-f]{12}/reading-check$",
+        BACKEND,
+    ),
     # Owner ruling 2026-10-06 (backend#1456, frontend#535): the weather leaderboard is
     # public read-only, behind the same gate and with an exact-grammar query lock.
     "public_readonly_weather_leaderboard": ("GET", "path_regexp ^/api/weather/leaderboard$", BACKEND),
@@ -420,6 +425,7 @@ GATED = frozenset({
     "public_readonly_station_uptime",
     "station_owner_compare_history",
     "station_owner_site_check",
+    "station_owner_reading_check",
     "public_readonly_block_detail",
     "public_readonly_weather_leaderboard",
     "public_readonly_earnings_leaderboard",
@@ -514,6 +520,7 @@ BEARER_LOCK = {
     # Epic 8: the backend answers these only to the station's owner wallet.
     "station_owner_compare_history": 'header Authorization "Bearer *"',
     "station_owner_site_check": 'header Authorization "Bearer *"',
+    "station_owner_reading_check": 'header Authorization "Bearer *"',
     "public_forecasts_draft": 'header Authorization "Bearer *"',
     "public_forecasts_submit": 'header Authorization "Bearer *"',
     "public_bucket_mine": 'header Authorization "Bearer *"',
@@ -575,6 +582,7 @@ READONLY_QUERY_LOCK = {
     # the owner reads take NO query (the frontend sends none).
     "station_owner_compare_history": 'expression `{query} == ""`',
     "station_owner_site_check": 'expression `{query} == ""`',
+    "station_owner_reading_check": 'expression `{query} == ""`',
     "public_readonly_block_detail": 'expression `{query} == ""`',
     "public_readonly_weather_leaderboard": LEADERBOARD_QUERY_LOCK,
     "public_readonly_earnings_leaderboard": EARNINGS_QUERY_LOCK,
@@ -1413,6 +1421,42 @@ def self_test() -> None:
             lambda s: s.replace(
                 "method GET\n\t\tpath_regexp ^/api/stations/st_[0-9a-f]{12}/site-check$",
                 "method GET POST\n\t\tpath_regexp ^/api/stations/st_[0-9a-f]{12}/site-check$",
+            ),
+        ),
+        "epic8 owner reading check bearer requirement removed (visitor requests proxied)": (
+            "testnet/edge/public_onboarding.caddy",
+            lambda s: s.replace(
+                "reading-check$\n\t\tvars {env.PUBLIC_READONLY_API} on\n\t\texpression `{query} == \"\"`\n\t\theader Authorization \"Bearer *\"\n",
+                "reading-check$\n\t\tvars {env.PUBLIC_READONLY_API} on\n\t\texpression `{query} == \"\"`\n",
+            ),
+        ),
+        "epic8 owner reading check query lock removed (any query admitted)": (
+            "testnet/edge/public_onboarding.caddy",
+            lambda s: s.replace(
+                "reading-check$\n\t\tvars {env.PUBLIC_READONLY_API} on\n\t\texpression `{query} == \"\"`\n",
+                "reading-check$\n\t\tvars {env.PUBLIC_READONLY_API} on\n",
+            ),
+        ),
+        "epic8 owner reading check gate removed (read admitted unconditionally)": (
+            "testnet/edge/public_onboarding.caddy",
+            lambda s: s.replace(
+                "reading-check$\n\t\tvars {env.PUBLIC_READONLY_API} on\n",
+                "reading-check$\n",
+            ),
+        ),
+        "epic8 owner reading check widened to raw station ids": (
+            "testnet/edge/public_onboarding.caddy",
+            lambda s: s.replace("st_[0-9a-f]{12}/reading-check$", "[A-Za-z0-9_-]{1,64}/reading-check$"),
+        ),
+        "epic8 owner reading check regex unanchored (prefix admit)": (
+            "testnet/edge/public_onboarding.caddy",
+            lambda s: s.replace("/reading-check$\n", "/reading-check\n"),
+        ),
+        "epic8 owner reading check admits POST": (
+            "testnet/edge/public_onboarding.caddy",
+            lambda s: s.replace(
+                "method GET\n\t\tpath_regexp ^/api/stations/st_[0-9a-f]{12}/reading-check$",
+                "method GET POST\n\t\tpath_regexp ^/api/stations/st_[0-9a-f]{12}/reading-check$",
             ),
         ),
         "backend#1456 leaderboard gate removed (read admitted unconditionally)": (
