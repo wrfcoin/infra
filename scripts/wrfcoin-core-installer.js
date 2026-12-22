@@ -2,7 +2,7 @@
 
 /**
  * Wrfcoin Core One-Command Installer
- * npx wrfcoin-core install
+ * node scripts/wrfcoin-core-installer.js install
  *
  * Sets up a complete, sovereign Wrfcoin node deployment
  */
@@ -90,7 +90,7 @@ class WrfcoinCoreInstaller {
     console.log(`
 Wrfcoin Core Installer
 
-Usage: npx wrfcoin-core install [options]
+Usage: node scripts/wrfcoin-core-installer.js install [options]
 
 Options:
   --network <network>    Network to connect to (testnet|mainnet) [default: testnet]
@@ -101,10 +101,10 @@ Options:
   --help                Show this help message
 
 Examples:
-  npx wrfcoin-core install                    # Basic testnet installation
-  npx wrfcoin-core install --mainnet          # Mainnet installation
-  npx wrfcoin-core install --hardware-security # With HSM support
-  npx wrfcoin-core install --geographic-redundancy # Multi-region setup
+  node scripts/wrfcoin-core-installer.js install                    # Basic testnet installation
+  node scripts/wrfcoin-core-installer.js install --mainnet          # Mainnet installation
+  node scripts/wrfcoin-core-installer.js install --hardware-security # With HSM support
+  node scripts/wrfcoin-core-installer.js install --geographic-redundancy # Multi-region setup
 `);
   }
 

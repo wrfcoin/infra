@@ -640,13 +640,13 @@ class ResilienceScorecard {
     if (hasCLI) {
       try {
         const cliReadme = fs.readFileSync('cli/WrfcoinCLI/README.md', 'utf8');
-        const hasInstallCmd = cliReadme.includes('npx wrfcoin-core install');
+        const hasInstallCmd = cliReadme.includes('cargo install --path');
 
         return {
           passed: hasInstallCmd,
           details: hasInstallCmd
             ? 'CLI with install command documented'
-            : 'CLI exists but missing one-command install',
+            : 'CLI exists but its README has no install command',
         };
       } catch (error) {
         return { passed: false, details: 'CLI documentation corrupt' };
