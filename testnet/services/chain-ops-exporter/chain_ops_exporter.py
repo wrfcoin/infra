@@ -862,12 +862,13 @@ class Exporter:
             labels = {"producer": alias}
             out.append(metric("wrfcoin_producer_report_age_seconds", age, labels))
             if newest and age <= REPORT_FRESH_SECS:
-                fresh[alias] = {h: (block_hash, root) for h, (_, block_hash, root) in seen.items()}
                 height = next(h for h, report in seen.items() if report == newest)
+                # A later, lower report means it rolled back: what it said above that is void.
+                fresh[alias] = {h: report for h, report in seen.items() if h <= height}
                 out.append(metric("wrfcoin_producer_report_height", height, labels))
                 out.append(metric("wrfcoin_producer_report_behind_blocks", max(0, tip - height), labels))
         # This node's own view, at the heights the liveness check already read.
-        own = {h: (block[0].removeprefix("0x").lower(), self.live_roots.get(h) or "0" * 64) for h, block in self.live_blocks.items()}
+        own = {h: (now, block[0].removeprefix("0x").lower(), self.live_roots.get(h) or "0" * 64) for h, block in self.live_blocks.items()}
         views = {self.producer_local: own, **fresh}
         compared = {alias: 0 for alias, _ in self.producer_peers}
         names = list(views)
@@ -878,7 +879,7 @@ class Exporter:
                     continue
                 # Only the newest shared height counts: a one-block race is settled at the next
                 # one, a real split is not. Being behind is never a disagreement.
-                (hash_a, root_a), (hash_b, root_b) = views[a][max(common)], views[b][max(common)]
+                (_, hash_a, root_a), (_, hash_b, root_b) = views[a][max(common)], views[b][max(common)]
                 roots_known = int(root_a, 16) != 0 and int(root_b, 16) != 0
                 pair = {"producer": a, "other": b}
                 out.append(metric("wrfcoin_producer_report_block_mismatch", int(hash_a != hash_b), pair))

@@ -375,6 +375,12 @@ class ProducerReportsTest(unittest.TestCase):
         lines = [self.line(PEER_WS, 200, 60, chain="b", root="e" * 64), self.line(PEER_WS, 200, 5), self.line(PEER_MANGO, 200, 5)]
         self.assertEqual(self.pair(self.run_check(lines), "state"), 0)
 
+    def test_a_rollback_to_a_lower_height_replaces_the_dropped_block(self):
+        lines = [self.line(PEER_WS, 200, 90, chain="b", root="e" * 64), self.line(PEER_WS, 180, 5), self.line(PEER_MANGO, 200, 5)]
+        out = self.run_check(lines)
+        self.assertEqual((self.pair(out, "state"), self.pair(out, "block")), (0, 0))
+        self.assertIsNone(self.pair(out, "state", "ws", "mango"))   # they share no height any more
+
     def test_lag_is_not_a_disagreement(self):
         out = self.run_check([self.line(PEER_WS, 185, 10), self.line(PEER_MANGO, 200, 10)])
         self.assertEqual(self.pair(out, "state"), 0)
