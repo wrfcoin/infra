@@ -13,11 +13,20 @@ export interface WrfResult {
   modelVersion: string;
 }
 
-const WPS_IMAGE = process.env.WPS_IMAGE || 'wrfcoin/wps:latest';
-const WRF_IMAGE = process.env.WRF_IMAGE || 'wrfcoin/wrf:latest';
 const WORK_BASE = process.env.WORK_DIR || '/work';
 
+/** The two model images. There is no default: the operator chooses and prepares them. */
+export function requiredImages(env: NodeJS.ProcessEnv = process.env): { wps: string; wrf: string } {
+  const read = (name: string): string => {
+    const value = env[name]?.trim();
+    if (!value) throw new Error(`${name} is not set. Name the image this agent should run.`);
+    return value;
+  };
+  return { wps: read('WPS_IMAGE'), wrf: read('WRF_IMAGE') };
+}
+
 export class WrfOrchestrator {
+  private readonly images = requiredImages();
   private docker: Docker;
   private storageClient: StorageClient;
 
@@ -90,7 +99,7 @@ export class WrfOrchestrator {
 
       // Step 2: Run WPS (geogrid -> ungrib -> metgrid)
       console.log(`[wrf] Running WPS pipeline...`);
-      await this.runContainer(WPS_IMAGE, 'wps', {
+      await this.runContainer(this.images.wps, 'wps', {
         binds: [
           `${inputDir}:/input:ro`,
           `${wpsDir}:/wps:rw`,
@@ -102,7 +111,7 @@ export class WrfOrchestrator {
 
       // Step 3: Run WRF (real.exe -> wrf.exe)
       console.log(`[wrf] Running WRF model...`);
-      await this.runContainer(WRF_IMAGE, 'wrf', {
+      await this.runContainer(this.images.wrf, 'wrf', {
         binds: [
           `${wpsDir}:/wps:ro`,
           `${workDir}/namelist.input:/wrf/namelist.input:ro`,
@@ -160,18 +169,11 @@ export class WrfOrchestrator {
   ): Promise<void> {
     const containerName = `wrfcoin-${name}-${opts.taskId}-${Date.now()}`;
 
-    // Pull image if not available locally
+    // Never fetched here: an image runs only if the operator put it on this machine.
     try {
       await this.docker.getImage(image).inspect();
-    } catch {
-      console.log(`[wrf] Pulling image ${image}...`);
-      const stream = await this.docker.pull(image);
-      await new Promise<void>((resolve, reject) => {
-        this.docker.modem.followProgress(
-          stream,
-          (err: Error | null) => (err ? reject(err) : resolve()),
-        );
-      });
+    } catch (err) {
+      throw new Error(`Image ${image} is not available on this machine: ${(err as Error).message}`);
     }
 
     const container = await this.docker.createContainer({
@@ -233,7 +235,7 @@ export class WrfOrchestrator {
 
   private async getModelVersion(): Promise<string> {
     try {
-      const image = await this.docker.getImage(WRF_IMAGE).inspect();
+      const image = await this.docker.getImage(this.images.wrf).inspect();
       return (
         image.Config?.Labels?.['wrfcoin.wrf-version'] || 'WRF-ARW-unknown'
       );

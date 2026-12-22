@@ -28,6 +28,7 @@ tracking.
 | `POLL_INTERVAL_MS` | `10000` | Task polling and status polling interval |
 | `HEARTBEAT_INTERVAL_MS` | `30000` | Heartbeat interval |
 | `HEALTH_PORT` | `3333` | Health endpoint port |
+| `WPS_IMAGE`, `WRF_IMAGE` | none | Images the WRF pipeline (`src/wrf-orchestrator.ts`) runs. Both are required, and must already be on the machine; it never fetches them |
 
 ## Run
 

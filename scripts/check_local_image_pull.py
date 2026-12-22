@@ -6,6 +6,8 @@
   image when the service has a `build` section.
 * `docker run` and `docker create` with such an image pass `--pull never`.
 * Nothing runs `docker pull` on one.
+* A Python argument list that runs `docker run` or `docker create` always passes it.
+* Code and Terraform name no such image as a default.
 
     python3 scripts/check_local_image_pull.py [folder]
 """
@@ -19,9 +21,13 @@ IMAGE = re.compile(r"^(\s*)(?:- )?image:\s*[\"']?(?:\$\{\w+:?-)?(" + NAME + r")"
 NEVER = re.compile(r"^(?:- )?(?:pull_policy:\s*[\"']?never|imagePullPolicy:\s*[\"']?Never)\b")
 START = re.compile(r"\bdocker\s+(?:container\s+)?(run|create|pull)\b")
 OURS = re.compile(r"(?<![\w./-])" + NAME)
+TAGGED = NAME + r":[\w.-]+"
+VARIABLE = re.compile(r"\b(\w+)\s*(?::=|=|:)\s*[\"']?(?:\$\{\w+:?-)?" + TAGGED)
+DEFAULT = re.compile(r"(?:\|\||\?\?|\bor\b|\bget\w*\([^)]*,|\bdefault\s*=)\s*[\"'](" + TAGGED + ")")
+LISTED = re.compile(r"[\"']docker[\"'],\s*[\"'](?:run|create)[\"']([^)\]]*)")
 YAML = {".yml", ".yaml"}
-SKIP = {"scripts/tests/test_local_image_pull.py"}  # its examples
-CODE = YAML | {".sh", ".py", ".js", ".json", ".service"}
+SKIP = {"scripts/tests/test_local_image_pull.py", "scripts/check-package-commands.test.mjs"}  # examples
+CODE = YAML | {".sh", ".py", ".js", ".cjs", ".mjs", ".ts", ".tf", ".json", ".service"}
 
 
 def yaml_problems(lines):
@@ -51,7 +57,8 @@ def yaml_problems(lines):
             yield index + 1, match.group(2)
 
 
-def command_problems(lines):
+def command_problems(lines, variables=()):
+    uses = re.compile(r"\$\{?(" + "|".join(map(re.escape, variables)) + r")\b") if variables else None
     index = 0
     while index < len(lines):
         first, command = index, lines[index]
@@ -62,14 +69,18 @@ def command_problems(lines):
         start = START.search(command)
         if not start or command.lstrip().startswith("#"):
             continue
-        name = OURS.search(command, start.end())
+        name = OURS.search(command, start.end()) or (uses and uses.search(command, start.end()))
         if name and (start.group(1) == "pull" or not re.search(r"--pull[= ]never\b", command)):
             yield first + 1, name.group(0)
 
 
 def check_text(path, text):
     lines = text.splitlines()
-    found = list(command_problems(lines))
+    found = list(command_problems(lines, [match[1] for match in VARIABLE.finditer(text)]))
+    starts = lambda match: text.count("\n", 0, match.start()) + 1
+    found += [(starts(match), match[1]) for match in DEFAULT.finditer(text)]
+    if Path(path).suffix == ".py":
+        found += [(starts(m), "docker run") for m in LISTED.finditer(text) if not re.search(r"--pull(?:=|[\"'],\s*[\"'])never", m[1])]
     # In a rule test (*.test.yml) `image` is a metric label, not a container.
     if Path(path).suffix in YAML and not str(path).endswith(".test.yml"):
         found += yaml_problems(lines)
@@ -77,12 +88,16 @@ def check_text(path, text):
 
 
 def check_tree(root):
+    checked = 0
     files = subprocess.check_output(["git", "-C", str(root), "ls-files", "-z"], text=True).split("\0")
     for name in files:
         path = Path(root, name)
         if name not in SKIP and path.suffix in CODE and path.is_file():
+            checked += 1
             for line, image in check_text(name, path.read_text(errors="replace")):
                 yield f"{name}:{line}: {image}"
+    if not checked:
+        raise SystemExit(f"No files to check in {root}: this is not a pass.")
 
 
 if __name__ == "__main__":
