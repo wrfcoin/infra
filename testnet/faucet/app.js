@@ -41,17 +41,14 @@ function syncDiscordLink() {
     discordCopyEl.textContent = config.discordOauthUrl
       ? 'Authenticate with Discord before you claim.'
       : 'Discord invite is available if you want to join the operator community first.';
-  } else {
-    discordLinkEl.removeAttribute('href');
-    discordLinkEl.textContent = 'Discord unavailable';
-    discordCopyEl.textContent = 'No Discord gate is configured for this faucet container.';
+    document.getElementById('discord-card').hidden = false;
   }
 }
 
 function syncOpsCard() {
   const core4Target = config.core4ApiUrl || 'http://wrfcoin-node:8556';
   const redisState = config.redisConfigured ? 'Redis throttle wired' : 'Redis throttle unavailable';
-  const discordState = config.discordClientId ? 'Discord OAuth configured' : 'Discord invite fallback';
+  const discordState = config.discordClientId ? 'Discord OAuth configured' : 'No Discord gate';
 
   opsCore4El.textContent = core4Target;
   opsRedisEl.textContent = redisState;

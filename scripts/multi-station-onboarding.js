@@ -508,7 +508,7 @@ class WeatherStationOnboarding {
         'Reward not received - Allow up to 5 minutes for processing',
       ],
       stationSpecific: `Visit docs.wrfcoin.io/troubleshooting/${stationType}`,
-      communitySupport: 'https://discord.gg/wrfcoin-testnet',
+      communitySupport: 'https://github.com/wrfcoin/testnet-support/issues',
     };
   }
 }

@@ -336,8 +336,18 @@ test('faucet page does not advertise Discord as a payout gate', () => {
   const page = renderPage();
 
   assert.equal(page.includes('Discord gate'), false);
-  assert.equal(page.includes('Discord support'), true);
+  assert.equal(page.includes('Discord support'), false);
   assert.equal(page.includes('Discord alerts optional'), true);
+});
+
+test('faucet page shows a community link only when one is set', () => {
+  const page = renderPage();
+
+  assert.match(page, /id="discord-link"[^>]* hidden>/);
+  // `.link` sets a display, which would win over the attribute alone.
+  assert.match(page, /\[hidden\] \{ display: none !important; \}/);
+  assert.equal(/discord\.gg\//.test(page), false);
+  assert.equal(page.includes('https://github.com/wrfcoin/testnet-support/issues'), true);
 });
 
 test('faucet page disables direct claims and gives the onboarding path when captcha is off', () => {

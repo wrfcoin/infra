@@ -81,7 +81,7 @@ const RECAPTCHA_MIN_SCORE = Number.parseFloat(process.env.RECAPTCHA_MIN_SCORE ||
 const DISCORD_WEBHOOK_URL = process.env.DISCORD_WEBHOOK_URL || '';
 const DISCORD_WEBHOOK_USERNAME = process.env.DISCORD_WEBHOOK_USERNAME || 'WRFCoin Faucet';
 const DISCORD_WEBHOOK_AVATAR_URL = process.env.DISCORD_WEBHOOK_AVATAR_URL || '';
-const DISCORD_INVITE_URL = process.env.DISCORD_INVITE_URL || 'https://discord.gg/wrfcoin-testnet';
+const DISCORD_INVITE_URL = process.env.DISCORD_INVITE_URL || '';
 const EXPLORER_URL = process.env.EXPLORER_URL || 'http://localhost:8081';
 
 const REDIS_URL = process.env.REDIS_URL || '';
@@ -1593,6 +1593,7 @@ function renderPage(overrides = {}) {
       background: rgba(4, 12, 21, 0.55);
     }
     .receipt.hidden { display: none; }
+    [hidden] { display: none !important; }
     .receipt-grid {
       display: grid;
       gap: 12px;
@@ -1659,10 +1660,11 @@ function renderPage(overrides = {}) {
       </div>
 
       <div class="info-card">
-        <strong>Discord support</strong>
+        <strong>Support</strong>
+        <p><a href="https://github.com/wrfcoin/testnet-support/issues" rel="noreferrer">Report a problem</a></p>
         <p id="discord-copy"></p>
         <div class="field-row" style="margin-top: 12px;">
-          <a id="discord-link" class="primary link" href="#" rel="noreferrer">Open Discord</a>
+          <a id="discord-link" class="primary link" href="#" rel="noreferrer" hidden>Open Discord</a>
           <a id="explorer-link" class="ghost link" href="#" rel="noreferrer">Open explorer</a>
         </div>
       </div>
@@ -1789,13 +1791,14 @@ function renderPage(overrides = {}) {
       rpcPill.textContent = 'Node API: ' + (config.nodeUrl || 'unset') + (config.submitPath || '');
       redisPill.textContent = 'Redis: ' + (config.rateLimitHours || 24) + 'h cooldown';
       walletPill.textContent = 'Wallet + token: ' + (config.walletConfigured ? 'configured' : 'missing');
-      discordPill.textContent = 'Discord: ' + (config.hasDiscordWebhook ? 'webhook enabled' : 'invite available');
+      discordPill.textContent = 'Discord: ' + (config.hasDiscordWebhook ? 'webhook enabled' : 'no webhook');
       operatorCopy.textContent = 'This faucet submits a transparent transfer to ' + (config.nodeUrl || 'the local node') + (config.submitPath || '') + ' using the ' + (config.walletConfigured ? 'configured wallet + node API token' : 'wallet/token placeholders (not yet configured)') + ', enforces peer IP, wallet, and global daily caps, keeps a ' + (config.walletBalanceFloor || '-') + ' ' + (config.denomination || 'WRF') + ' wallet balance floor, and publishes claims to Prometheus.';
       discordCopy.textContent = config.hasDiscordWebhook
-        ? 'Discord webhook alerts are active for claim monitoring and support.'
+        ? 'Discord webhook alerts are active for claim monitoring.'
         : 'Discord alerts are not configured; the faucet will still work, but no webhook notifications will be sent.';
       if (config.discordInviteUrl) {
         discordLink.href = config.discordInviteUrl;
+        discordLink.hidden = false;
       }
       explorerLink.href = config.explorerUrl || '#';
       const provider = (config.captchaProvider || 'off').toLowerCase();

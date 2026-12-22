@@ -519,7 +519,7 @@ fetch_seed_peers() {
 
   if [ -z "$active_seeds" ]; then
     info "No seed peers in seeds.txt yet — BOOTSTRAP_PEERS will be empty."
-    info "  Coordinate with other operators on Discord to get peer addresses."
+    info "  Ask for peer addresses at https://github.com/wrfcoin/testnet-support/issues"
     return
   fi
 

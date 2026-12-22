@@ -312,6 +312,10 @@ code {
   overflow-wrap: anywhere;
 }
 
+[hidden] {
+  display: none !important;
+}
+
 .hidden {
   display: none;
 }

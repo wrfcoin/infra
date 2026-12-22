@@ -993,7 +993,7 @@ services:
       DISCORD_WEBHOOK_URL: ${FAUCET_DISCORD_WEBHOOK_URL:-}
       DISCORD_WEBHOOK_USERNAME: ${FAUCET_DISCORD_WEBHOOK_USERNAME:-WRFCoin Faucet}
       DISCORD_WEBHOOK_AVATAR_URL: ${FAUCET_DISCORD_WEBHOOK_AVATAR_URL:-}
-      DISCORD_INVITE_URL: ${DISCORD_INVITE_URL:-https://discord.gg/wrfcoin-testnet}
+      DISCORD_INVITE_URL: ${DISCORD_INVITE_URL:-}
       EXPLORER_URL: ${EXPLORER_URL:-http://localhost:8081}
       # Bond grant for new node operators (genesis 888; services/faucet/BOND_GRANT.md).
       # Default OFF. One grant of the node bond per node key, peer id and wallet.
