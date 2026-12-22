@@ -47,7 +47,7 @@ That creates these files in `testnet/`:
 - `prometheus-bearer-token`
 - `alertmanager.rendered.yml`
 
-Save the printed credentials somewhere safe. If `.env` already exists, the script stops instead of overwriting it.
+The script does not print the passwords and tokens it generates. They are in `testnet/.env` (mode 600): keep a private copy of that file. If `.env` already exists, the script stops instead of overwriting it.
 If you change `ALERTMANAGER_WEBHOOK_URL` or the operator email list later, update `.env`
 and rerun `bash render-alertmanager-config.sh` so `alertmanager.rendered.yml` stays in sync.
 
