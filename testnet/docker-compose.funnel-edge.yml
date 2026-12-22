@@ -45,6 +45,7 @@ services:
         WRFCOIN_BUILD_REVISION: ${WRFCOIN_INFRA_BUILD_REVISION:-}
         WRFCOIN_BUILD_CREATED: ${WRFCOIN_BUILD_CREATED:-}
     image: wrfcoin/edge-caddy:testnet-local
+    pull_policy: never
     container_name: wrfcoin-testnet-funnel-edge
     restart: unless-stopped
     environment:

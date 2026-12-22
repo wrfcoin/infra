@@ -30,6 +30,7 @@ spec:
         - name: wrfcoin-frontend
           # SECURITY: Pin to specific version (git SHA)
           image: wrfcoin/frontend:78ba22962
+          imagePullPolicy: Never
           # SECURITY: Container-level security context
           securityContext:
             allowPrivilegeEscalation: false
@@ -109,6 +110,7 @@ spec:
         - name: wrfcoin-api
           # SECURITY: Pin to specific version (git SHA)
           image: wrfcoin/backend:78ba22962
+          imagePullPolicy: Never
           # SECURITY: Container-level security context
           securityContext:
             allowPrivilegeEscalation: false
@@ -192,6 +194,7 @@ spec:
         - name: wrfcoin-iot
           # SECURITY: Pin to specific version (git SHA)
           image: wrfcoin/backend:78ba22962
+          imagePullPolicy: Never
           # SECURITY: Container-level security context
           securityContext:
             allowPrivilegeEscalation: false
@@ -259,6 +262,7 @@ spec:
         - name: wrfcoin-compute
           # SECURITY: Pin to specific version (git SHA)
           image: wrfcoin/backend:78ba22962
+          imagePullPolicy: Never
           # SECURITY: Container-level security context
           securityContext:
             allowPrivilegeEscalation: false
@@ -325,6 +329,7 @@ spec:
         - name: wrfcoin-blockchain
           # SECURITY: Pin to specific version (git SHA)
           image: wrfcoin/core4:78ba22962
+          imagePullPolicy: Never
           securityContext:
             allowPrivilegeEscalation: false
             # readOnlyRootFilesystem omitted: Rust node writes chain data to /data PVC

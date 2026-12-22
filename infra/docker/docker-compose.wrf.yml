@@ -24,6 +24,7 @@ services:
       args:
         WPS_VERSION: "4.5"
     image: wrfcoin/wps:4.5
+    pull_policy: never
     container_name: wrfcoin-wps
     restart: "no"
     volumes:
@@ -49,6 +50,7 @@ services:
       args:
         WRF_VERSION: "4.5.2"
     image: wrfcoin/wrf:4.5.2
+    pull_policy: never
     container_name: wrfcoin-wrf
     restart: "no"
     volumes:

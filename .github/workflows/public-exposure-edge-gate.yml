@@ -145,7 +145,7 @@ jobs:
       - name: Bond-grant edge body cap against the built Caddy
         run: |
           set -euo pipefail
-          cid="$(docker create wrfcoin/edge-caddy:testnet-local)"
+          cid="$(docker create --pull never wrfcoin/edge-caddy:testnet-local)"
           docker cp "${cid}:/usr/bin/caddy" "${RUNNER_TEMP}/edge-caddy"
           docker rm "${cid}" >/dev/null
           python3 testnet/edge/verify_bond_grant_runtime.py "${RUNNER_TEMP}/edge-caddy"

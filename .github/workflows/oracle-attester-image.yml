@@ -72,11 +72,11 @@ jobs:
           test "$(docker image inspect wrfcoin/oracle-attester:ci \
             --format '{{json .Config.Cmd}}')" = \
             '["/usr/local/bin/oracle_attester"]'
-          docker run --rm --entrypoint /bin/sh wrfcoin/oracle-attester:ci \
+          docker run --rm --pull never --entrypoint /bin/sh wrfcoin/oracle-attester:ci \
             -c 'test -x /usr/local/bin/oracle_attester && test -x /usr/local/bin/hsm-service-entrypoint.sh'
 
           set +e
-          output=$(docker run --rm --entrypoint /usr/local/bin/oracle_attester \
+          output=$(docker run --rm --pull never --entrypoint /usr/local/bin/oracle_attester \
             wrfcoin/oracle-attester:ci 2>&1)
           rc=$?
           set -e

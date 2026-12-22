@@ -44,6 +44,7 @@ services:
       context: ./services/container-health-watch
       dockerfile: Dockerfile
     image: wrfcoin/container-health-watch:testnet-local
+    pull_policy: never
     container_name: wrfcoin-testnet-container-health-watch
     restart: unless-stopped
     environment:

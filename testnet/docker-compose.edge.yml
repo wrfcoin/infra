@@ -45,6 +45,7 @@ services:
       dockerfile: Dockerfile.caddy
       args: *edge-build-args
     image: wrfcoin/edge-caddy:testnet-local
+    pull_policy: never
     container_name: wrfcoin-testnet-edge
     restart: unless-stopped
     # The public entry point — the only ports bound to 0.0.0.0 in the stack.

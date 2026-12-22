@@ -48,6 +48,7 @@ services:
   # ---------------------------------------------------------------------------
   softhsm-init:
     image: wrfcoin/native-chain:testnet-local
+    pull_policy: never
     build:
       context: ${WRFCOIN_ROOT:-${WRFCOIN_DEPLOY_ROOT:-/path/to/wrfcoin-deploy}}
       dockerfile: infra/infra/docker/Dockerfile.core
@@ -55,6 +56,7 @@ services:
 
   softhsm-seed-init:
     image: wrfcoin/native-chain:testnet-local
+    pull_policy: never
     build:
       context: ${WRFCOIN_ROOT:-${WRFCOIN_DEPLOY_ROOT:-/path/to/wrfcoin-deploy}}
       dockerfile: infra/infra/docker/Dockerfile.core
@@ -62,6 +64,7 @@ services:
 
   wrfcoin-node:
     image: wrfcoin/native-chain:testnet-local
+    pull_policy: never
     build:
       context: ${WRFCOIN_ROOT:-${WRFCOIN_DEPLOY_ROOT:-/path/to/wrfcoin-deploy}}
       dockerfile: infra/infra/docker/Dockerfile.core
@@ -141,6 +144,7 @@ services:
   # ---------------------------------------------------------------------------
   wrfcoin-seed:
     image: wrfcoin/native-chain:testnet-local
+    pull_policy: never
     build:
       context: ${WRFCOIN_ROOT:-${WRFCOIN_DEPLOY_ROOT:-/path/to/wrfcoin-deploy}}
       dockerfile: infra/infra/docker/Dockerfile.core
@@ -162,6 +166,7 @@ services:
     # route modules are not bundleable in --format=cjs). Other backend services
     # keep the slim bundle image (Dockerfile.backend). See Dockerfile.backend-api.
     image: wrfcoin/backend-api:testnet-local
+    pull_policy: never
     build:
       context: ${WRFCOIN_ROOT:-${WRFCOIN_DEPLOY_ROOT:-/path/to/wrfcoin-deploy}}
       dockerfile: infra/infra/docker/Dockerfile.backend-api
@@ -172,6 +177,7 @@ services:
   # ---------------------------------------------------------------------------
   wrfcoin-frontend:
     image: wrfcoin/frontend:testnet-local
+    pull_policy: never
     build:
       context: ${WRFCOIN_ROOT:-${WRFCOIN_DEPLOY_ROOT:-/path/to/wrfcoin-deploy}}
       dockerfile: infra/testnet/Dockerfile.frontend
@@ -231,6 +237,7 @@ services:
   # ---------------------------------------------------------------------------
   db-migrate:
     image: wrfcoin/backend:testnet-local
+    pull_policy: never
     build:
       context: ${WRFCOIN_ROOT:-${WRFCOIN_DEPLOY_ROOT:-/path/to/wrfcoin-deploy}}
       dockerfile: infra/infra/docker/Dockerfile.backend
@@ -242,6 +249,7 @@ services:
   # ---------------------------------------------------------------------------
   wrfcoin-governance:
     image: wrfcoin/backend:testnet-local
+    pull_policy: never
     build:
       context: ${WRFCOIN_ROOT:-${WRFCOIN_DEPLOY_ROOT:-/path/to/wrfcoin-deploy}}
       dockerfile: infra/infra/docker/Dockerfile.backend
@@ -249,6 +257,7 @@ services:
 
   wrfcoin-iot:
     image: wrfcoin/backend:testnet-local
+    pull_policy: never
     build:
       context: ${WRFCOIN_ROOT:-${WRFCOIN_DEPLOY_ROOT:-/path/to/wrfcoin-deploy}}
       dockerfile: infra/infra/docker/Dockerfile.backend
@@ -256,6 +265,7 @@ services:
 
   wrfcoin-weather-earnings:
     image: wrfcoin/backend:testnet-local
+    pull_policy: never
     build:
       context: ${WRFCOIN_ROOT:-${WRFCOIN_DEPLOY_ROOT:-/path/to/wrfcoin-deploy}}
       dockerfile: infra/infra/docker/Dockerfile.backend
@@ -263,6 +273,7 @@ services:
 
   wrfcoin-faucet:
     image: wrfcoin/faucet:testnet-local
+    pull_policy: never
     build:
       context: ${WRFCOIN_ROOT:-${WRFCOIN_DEPLOY_ROOT:-/path/to/wrfcoin-deploy}}/infra
       dockerfile: testnet/services/faucet/Dockerfile
@@ -270,6 +281,7 @@ services:
 
   wrfcoin-cross-chain:
     image: wrfcoin/backend:testnet-local
+    pull_policy: never
     build:
       context: ${WRFCOIN_ROOT:-${WRFCOIN_DEPLOY_ROOT:-/path/to/wrfcoin-deploy}}
       dockerfile: infra/infra/docker/Dockerfile.backend
@@ -277,6 +289,7 @@ services:
 
   wrfcoin-compute:
     image: wrfcoin/backend:testnet-local
+    pull_policy: never
     build:
       context: ${WRFCOIN_ROOT:-${WRFCOIN_DEPLOY_ROOT:-/path/to/wrfcoin-deploy}}
       dockerfile: infra/infra/docker/Dockerfile.backend
@@ -284,6 +297,7 @@ services:
 
   wrfcoin-ml:
     image: wrfcoin/backend:testnet-local
+    pull_policy: never
     build:
       context: ${WRFCOIN_ROOT:-${WRFCOIN_DEPLOY_ROOT:-/path/to/wrfcoin-deploy}}
       dockerfile: infra/infra/docker/Dockerfile.backend
@@ -291,6 +305,7 @@ services:
 
   wrfcoin-node-discovery:
     image: wrfcoin/backend:testnet-local
+    pull_policy: never
     build:
       context: ${WRFCOIN_ROOT:-${WRFCOIN_DEPLOY_ROOT:-/path/to/wrfcoin-deploy}}
       dockerfile: infra/infra/docker/Dockerfile.backend
@@ -301,6 +316,7 @@ services:
   # ---------------------------------------------------------------------------
   wrfcoin-explorer:
     image: wrfcoin/explorer:testnet-local
+    pull_policy: never
     build:
       context: ${WRFCOIN_ROOT:-${WRFCOIN_DEPLOY_ROOT:-/path/to/wrfcoin-deploy}}
       dockerfile: infra/testnet/Dockerfile.explorer
@@ -393,6 +409,7 @@ services:
   # so the host-run readiness snapshot can verify it without external exposure.
   alert-receiver:
     image: wrfcoin/alert-receiver:testnet-local
+    pull_policy: never
     build:
       context: ${WRFCOIN_ROOT:-${WRFCOIN_DEPLOY_ROOT:-/path/to/wrfcoin-deploy}}/infra/testnet
       dockerfile: services/alert-receiver/Dockerfile

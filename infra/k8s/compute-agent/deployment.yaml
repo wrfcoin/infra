@@ -32,7 +32,7 @@ spec:
       containers:
         - name: compute-agent
           image: wrfcoin/compute-agent:latest
-          imagePullPolicy: IfNotPresent
+          imagePullPolicy: Never
           envFrom:
             - configMapRef:
                 name: wrfcoin-compute-agent-config

@@ -167,7 +167,7 @@ cleanup() {
   if [ -n "$SCRATCH_DIR" ] && [ -d "$SCRATCH_DIR" ]; then
     # The token dirs are chowned to the node user inside the image, so remove
     # them through the image rather than needing host sudo.
-    docker run --rm --user 0 --entrypoint sh -v "$SCRATCH_DIR:/scratch" "$IMAGE" \
+    docker run --rm --pull never --user 0 --entrypoint sh -v "$SCRATCH_DIR:/scratch" "$IMAGE" \
       -c 'rm -rf /scratch/*' >/dev/null 2>&1 || true
     rm -rf "$SCRATCH_DIR" 2>/dev/null || true
     record_cleanup_action "removed throwaway HSM tokens"
@@ -274,7 +274,7 @@ provision_token() {
   local dir="$SCRATCH_DIR/$name"
   mkdir -p "$dir"
 
-  docker run --rm --user 0 --entrypoint sh \
+  docker run --rm --pull never --user 0 --entrypoint sh \
     --env-file "$PIN_FILE" -v "$dir:/app/data/hsm" "$IMAGE" -c '
       set -eu
       mkdir -p /app/data/hsm/tokens
@@ -332,7 +332,7 @@ start_node() {
   fi
 
   log "Starting node $name..."
-  docker run -d \
+  docker run -d --pull never \
     --name "$container_name" \
     --network "$NETWORK_NAME" \
     -e WRFCOIN_CHAIN_ID=777 \

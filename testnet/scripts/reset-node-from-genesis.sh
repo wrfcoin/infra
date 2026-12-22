@@ -220,7 +220,7 @@ wait_for_canonical_identity() {
 }
 
 archive_chain_state() {
-  docker run --rm --volumes-from "${NODE_CONTAINER}" --entrypoint /bin/sh "${NODE_IMAGE}" -c '
+  docker run --rm --pull never --volumes-from "${NODE_CONTAINER}" --entrypoint /bin/sh "${NODE_IMAGE}" -c '
     set -eu
     stamp="$1"
     backup="/app/data/reset-backups/${stamp}"
@@ -235,7 +235,7 @@ archive_chain_state() {
 }
 
 reserve_archive_directory() {
-  docker run --rm --volumes-from "${NODE_CONTAINER}" --entrypoint /bin/sh "${NODE_IMAGE}" -c '
+  docker run --rm --pull never --volumes-from "${NODE_CONTAINER}" --entrypoint /bin/sh "${NODE_IMAGE}" -c '
     set -eu
     stamp="$1"
     base="/app/data/reset-backups"
@@ -262,7 +262,7 @@ reserve_archive_directory() {
 }
 
 restore_chain_state() {
-  docker run --rm --volumes-from "${NODE_CONTAINER}" --entrypoint /bin/sh "${NODE_IMAGE}" -c '
+  docker run --rm --pull never --volumes-from "${NODE_CONTAINER}" --entrypoint /bin/sh "${NODE_IMAGE}" -c '
     set -eu
     stamp="$1"
     backup="/app/data/reset-backups/${stamp}"

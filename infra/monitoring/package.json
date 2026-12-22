@@ -14,7 +14,7 @@
     "health-check": "./health-check.sh",
     "contract-test:collect-metrics": "curl -X POST http://localhost:9095/collect-metrics",
     "docker:build:contract-metrics": "docker build -f Dockerfile.contract-metrics -t wrfcoin/contract-metrics:latest .",
-    "docker:run:contract-metrics": "docker run -p 9095:9095 --name contract-metrics wrfcoin/contract-metrics:latest",
+    "docker:run:contract-metrics": "docker run --pull never -p 9095:9095 --name contract-metrics wrfcoin/contract-metrics:latest",
     "monitoring:start-all": "docker-compose -f docker-compose.monitoring.yml -f docker-compose.contract-testing.yml up -d",
     "validate:dr-config": "node -e \"console.log('Validating DR performance configuration...'); require('./disaster-recovery-performance-benchmarker.js')\""
   },
