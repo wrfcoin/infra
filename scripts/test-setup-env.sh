@@ -38,7 +38,7 @@ ALERTMANAGER_WEBHOOK_URL='http://wrfcoin-alert-receiver:19093/alerts' \
 ALERT_FORWARD_URL='https://ntfy.sh/wrf-testnet-example' \
 ALERT_FORWARD_FORMAT='ntfy' \
 WRFCOIN_TESTNET_RUNTIME_IMAGE='sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef' \
-  bash setup-env.sh
+  bash setup-env.sh > "$TMPDIR/setup-output.log" 2>&1 || { echo "FAIL: setup-env.sh exited non-zero"; tail -20 "$TMPDIR/setup-output.log"; exit 1; }
 echo ""
 
 ENV_FILE="$TMPDIR/.env"
@@ -162,6 +162,32 @@ else
   fi
 fi
 
+# --- No generated value may appear in the output ---
+# Every value in .env under a secret-looking name, plus the two alert URLs, which can carry a private topic.
+OUTPUT="$TMPDIR/setup-output.log"
+checked=0
+while IFS='=' read -r name value; do
+  case $name in
+    *PASSWORD*|*SECRET*|*TOKEN*|*KEY*|ALERTMANAGER_WEBHOOK_URL|ALERT_FORWARD_URL) ;;
+    *) continue ;;
+  esac
+  value=${value#[\"\']}; value=${value%[\"\']}
+  [ "${#value}" -ge 16 ] || continue
+  checked=$((checked + 1))
+  if grep -qF -- "$value" "$OUTPUT"; then
+    echo "FAIL: setup-env.sh printed the value of ${name}"
+    FAIL=1
+  fi
+done < "$ENV_FILE"
+if [ "$checked" -lt 14 ]; then
+  echo "FAIL: only ${checked} secret values found to look for; the output check is not looking"
+  FAIL=1
+fi
+if ! grep -qF -- "$ENV_FILE" "$OUTPUT"; then
+  echo "FAIL: the output does not say where the secrets were written"
+  FAIL=1
+fi
+
 # --- Check file permissions ---
 PERMS=$(stat -c '%a' "$ENV_FILE" 2>/dev/null || stat -f '%Lp' "$ENV_FILE" 2>/dev/null || echo "unknown")
 if [ "$PERMS" != "600" ]; then
@@ -198,6 +224,7 @@ fi
 echo "PASS: setup-env.sh output validates"
 echo "  - ${#REQUIRED[@]} required variables present and non-empty"
 echo "  - No dangerous characters"
+echo "  - None of ${checked} secret values appears in the output"
 echo "  - All secret values unique"
 echo "  - AlertManager rendered config generated"
 echo "  - File permissions: .env ${PERMS}; Prometheus files container-readable"
