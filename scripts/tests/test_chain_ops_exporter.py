@@ -302,8 +302,140 @@ class StationsTest(unittest.TestCase):
         self.assertEqual(v["wrfcoin_chain_ops_exporter_watched_stations_total"], 0)
 
 
-if __name__ == "__main__":
-    unittest.main()
+PEER_WS, PEER_MANGO, PEER_OTHER = ("12D3KooW" + c * 44 for c in "ABC")
+
+
+class ProducerReportsTest(unittest.TestCase):
+    """Log lines in the node's recorded shape (made-up ids and hashes), as Loki returns them."""
+    NOW = 1_000_000.0
+
+    @staticmethod
+    def h(height, chain="a"):
+        return f"{ord(chain):02x}" + f"{height:062x}"
+
+    def line(self, peer, height, ago, chain="a", root=None, ansi=False):
+        root = self.h(height, "f") if root is None else root
+        text = f"P2P peer {peer} chain status: height={height} tip={self.h(height, chain)} state_root={root}"
+        head = "2026-12-22T21:00:00.000Z INFO launch_api::p2p_events: "
+        if ansi:
+            head = "\x1b[2m2026-12-22T21:00:00.000Z\x1b[0m \x1b[32m INFO\x1b[0m \x1b[2mlaunch_api\x1b[0m: "
+            text = text.replace("height=", "\x1b[3mheight\x1b[0m=") + "\x1b[0m"
+        return [str(int((self.NOW - ago) * 1e9)), head + text]
+
+    def run_check(self, lines, tip=200, own=None, streams=None, status=200, body=None):
+        body = body or {"status": "success", "data": {"resultType": "streams",
+                        "result": streams or [{"stream": {}, "values": lines}]}}
+        self.urls = []
+
+        def get(url, token=None):
+            self.urls.append((url, token))
+            return status, body
+        e = exp.Exporter([], get=get, clock=lambda: self.NOW, producer_peers=[("ws", PEER_WS), ("mango", PEER_MANGO)], producer_local="n5")
+        for height in range(tip - 95, tip + 1):
+            e.live_blocks[height] = (self.h(height), self.NOW, None, frozenset())
+            e.live_roots[height] = self.h(height, "f")
+        for height, (block_hash, root) in (own or {}).items():
+            e.live_blocks[height] = (block_hash, self.NOW, None, frozenset()); e.live_roots[height] = root
+        return values("\n".join(e.collect_producer_reports("")))
+
+    def both(self, height=200, ago=20, **kw):
+        return [self.line(PEER_WS, height, ago, **kw), self.line(PEER_MANGO, height, ago)]
+
+    def pair(self, out, kind, a="n5", b="ws"):
+        return out.get(f'wrfcoin_producer_report_{kind}_mismatch{{producer="{a}",other="{b}"}}')
+
+    def test_agreement_with_and_without_colour_codes(self):
+        for ansi in (False, True):
+            out = self.run_check(self.both(ansi=ansi))
+            for a, b in (("n5", "ws"), ("n5", "mango"), ("ws", "mango")):
+                self.assertEqual((self.pair(out, "state", a, b), self.pair(out, "block", a, b)), (0, 0))
+            self.assertEqual(out['wrfcoin_producer_report_comparable{producer="ws"}'], 1)
+            self.assertEqual(out['wrfcoin_producer_report_behind_blocks{producer="ws"}'], 0)
+
+    def test_same_block_with_another_state_root_names_the_producer(self):
+        out = self.run_check(self.both(root="e" * 64))
+        self.assertEqual(self.pair(out, "state"), 1)
+        self.assertEqual(self.pair(out, "block"), 0)
+        self.assertEqual(self.pair(out, "state", "n5", "mango"), 0)
+
+    def test_fork_at_the_same_height(self):
+        out = self.run_check(self.both(chain="b", root="e" * 64))
+        self.assertEqual((self.pair(out, "block"), self.pair(out, "state")), (1, 1))
+
+    def test_two_other_producers_are_compared_at_a_height_this_node_lacks(self):
+        out = self.run_check([self.line(PEER_WS, 202, 5, root="e" * 64), self.line(PEER_MANGO, 202, 5)])
+        self.assertEqual(self.pair(out, "state", "ws", "mango"), 1)
+        self.assertIsNone(self.pair(out, "state"))
+
+    def test_a_one_block_race_is_settled_by_the_next_height(self):
+        lines = [self.line(PEER_WS, 199, 100, chain="b", root="e" * 64), self.line(PEER_WS, 200, 10), self.line(PEER_MANGO, 200, 10)]
+        self.assertEqual(self.pair(self.run_check(lines), "block"), 0)
+
+    def test_a_producer_that_reorganised_is_judged_by_its_newest_report(self):
+        lines = [self.line(PEER_WS, 200, 60, chain="b", root="e" * 64), self.line(PEER_WS, 200, 5), self.line(PEER_MANGO, 200, 5)]
+        self.assertEqual(self.pair(self.run_check(lines), "state"), 0)
+
+    def test_lag_is_not_a_disagreement(self):
+        out = self.run_check([self.line(PEER_WS, 185, 10), self.line(PEER_MANGO, 200, 10)])
+        self.assertEqual(self.pair(out, "state"), 0)
+        self.assertEqual(out['wrfcoin_producer_report_behind_blocks{producer="ws"}'], 15)
+
+    def test_an_old_report_is_silence_not_agreement(self):
+        out = self.run_check([self.line(PEER_WS, 190, 1000, chain="b"), self.line(PEER_MANGO, 200, 10)])
+        self.assertEqual(out['wrfcoin_producer_report_age_seconds{producer="ws"}'], 1000)
+        self.assertEqual(out['wrfcoin_producer_report_comparable{producer="ws"}'], 0)
+        self.assertIsNone(self.pair(out, "state"))
+
+    def test_never_heard_and_empty_log_read_as_blind(self):
+        out = self.run_check([])
+        for alias in ("ws", "mango"):
+            self.assertEqual(out[f'wrfcoin_producer_report_age_seconds{{producer="{alias}"}}'], exp.REPORT_WINDOW_SECS)
+            self.assertEqual(out[f'wrfcoin_producer_report_comparable{{producer="{alias}"}}'], 0)
+
+    def test_missing_state_root_gives_no_verdict_and_is_not_comparable(self):
+        out = self.run_check(self.both(root="0" * 64))
+        self.assertIsNone(self.pair(out, "state"))
+        self.assertEqual(self.pair(out, "block"), 0)
+        self.assertEqual(out['wrfcoin_producer_report_comparable{producer="ws"}'], 0)
+        out = self.run_check(self.both(), own={200: (self.h(200), None)})
+        self.assertIsNone(self.pair(out, "state"))
+
+    def test_reconnect_and_rotated_log_streams_are_merged(self):
+        old = [self.line(PEER_WS, 198, 170), ["1", "P2P peer disconnected: " + PEER_WS]]
+        new = [self.line(PEER_WS, 200, 9), self.line(PEER_MANGO, 200, 9), self.line(PEER_WS, 198, 170)]
+        out = self.run_check(None, streams=[{"stream": {"filename": "a"}, "values": old}, {"stream": {"filename": "b"}, "values": new}])
+        self.assertEqual(out['wrfcoin_producer_report_height{producer="ws"}'], 200)
+        self.assertEqual(self.pair(out, "state"), 0)
+
+    def test_other_peers_and_malformed_lines_are_ignored(self):
+        good = self.both()
+        bad = self.line(PEER_OTHER, 200, 1, chain="b", root="e" * 64)
+        cut = self.line(PEER_WS, 200, 1, root="e" * 64); cut[1] = cut[1][:-10]
+        tail = self.line(PEER_WS, 200, 1, root="e" * 64); tail[1] += " extra"
+        out = self.run_check(good + [bad, cut, tail])
+        self.assertEqual(self.pair(out, "state"), 0)
+        self.assertFalse(any(PEER_OTHER in k or PEER_WS in k for k in out), "a peer id reached a label")
+
+    def test_log_store_trouble_raises(self):
+        for status, body in ((500, None), (200, {"data": {}}), (200, {"data": {"resultType": "matrix", "result": []}})):
+            with self.assertRaises(exp.CollectError):
+                self.run_check([], status=status, body=body or {"x": 1})
+
+    def test_one_log_query_no_node_read_and_no_token(self):
+        self.run_check(self.both())
+        self.assertEqual(len(self.urls), 1)
+        self.assertTrue(self.urls[0][0].startswith(exp.LOKI_URL + "/loki/api/v1/query_range?"))
+        self.assertIsNone(self.urls[0][1])
+
+    def test_no_own_blocks_yet_raises(self):
+        e = exp.Exporter([], get=lambda *_: (200, {}), clock=lambda: self.NOW, producer_peers=[("ws", PEER_WS)], producer_local="n5")
+        with self.assertRaises(exp.CollectError):
+            e.collect_producer_reports("")
+
+    def test_the_state_root_comes_from_the_block_liveness_already_read(self):
+        e = exp.Exporter([], get=lambda *_: (200, {"data": {"hash": "0x" + "1" * 64, "timestamp": 5, "metadata": {"state_root": "AB" * 32}}}))
+        e._read_block(7, "")
+        self.assertEqual(e.live_roots[7], "ab" * 32)
 
 
 # -- chain liveness (tip age, producer turns, station readings) ------------------------------------
@@ -907,3 +1039,7 @@ class ProducerHealthTest(unittest.TestCase):
                 exp.parse_producer_nodes(bad, self.roster, self.genesis)
         with self.assertRaises(ValueError):
             exp.parse_producer_nodes(valid, self.roster, "0" * 64)
+
+
+if __name__ == "__main__":
+    unittest.main()

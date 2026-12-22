@@ -63,6 +63,14 @@ Environment:
   PRODUCER_MONITOR_STATE_DIR durable shared local directory for the producer poll budget
   PRODUCER_MAINTENANCE_UNTIL Unix timestamp for planned producer maintenance (default 0)
   producer_health          exclusive 888 check; see producer-health.md
+  PRODUCER_PEERS           alias=<libp2p peer id>,... the other producers, for producer_reports
+  PRODUCER_LOCAL           alias of the producer behind NODE_URL (producer_reports)
+  LOKI_URL                 default http://loki:3100 (producer_reports)
+  producer_reports         compares the chain status each producer sends this node over
+                           P2P (height, block hash, state root), read from the node's own
+                           log in Loki, with this node's blocks. Needs liveness, whose
+                           block reads it shares: no extra node read. It shows what a
+                           producer says about itself, as this node received it.
   EXPORTER_CHECKS          default node_pay,index,stations (liveness is opt-in): which checks run
                            (a second chain's node with no backend or bonds yet
                            runs liveness only; a check left out is not served,
@@ -99,7 +107,7 @@ LOOKBACK = int(os.environ.get("LIVENESS_LOOKBACK_BLOCKS", "96"))
 MAX_LIVE_READS = int(os.environ.get("LIVENESS_MAX_READS_PER_POLL", "20"))
 READING_TX_TYPES = frozenset(t.strip() for t in os.environ.get("READING_TX_TYPES", "ContributionReveal").split(",")
                              if t.strip())
-ALL_CHECKS = ("node_pay", "index", "stations", "liveness", "collector_paths", "producer_health")
+ALL_CHECKS = ("node_pay", "index", "stations", "liveness", "producer_reports", "collector_paths", "producer_health")
 DEFAULT_CHECKS = "node_pay,index,stations"   # liveness is opt-in: a deployment that does not ask for it never pages on it
 CHECKS = tuple(c for c in ALL_CHECKS
                if c in {x.strip() for x in os.environ.get("EXPORTER_CHECKS", DEFAULT_CHECKS).split(",")})
@@ -112,6 +120,14 @@ INDEX_SURFACES = (
 )
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 _STATION_ALIAS = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+_PEER_ID = re.compile(r"^12D3KooW[1-9A-HJ-NP-Za-km-z]{44}$")
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+_PEER_STATUS = re.compile(r"P2P peer (12D3KooW[1-9A-HJ-NP-Za-km-z]{44}) chain status: "
+                          r"height=([0-9]{1,18}) tip=([0-9a-f]{64}) state_root=([0-9a-f]{64})\s*$")
+LOKI_URL = os.environ.get("LOKI_URL", "http://loki:3100").rstrip("/")
+REPORT_WINDOW_SECS = 1800   # log read per poll; a producer unheard for this long reads as "at least" this old
+REPORT_MAX_LINES = 1000
+REPORT_FRESH_SECS = 360     # a status is sent on every block and at least every 300 s
 _STATION_ID = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 
 
@@ -409,6 +425,8 @@ class Exporter:
         producer_pin: str | None = None,
         producer_budget: ProducerPollBudget | None = None,
         producer_maintenance_until: int = 0,
+        producer_peers: list[tuple[str, str]] | None = None,
+        producer_local: str = "",
     ):
         self.bonds = bonds
         self.stations = list(stations or [])
@@ -422,6 +440,10 @@ class Exporter:
         self.peer_views: dict[str, tuple[tuple[tuple[int, int], ...], float]] = {}
         # liveness: height -> (hash, timestamp, producer hex or None, reading senders), window heights only
         self.live_blocks: dict[int, tuple[str, float, str | None, frozenset[str]]] = {}
+        # producer_reports: height -> state root committed by this node's block, None if it has none
+        self.live_roots: dict[int, str | None] = {}
+        self.producer_peers = list(producer_peers or [])
+        self.producer_local = producer_local
         self.get = get or (producer_http_get if self.producer_nodes else http_get)
         self.clock = clock
         self.scan_epoch: int | None = None
@@ -731,6 +753,8 @@ class Exporter:
         senders = frozenset(account_hex(tx.get("sender")) for tx in (data.get("transactions") or [])
                             if isinstance(tx, dict) and tx.get("type") in READING_TX_TYPES and tx.get("sender"))
         producer = bytes32_hex(data.get("producer_pubkey"))
+        metadata = data.get("metadata")
+        self.live_roots[height] = nonzero_block_id(metadata.get("state_root")) if isinstance(metadata, dict) else None
         return str(data.get("hash", "")), ts, producer, senders
 
     def collect_liveness(self, token: str) -> list[str]:
@@ -741,6 +765,7 @@ class Exporter:
             raise CollectError(f"node /blockchain answered {status}")
         start = max(1, tip - LOOKBACK + 1)
         self.live_blocks = {h: v for h, v in self.live_blocks.items() if start <= h <= tip}
+        self.live_roots = {h: v for h, v in self.live_roots.items() if start <= h <= tip}
         # The tip is re-read every poll: it is the block most likely to be replaced by a peer's.
         self.live_blocks[tip] = self._read_block(tip, token)
         reads = 1
@@ -794,6 +819,76 @@ class Exporter:
             labels = {"station": alias}
             out.append(metric("wrfcoin_chain_station_reading_age_seconds", age, labels))
             out.append(metric("wrfcoin_chain_station_seen_in_window", int(seen), labels))
+        return out
+
+    # -- what the other producers report about themselves ----------------------------------------------
+    def read_producer_reports(self) -> dict[str, dict[int, tuple[float, str, str]]]:
+        """alias -> height -> (time received, block hash, state root), the newest report per height."""
+        aliases = {peer: alias for alias, peer in self.producer_peers}
+        now = self.clock()
+        query = '{compose_service="wrfcoin-node"} |= "chain status: height=" |~ "%s"' % "|".join(aliases)
+        params = urllib.parse.urlencode({"query": query, "start": int((now - REPORT_WINDOW_SECS) * 1e9), "end": int(now * 1e9),
+                                         "limit": REPORT_MAX_LINES, "direction": "backward"})
+        try:
+            status, body = self.get(f"{LOKI_URL}/loki/api/v1/query_range?{params}", None)
+        except OSError as e:
+            raise CollectError("log store unavailable") from e
+        data = body.get("data") if status == 200 and isinstance(body, dict) else None
+        if not isinstance(data, dict) or data.get("resultType") != "streams" or not isinstance(data.get("result"), list):
+            raise CollectError(f"log store answered {status}")
+        reports: dict[str, dict[int, tuple[float, str, str]]] = {alias: {} for alias, _ in self.producer_peers}
+        for stream in data["result"]:
+            for stamp, line in stream.get("values") or []:
+                found = _PEER_STATUS.search(_ANSI.sub("", str(line)))
+                alias = aliases.get(found[1]) if found else None
+                if alias is None:
+                    continue
+                at, height = int(stamp) / 1e9, int(found[2])
+                if height not in reports[alias] or at > reports[alias][height][0]:
+                    reports[alias][height] = (at, found[3], found[4])
+        return reports
+
+    def collect_producer_reports(self, _token: str) -> list[str]:
+        if not self.producer_peers or not self.live_blocks:
+            raise CollectError("producer list or this node's own blocks missing")
+        now, tip = self.clock(), max(self.live_blocks)
+        reports = self.read_producer_reports()
+        out = [metric("wrfcoin_producer_report_expected", len(self.producer_peers))]
+        fresh = {}
+        for alias, _ in self.producer_peers:
+            seen = reports[alias]
+            newest = max(seen.values(), default=None)
+            age = max(0.0, now - newest[0]) if newest else REPORT_WINDOW_SECS
+            labels = {"producer": alias}
+            out.append(metric("wrfcoin_producer_report_age_seconds", age, labels))
+            if newest and age <= REPORT_FRESH_SECS:
+                fresh[alias] = {h: (block_hash, root) for h, (_, block_hash, root) in seen.items()}
+                height = next(h for h, report in seen.items() if report == newest)
+                out.append(metric("wrfcoin_producer_report_height", height, labels))
+                out.append(metric("wrfcoin_producer_report_behind_blocks", max(0, tip - height), labels))
+        # This node's own view, at the heights the liveness check already read.
+        own = {h: (block[0].removeprefix("0x").lower(), self.live_roots.get(h) or "0" * 64) for h, block in self.live_blocks.items()}
+        views = {self.producer_local: own, **fresh}
+        compared = {alias: 0 for alias, _ in self.producer_peers}
+        names = list(views)
+        for i, a in enumerate(names):
+            for b in names[i + 1:]:
+                common = [h for h in views[a] if h in views[b]]
+                if not common:
+                    continue
+                # Only the newest shared height counts: a one-block race is settled at the next
+                # one, a real split is not. Being behind is never a disagreement.
+                (hash_a, root_a), (hash_b, root_b) = views[a][max(common)], views[b][max(common)]
+                roots_known = int(root_a, 16) != 0 and int(root_b, 16) != 0
+                pair = {"producer": a, "other": b}
+                out.append(metric("wrfcoin_producer_report_block_mismatch", int(hash_a != hash_b), pair))
+                if not roots_known:
+                    continue   # one side sent no state root: no verdict, and the producer stays "not comparable"
+                out.append(metric("wrfcoin_producer_report_state_mismatch", int(root_a != root_b), pair))
+                for alias in (a, b):
+                    if alias in compared:
+                        compared[alias] = 1
+        out.extend(metric("wrfcoin_producer_report_comparable", ok, {"producer": alias}) for alias, ok in compared.items())
         return out
 
     def collect_producer_health(self, token: str) -> list[str]:
@@ -1002,6 +1097,7 @@ class Exporter:
             ("index", self.collect_index),
             ("stations", self.collect_stations),
             ("liveness", self.collect_liveness),
+            ("producer_reports", self.collect_producer_reports),   # after liveness: it uses the same blocks
             ("collector_paths", self.collect_collector_paths),
             ("producer_health", self.collect_producer_health),
         ):
@@ -1082,6 +1178,11 @@ def main() -> int:
             producer_pin = nonzero_block_id(producer_pin)
             producer_budget = ProducerPollBudget(Path(os.environ.get("PRODUCER_MONITOR_STATE_DIR", "")))
             producer_maintenance_until = parse_maintenance_until(os.environ.get("PRODUCER_MAINTENANCE_UNTIL", "0"))
+        peers = parse_alias_list(os.environ.get("PRODUCER_PEERS", ""), "PRODUCER_PEERS", _PEER_ID, lambda v: v)
+        local = os.environ.get("PRODUCER_LOCAL", "").strip()
+        if "producer_reports" in CHECKS and ("liveness" not in CHECKS or not peers or not _STATION_ALIAS.match(local)
+                                             or local in {alias for alias, _ in peers}):
+            raise ValueError("producer_reports needs liveness, PRODUCER_PEERS and a PRODUCER_LOCAL alias not in it")
         if "collector_paths" in CHECKS:
             paths = parse_collector_paths(os.environ.get("COLLECTOR_STATIONS", ""),
                                           os.environ.get("WRFCOIN_GENESIS_HASH", ""))
@@ -1094,7 +1195,8 @@ def main() -> int:
         return 2
     exporter = Exporter(bonds, stations=stations, roster=roster, watch_accounts=accounts,
                         collector_paths=paths, producer_nodes=producer_nodes, producer_pin=producer_pin,
-                        producer_budget=producer_budget, producer_maintenance_until=producer_maintenance_until)
+                        producer_budget=producer_budget, producer_maintenance_until=producer_maintenance_until,
+                        producer_peers=peers, producer_local=local)
     server = serve(exporter)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     log(
