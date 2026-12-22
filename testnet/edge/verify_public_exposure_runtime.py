@@ -398,6 +398,7 @@ def prove_edge(label: str, config_text: str, container_port: str, snippet_text: 
     with tempfile.TemporaryDirectory() as directory:
         caddy_dir = Path(directory)
         shutil.copy(EDGE / "downloads.caddy", caddy_dir / "downloads.caddy")
+        shutil.copy(EDGE / "archive.caddy", caddy_dir / "archive.caddy")
         (caddy_dir / "Caddyfile").write_text(config_text, encoding="utf-8")
         # The Caddyfile imports the shared allowlist — an unmounted import is
         # a boot failure, which is exactly what this phase would catch.
@@ -482,6 +483,7 @@ def prove_noncanonical_refused(label: str, config_text: str, container_port: str
         with tempfile.TemporaryDirectory() as directory:
             caddy_dir = Path(directory)
             shutil.copy(EDGE / "downloads.caddy", caddy_dir / "downloads.caddy")
+            shutil.copy(EDGE / "archive.caddy", caddy_dir / "archive.caddy")
             (caddy_dir / "Caddyfile").write_text(config_text, encoding="utf-8")
             if snippet_text is None:
                 shutil.copy(EDGE / "public_onboarding.caddy", caddy_dir / "public_onboarding.caddy")
@@ -555,6 +557,7 @@ def prove_xff_cannot_reset_the_limit(
     with tempfile.TemporaryDirectory() as directory:
         caddy_dir = Path(directory)
         shutil.copy(EDGE / "downloads.caddy", caddy_dir / "downloads.caddy")
+        shutil.copy(EDGE / "archive.caddy", caddy_dir / "archive.caddy")
         (caddy_dir / "Caddyfile").write_text(config_text, encoding="utf-8")
         shutil.copy(EDGE / "public_onboarding.caddy", caddy_dir / "public_onboarding.caddy")
         try:
@@ -627,6 +630,7 @@ def prove_inbound_xff_is_logged_and_client_ip_is_the_peer(config_text: str, cont
     with tempfile.TemporaryDirectory() as directory:
         caddy_dir = Path(directory)
         shutil.copy(EDGE / "downloads.caddy", caddy_dir / "downloads.caddy")
+        shutil.copy(EDGE / "archive.caddy", caddy_dir / "archive.caddy")
         (caddy_dir / "Caddyfile").write_text(config_text, encoding="utf-8")
         shutil.copy(EDGE / "public_onboarding.caddy", caddy_dir / "public_onboarding.caddy")
         try:
@@ -724,6 +728,7 @@ def prove_readonly_gate(
     with tempfile.TemporaryDirectory() as directory:
         caddy_dir = Path(directory)
         shutil.copy(EDGE / "downloads.caddy", caddy_dir / "downloads.caddy")
+        shutil.copy(EDGE / "archive.caddy", caddy_dir / "archive.caddy")
         (caddy_dir / "Caddyfile").write_text(config_text, encoding="utf-8")
         if snippet_text is None:
             shutil.copy(EDGE / "public_onboarding.caddy", caddy_dir / "public_onboarding.caddy")
@@ -809,6 +814,7 @@ def prove_readonly_query_lock(
     with tempfile.TemporaryDirectory() as directory:
         caddy_dir = Path(directory)
         shutil.copy(EDGE / "downloads.caddy", caddy_dir / "downloads.caddy")
+        shutil.copy(EDGE / "archive.caddy", caddy_dir / "archive.caddy")
         (caddy_dir / "Caddyfile").write_text(config_text, encoding="utf-8")
         if snippet_text is None:
             shutil.copy(EDGE / "public_onboarding.caddy", caddy_dir / "public_onboarding.caddy")
@@ -926,6 +932,7 @@ def prove_station_owner_routes(
     with tempfile.TemporaryDirectory() as directory:
         caddy_dir = Path(directory)
         shutil.copy(EDGE / "downloads.caddy", caddy_dir / "downloads.caddy")
+        shutil.copy(EDGE / "archive.caddy", caddy_dir / "archive.caddy")
         (caddy_dir / "Caddyfile").write_text(config_text, encoding="utf-8")
         snippet = (EDGE / "public_onboarding.caddy").read_text(encoding="utf-8") if snippet_text is None else snippet_text
         if upstream_server:
@@ -1132,6 +1139,7 @@ def prove_tunnel_address_gives_per_visitor_buckets(config_text: str, container_p
     with tempfile.TemporaryDirectory() as directory:
         caddy_dir = Path(directory)
         shutil.copy(EDGE / "downloads.caddy", caddy_dir / "downloads.caddy")
+        shutil.copy(EDGE / "archive.caddy", caddy_dir / "archive.caddy")
         (caddy_dir / "Caddyfile").write_text(config_text, encoding="utf-8")
         shutil.copy(EDGE / "public_onboarding.caddy", caddy_dir / "public_onboarding.caddy")
         stub_dir = caddy_dir / "stub"
@@ -1954,6 +1962,7 @@ def prove_parity_reads(
         with tempfile.TemporaryDirectory() as directory:
             caddy_dir = Path(directory)
             shutil.copy(EDGE / "downloads.caddy", caddy_dir / "downloads.caddy")
+            shutil.copy(EDGE / "archive.caddy", caddy_dir / "archive.caddy")
             (caddy_dir / "Caddyfile").write_text(config_text, encoding="utf-8")
             if snippet_text is None:
                 shutil.copy(EDGE / "public_onboarding.caddy", caddy_dir / "public_onboarding.caddy")
@@ -2001,6 +2010,7 @@ def prove_read_zone(label: str, config_text: str, container_port: str, zone: str
     with tempfile.TemporaryDirectory() as directory:
         caddy_dir = Path(directory)
         shutil.copy(EDGE / "downloads.caddy", caddy_dir / "downloads.caddy")
+        shutil.copy(EDGE / "archive.caddy", caddy_dir / "archive.caddy")
         (caddy_dir / "Caddyfile").write_text(config_text, encoding="utf-8")
         shutil.copy(EDGE / "public_onboarding.caddy", caddy_dir / "public_onboarding.caddy")
         try:

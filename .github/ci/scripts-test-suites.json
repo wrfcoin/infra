@@ -28,6 +28,10 @@
         "reason": "Portable source/fixture regression; no owner credentials or live host required."
       },
       {
+        "path": "scripts/tests/test_archive_route.py",
+        "reason": "Portable source regression; no owner credentials or live host required."
+      },
+      {
         "path": "scripts/tests/test_attester_comm_ceiling.py",
         "reason": "Portable source/fixture regression; no owner credentials or live host required."
       },

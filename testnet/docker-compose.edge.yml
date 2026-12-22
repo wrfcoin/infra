@@ -66,6 +66,8 @@ services:
     volumes:
       - ./edge/downloads.caddy:/etc/caddy/downloads.caddy:ro
       - ${WRFCOIN_DOWNLOADS_DIR:-/var/lib/wrfcoin-downloads}:/srv/wrfcoin-downloads:ro
+      - ./edge/archive.caddy:/etc/caddy/archive.caddy:ro
+      - ${WRFCOIN_ARCHIVE_DIR:-/var/lib/wrfcoin-archive}:/srv/wrfcoin-archive:ro
       - ./edge/Caddyfile:/etc/caddy/Caddyfile:ro
       - ./edge/public_onboarding.caddy:/etc/caddy/public_onboarding.caddy:ro
       - /var/lib/wrfcoin-testnet-uptime/public:/srv/status:ro

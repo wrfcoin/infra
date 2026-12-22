@@ -1,0 +1,79 @@
+# Public read-only weather and receipt archive (storage-providers scripts/archive_publish.py writes the folder).
+#
+# Plain files from one read-only folder, never a proxy to an IPFS gateway: an address that was not published has no
+# file here, so it cannot be served. GET and HEAD only, no query string, no directory browsing. The publishing script
+# keeps every file at or below 1 MiB.
+#
+# Objects are sent as downloads of unknown type, so nothing in the archive can run as a page of this site. Only a file
+# that exists gets the long cache time; a missing one must not be remembered, because it may be published tomorrow.
+(public_archive) {
+	@archive_write {
+		path /ipfs/*
+		not method GET HEAD
+	}
+	handle @archive_write {
+		header Allow "GET, HEAD"
+		respond "Method not allowed" 405
+	}
+
+	@archive_object {
+		path_regexp ^/ipfs/bafkrei[a-z2-7]{52}$
+		expression `{query} == ""`
+		file {
+			root /srv/wrfcoin-archive/current
+			try_files {path}
+		}
+	}
+	handle @archive_object {
+		root * /srv/wrfcoin-archive/current
+		header Content-Type application/octet-stream
+		header Content-Disposition attachment
+		header Cache-Control "public, max-age=31536000, immutable"
+		file_server
+	}
+
+	@archive_newest {
+		path /ipfs/newest.json
+		expression `{query} == ""`
+		file {
+			root /srv/wrfcoin-archive/current
+			try_files {path}
+		}
+	}
+	handle @archive_newest {
+		root * /srv/wrfcoin-archive/current
+		header Content-Type application/json
+		header Cache-Control "no-cache"
+		file_server
+	}
+
+	# Everything else under /ipfs/ stops here instead of falling through to the website.
+	@archive_rest path /ipfs/*
+	handle @archive_rest {
+		header Cache-Control "no-store"
+		respond "Not found" 404
+	}
+}
+
+# archive_keeper.py reads 25 files a minute by default. The second zone caps all visitors together, so archive reads
+# cannot crowd out the rest of the site.
+(public_archive_limits) {
+	rate_limit {
+		zone archive_read {
+			match {
+				path /ipfs/*
+			}
+			key {client_ip}
+			events 60
+			window 1m
+		}
+		zone archive_read_all {
+			match {
+				path /ipfs/*
+			}
+			key archive
+			events 600
+			window 1m
+		}
+	}
+}

@@ -161,6 +161,7 @@ elif command -v docker >/dev/null 2>&1 && docker image inspect "${CADDY_IMG}" >/
     -v "$PWD/Caddyfile.funnel:/etc/caddy/Caddyfile:ro" \
     -v "$PWD/public_onboarding.caddy:/etc/caddy/public_onboarding.caddy:ro" \
     -v "$PWD/downloads.caddy:/etc/caddy/downloads.caddy:ro" \
+    -v "$PWD/archive.caddy:/etc/caddy/archive.caddy:ro" \
     "${CADDY_IMG}" caddy adapt --config /etc/caddy/Caddyfile --adapter caddyfile 2>/dev/null)"
 fi
 
@@ -196,6 +197,7 @@ if command -v docker >/dev/null 2>&1 && docker image inspect "${CADDY_IMG}" >/de
       -v "${REPO}/testnet/edge/Caddyfile.funnel:/etc/caddy/Caddyfile:ro" \
       -v "${REPO}/testnet/edge/public_onboarding.caddy:/etc/caddy/public_onboarding.caddy:ro" \
       -v "${REPO}/testnet/edge/downloads.caddy:/etc/caddy/downloads.caddy:ro" \
+      -v "${REPO}/testnet/edge/archive.caddy:/etc/caddy/archive.caddy:ro" \
       "${CADDY_IMG}" caddy run --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null; then
     trap 'docker stop "${probe_name}" >/dev/null 2>&1' EXIT
     probe_port="$(docker port "${probe_name}" 8444/tcp | head -1 | sed 's/.*://')"
@@ -303,6 +305,7 @@ if command -v docker >/dev/null 2>&1 && docker image inspect "${CADDY_IMG}" >/de
         -v "${REPO}/testnet/edge/Caddyfile.funnel:/etc/caddy/Caddyfile:ro" \
         -v "${REPO}/testnet/edge/public_onboarding.caddy:/etc/caddy/public_onboarding.caddy:ro" \
         -v "${REPO}/testnet/edge/downloads.caddy:/etc/caddy/downloads.caddy:ro" \
+        -v "${REPO}/testnet/edge/archive.caddy:/etc/caddy/archive.caddy:ro" \
         "${CADDY_IMG}" caddy run --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null; then
       probe_port="$(docker port "${probe_name}" 8444/tcp | head -1 | sed 's/.*://')"
       for _ in $(seq 1 50); do curl -s -o /dev/null --max-time 1 "http://127.0.0.1:${probe_port}/" && break; sleep 0.2; done

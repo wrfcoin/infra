@@ -42,6 +42,7 @@
 # per-IP rate limits. THE single place the public API surface is defined.
 import public_onboarding.caddy
 import downloads.caddy
+import archive.caddy
 
 # =============================================================================
 # Frontend dashboard (apex)
@@ -51,11 +52,13 @@ import downloads.caddy
 	import report_only_csp
 	import sane_limits
 	import public_onboarding_limits
+	import public_archive_limits
 	encode gzip zstd
 
 	route {
 		import public_onboarding_api
 		import public_downloads
+		import public_archive
 		import disabled_wallet_secret_routes
 		handle {
 			reverse_proxy wrfcoin-testnet-frontend:5000 {
