@@ -68,7 +68,7 @@ services:
       - /dev/bus/usb:/dev/bus/usb
 
   sdr-normalizer:
-    image: wrfcoin/sdr-normalizer:dev
+    image: localhost/sdr-normalizer:dev
     environment:
       INPUT_MODE: rtl_433-json
       OUTPUT_MODE: weather-observation
