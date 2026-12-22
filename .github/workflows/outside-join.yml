@@ -8,6 +8,10 @@ on:
         description: Full core4 commit to build instead of the pin (empty = the pin in testnet/cut-pins.env)
         required: false
         default: ""
+      expected_hash:
+        description: Hash of block 500, 64 hex. Used instead of asking the public API (empty = ask it)
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -28,6 +32,8 @@ jobs:
 
       # Asked before the build: without the public answer there is nothing to compare with.
       - name: Read the public hash first
+        env:
+          EXPECTED_HASH: ${{ inputs.expected_hash }}
         run: bash infra/testnet/scripts/outside-join-check.sh public "$RUNNER_TEMP/public-hash"
 
       - name: Make room
