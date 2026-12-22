@@ -483,6 +483,7 @@ groups:
         expr: |
           wrfcoin_chain_producer_missed_turns >= 3
           and on (job, instance) (time() - wrfcoin_chain_tip_timestamp_seconds < 600)
+          unless on (chain) wrfcoin:producer_monitor:maintenance
         for: 5m
         labels:
           severity: critical
@@ -650,20 +651,20 @@ groups:
       - alert: ChainRawFinalityMissing
         expr: |
           group by (chain) (
-            last_over_time(up{chain="111",job="wrfcoin-node"}[1d])
+            last_over_time(up{chain="111",job="wrfcoin-node",bft_expected!="false"}[1d])
             unless on (job, instance, chain) (
-              (wrfcoin_chain_bft_finalized_height{chain="111"} >= 0)
-              and on (job, instance, chain) (wrfcoin_chain_bft_finality_active{chain="111"} >= 0)
-              and on (job, instance, chain) (wrfcoin_chain_bft_last_advance_timestamp_seconds{chain="111"} >= 0)
+              (wrfcoin_chain_bft_finalized_height{chain="111",bft_expected!="false"} >= 0)
+              and on (job, instance, chain) (wrfcoin_chain_bft_finality_active{chain="111",bft_expected!="false"} >= 0)
+              and on (job, instance, chain) (wrfcoin_chain_bft_last_advance_timestamp_seconds{chain="111",bft_expected!="false"} >= 0)
             )
           )
           or
           (
-            group by (chain) (last_over_time(up{chain="111"}[1d]))
+            group by (chain) (last_over_time(up{chain="111",bft_expected!="false"}[1d]))
             unless on (chain) (
-              (wrfcoin_chain_bft_finalized_height{chain="111"} >= 0)
-              and on (job, instance, chain) (wrfcoin_chain_bft_finality_active{chain="111"} >= 0)
-              and on (job, instance, chain) (wrfcoin_chain_bft_last_advance_timestamp_seconds{chain="111"} >= 0)
+              (wrfcoin_chain_bft_finalized_height{chain="111",bft_expected!="false"} >= 0)
+              and on (job, instance, chain) (wrfcoin_chain_bft_finality_active{chain="111",bft_expected!="false"} >= 0)
+              and on (job, instance, chain) (wrfcoin_chain_bft_last_advance_timestamp_seconds{chain="111",bft_expected!="false"} >= 0)
             )
           )
         for: 2m

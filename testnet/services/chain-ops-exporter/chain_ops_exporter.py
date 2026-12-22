@@ -59,6 +59,10 @@ Environment:
   READING_TX_TYPES         default ContributionReveal (comma list)
   COLLECTOR_STATIONS       private A=<id>,B=<id> mapping for collector_paths on 111
   WRFCOIN_GENESIS_HASH     pinned actual block one, required for collector_paths
+  PRODUCER_NODES           alias=http(s)://reader-origin,... (producer_health only)
+  PRODUCER_MONITOR_STATE_DIR durable shared local directory for the producer poll budget
+  PRODUCER_MAINTENANCE_UNTIL Unix timestamp for planned producer maintenance (default 0)
+  producer_health          exclusive 888 check; see producer-health.md
   EXPORTER_CHECKS          default node_pay,index,stations (liveness is opt-in): which checks run
                            (a second chain's node with no backend or bonds yet
                            runs liveness only; a check left out is not served,
@@ -67,16 +71,20 @@ Environment:
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextlib import contextmanager
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 NODE_URL = os.environ.get("NODE_URL", "http://wrfcoin-node:8556").rstrip("/")
 BACKEND_URL = os.environ.get("BACKEND_URL", "http://wrfcoin-backend:4001").rstrip("/")
@@ -91,7 +99,7 @@ LOOKBACK = int(os.environ.get("LIVENESS_LOOKBACK_BLOCKS", "96"))
 MAX_LIVE_READS = int(os.environ.get("LIVENESS_MAX_READS_PER_POLL", "20"))
 READING_TX_TYPES = frozenset(t.strip() for t in os.environ.get("READING_TX_TYPES", "ContributionReveal").split(",")
                              if t.strip())
-ALL_CHECKS = ("node_pay", "index", "stations", "liveness", "collector_paths")
+ALL_CHECKS = ("node_pay", "index", "stations", "liveness", "collector_paths", "producer_health")
 DEFAULT_CHECKS = "node_pay,index,stations"   # liveness is opt-in: a deployment that does not ask for it never pages on it
 CHECKS = tuple(c for c in ALL_CHECKS
                if c in {x.strip() for x in os.environ.get("EXPORTER_CHECKS", DEFAULT_CHECKS).split(",")})
@@ -109,6 +117,75 @@ _STATION_ID = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 
 class CollectError(Exception):
     pass
+
+
+class ProducerPollBudget:
+    """Serialize polls and persist a full idle minute after any possible reads."""
+
+    def __init__(self, directory: Path, clock=time.monotonic):
+        if not directory.is_absolute() or not directory.is_dir():
+            raise ValueError("producer budget requires an existing absolute state directory")
+        self.directory = directory
+        self.clock = clock
+        self.state = directory / "producer-poll.state"
+
+    def record(self, value: str) -> None:
+        with tempfile.NamedTemporaryFile(dir=self.directory, mode="w", delete=False) as output:
+            staged = Path(output.name)
+            try:
+                output.write(value)
+                output.flush()
+                os.fsync(output.fileno())
+                os.replace(staged, self.state)
+                directory_fd = os.open(self.directory, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(directory_fd)
+                finally:
+                    os.close(directory_fd)
+            finally:
+                staged.unlink(missing_ok=True)
+
+    @contextmanager
+    def poll(self):
+        import fcntl
+
+        with (self.directory / "producer-poll.lock").open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as e:
+                raise CollectError("producer poll is already in progress") from e
+            now = self.clock()
+            try:
+                last = self.state.read_text()
+            except FileNotFoundError:
+                last = None
+            if last == "running":
+                # An abandoned marker charges a minute from recovery.
+                self.record(str(now))
+                raise CollectError("producer poll cooling down after interruption")
+            if last is not None:
+                finished = float(last)
+                if not math.isfinite(finished) or finished < 0:
+                    raise CollectError("invalid producer poll budget state")
+                if now < finished:
+                    self.record(str(now))
+                    raise CollectError("producer poll cooling down after clock reset")
+                if now - finished < 60:
+                    raise CollectError("producer poll budget is cooling down")
+            self.record("running")
+            try:
+                yield
+            finally:
+                self.record(str(self.clock()))
+
+
+def parse_maintenance_until(value: str) -> int:
+    if not re.fullmatch(r"[0-9]{1,11}", value):
+        raise ValueError("producer maintenance ends at Unix epoch seconds")
+    until = int(value)
+    if until > time.time() + 24 * 60 * 60:
+        raise ValueError("producer maintenance cannot extend more than 24 hours")
+    return until
 
 
 def log(msg: str) -> None:
@@ -173,6 +250,31 @@ def parse_roster(spec: str) -> list[tuple[str, str]]:
     return parse_alias_list(spec, "PRODUCER_ROSTER", _HEX64_LIVE, lambda v: v.lower())
 
 
+def parse_producer_nodes(spec: str, roster: list[tuple[str, str]], pin: str) -> list[tuple[str, str]]:
+    nodes: list[tuple[str, str]] = []
+    origins: set[tuple[str, str, int]] = set()
+    for part in spec.split(","):
+        alias, sep, url = part.strip().partition("=")
+        parsed = urllib.parse.urlsplit(url)
+        if (not sep or not _STATION_ALIAS.fullmatch(alias) or parsed.scheme not in {"http", "https"}
+                or not parsed.hostname or parsed.username is not None or parsed.password is not None
+                or parsed.path not in {"", "/"} or parsed.query or parsed.fragment
+                or any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in url)):
+            raise ValueError("invalid producer reader origin")
+        port = parsed.port
+        origin = (parsed.scheme, parsed.hostname.rstrip(".").lower(),
+                  port if port is not None else (443 if parsed.scheme == "https" else 80))
+        if origin in origins:
+            raise ValueError("duplicate producer reader origin")
+        origins.add(origin)
+        nodes.append((alias, url.rstrip("/")))
+    if (not 2 <= len(nodes) <= 8 or len(nodes) != len(roster)
+            or {a for a, _ in nodes} != {a for a, _ in roster}
+            or not nonzero_block_id(pin)):
+        raise ValueError("producer_health needs a complete producer roster and a block-one pin")
+    return nodes
+
+
 def parse_collector_paths(spec: str, genesis: str) -> tuple[str, str, str]:
     """The two path labels are fixed and do not disclose the station or its owner."""
     block_one = genesis.removeprefix("0x").lower()
@@ -203,6 +305,13 @@ def bytes32_hex(value: object) -> str | None:
     return None
 
 
+def nonzero_block_id(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    normalized = value.lower().removeprefix("0x")
+    return normalized if _HEX64_LIVE.fullmatch(normalized) and normalized.strip("0") else None
+
+
 def block_time(value: object) -> float | None:
     """Block timestamp: RFC 3339 string (chrono's serde form) or epoch seconds/milliseconds."""
     if isinstance(value, bool):
@@ -217,22 +326,41 @@ def block_time(value: object) -> float | None:
     return None
 
 
-def http_get(url: str, token: str | None = None, timeout: float = 10.0) -> tuple[int, object]:
+def http_get(url: str, token: str | None = None, timeout: float = 10.0, *, opener=None,
+             max_bytes: int | None = None) -> tuple[int, object]:
     """GET url -> (status, parsed JSON or None). Status 0 = transport failure."""
     req = urllib.request.Request(url, headers={"Accept": "application/json"})
     if token:
         req.add_header("Authorization", f"Bearer {token}")
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            status, raw = resp.status, resp.read()
+        open_response = urllib.request.urlopen if opener is None else opener.open
+        with open_response(req, timeout=timeout) as resp:
+            status = resp.status
+            raw = resp.read() if max_bytes is None else resp.read(max_bytes + 1)
     except urllib.error.HTTPError as e:
+        if max_bytes is not None:
+            e.close()
+            return e.code, None
         status, raw = e.code, e.read()
     except Exception:  # noqa: BLE001 - any transport failure is "no answer"
         return 0, None
+    if max_bytes is not None and len(raw) > max_bytes:
+        return status, None
     try:
         return status, json.loads(raw)
     except ValueError:
         return status, None
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def producer_http_get(url: str, token: str) -> tuple[int, object]:
+    # Use only the configured Reader origins, without proxy or redirect forwarding.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    return http_get(url, token, opener=opener, max_bytes=8 * 1024 * 1024)
 
 
 def read_token() -> str:
@@ -277,21 +405,31 @@ class Exporter:
         roster: list[tuple[str, str]] | None = None,
         watch_accounts: list[tuple[str, str]] | None = None,
         collector_paths: tuple[str, str, str] | None = None,
+        producer_nodes: list[tuple[str, str]] | None = None,
+        producer_pin: str | None = None,
+        producer_budget: ProducerPollBudget | None = None,
+        producer_maintenance_until: int = 0,
     ):
         self.bonds = bonds
         self.stations = list(stations or [])
         self.roster = list(roster or [])
         self.watch_accounts = list(watch_accounts or [])
         self.collector_paths = collector_paths
+        self.producer_nodes = list(producer_nodes or [])
+        self.producer_pin = producer_pin
+        self.producer_budget = producer_budget
+        self.producer_maintenance_until = producer_maintenance_until
+        self.peer_views: dict[str, tuple[tuple[tuple[int, int], ...], float]] = {}
         # liveness: height -> (hash, timestamp, producer hex or None, reading senders), window heights only
         self.live_blocks: dict[int, tuple[str, float, str | None, frozenset[str]]] = {}
-        self.get = get or http_get
+        self.get = get or (producer_http_get if self.producer_nodes else http_get)
         self.clock = clock
         self.scan_epoch: int | None = None
         self.scanned_to: int | None = None
         self.batch_senders: set[str] = set()
         self.station_state: dict[str, dict[str, float | int | None]] = {}
         started = clock()
+        self.started = started
         # Start the staleness clock at process start, so an exporter that never
         # succeeds still trips ChainOpsExporterStale instead of staying silent.
         self.last_success = {check: started for check in CHECKS}
@@ -658,6 +796,197 @@ class Exporter:
             out.append(metric("wrfcoin_chain_station_seen_in_window", int(seen), labels))
         return out
 
+    def collect_producer_health(self, token: str) -> list[str]:
+        """Collect one roster observation without overlapping another poll."""
+        if not self.producer_nodes or not self.producer_pin or self.producer_budget is None:
+            raise CollectError("producer reader scope or budget missing")
+        with self.producer_budget.poll():
+            return self._probe_producers(token)
+
+    def _probe_producers(self, token: str) -> list[str]:
+        reads: dict[str, int] = {}
+
+        def get(origin: str, route: str) -> dict:
+            count = reads.get(origin, 0)
+            if count >= 4:
+                raise CollectError("producer read limit reached for this poll")
+            reads[origin] = count + 1
+            try:
+                status, raw = self.get(origin + route, token)
+            except OSError as e:
+                raise CollectError("producer read unavailable") from e
+            if status != 200 or not isinstance(raw, dict) or raw.get("success") is False or raw.get("ok") is False:
+                raise CollectError("producer read unavailable")
+            data = raw.get("data", raw)
+            if not isinstance(data, dict):
+                raise CollectError("producer response invalid")
+            return data
+
+        now = self.clock()
+        tips, peer_aliases = {}, {}
+        origins = dict(self.producer_nodes)
+        for alias, origin in self.producer_nodes:
+            try:
+                info = get(origin, "/network/info")
+            except CollectError:
+                continue
+            tip, peer = info.get("chain_height"), info.get("local_peer_id")
+            if (info.get("chain_id") != "888" or info.get("network_id") != "testnet"
+                    or nonzero_block_id(info.get("genesis_hash")) != self.producer_pin
+                    or type(tip) is not int or tip <= 2 or not isinstance(peer, str) or not peer):
+                continue
+            if peer in peer_aliases:
+                # Stop discovering readers when two configured origins lead
+                # to the same peer. Neither is an independent observation.
+                tips.pop(peer_aliases[peer])
+                break
+            tips[alias] = tip
+            peer_aliases[peer] = alias
+
+        recent_tips = sorted(tips.values(), reverse=True)
+        # Keep the propagation margin below the newest tip shared by two views.
+        # A sole reader can still supply a local history window.
+        height = min(recent_tips[:2]) - 2 if recent_tips else None
+        hashes, roots, views = {}, {}, {}
+        lines = []
+        lagging = {}
+        for alias, tip in tips.items():
+            origin = origins[alias]
+            labels = {"producer": alias}
+            lines.append(metric("wrfcoin_producer_monitor_tip_height", tip, labels))
+            if tip < height:
+                lagging[alias] = tip
+            else:
+                try:
+                    block = get(origin, f"/chain/block/{height}")
+                except CollectError:
+                    block = {}
+                block_hash = nonzero_block_id(block.get("hash"))
+                if type(block.get("height")) is int and block["height"] == height and block_hash:
+                    hashes[alias] = block_hash
+                    metadata = block.get("metadata")
+                    root = nonzero_block_id(metadata.get("state_root")) if isinstance(metadata, dict) else None
+                    if root is not None:
+                        roots[alias] = root
+
+            try:
+                peers = get(origin, "/network/peers/sync").get("peers")
+            except CollectError:
+                continue
+            if not isinstance(peers, list) or not all(isinstance(p, dict) for p in peers):
+                continue
+            adverts = tuple(sorted((p["advertised_height"], p["advertisement_age_secs"])
+                                   for p in peers if p.get("banned") is False
+                                   and type(p.get("advertised_height")) is int and p["advertised_height"] > 0
+                                   and type(p.get("advertisement_age_secs")) is int
+                                   and p["advertisement_age_secs"] >= 0))
+            if adverts:
+                previous, changed = self.peer_views.get(alias, ((), now))
+                changed = changed if previous == adverts else now
+                views[alias] = (adverts, changed)
+                age = max(min(age for _, age in adverts), now - changed)
+                lines.append(metric("wrfcoin_producer_monitor_peer_data_age_seconds", age, labels))
+        self.peer_views = views
+
+        hash_mismatch = len(set(hashes.values())) > 1
+        root_mismatch = len(set(roots.values())) > 1
+        if hashes:
+            lines.append(metric("wrfcoin_producer_monitor_compared_height", height))
+        if len(roots) >= 2:
+            lines.append(metric("wrfcoin_producer_monitor_root_mismatch", int(root_mismatch)))
+
+        windows, reference_hashes = {}, {}
+        for alias, anchor in hashes.items():
+            if height < 12 or tips[alias] - height > 12:
+                continue  # a 24-entry tail cannot cover this 12-block window
+            try:
+                window = get(origins[alias], "/chain/producers?limit=24").get("blocks")
+            except CollectError:
+                continue
+            linked = self.linked_producer_window(window, height, anchor)
+            if not hash_mismatch and not root_mismatch and len(linked) > len(reference_hashes):
+                reference_hashes = {h: block_hash for h, block_hash, _ in linked}
+            evidence = self.producer_window_metrics(linked)
+            if evidence:
+                windows[alias] = evidence
+
+        compared_lagging = agreed_lagging = 0
+        for alias, tip in lagging.items():
+            sample = tip - 2
+            reference = reference_hashes.get(sample)
+            if reference is None:
+                continue  # no linked leader evidence at this exact height
+            try:
+                block = get(origins[alias], f"/chain/block/{sample}")
+            except CollectError:
+                continue
+            block_hash = nonzero_block_id(block.get("hash"))
+            if type(block.get("height")) is not int or block["height"] != sample or not block_hash:
+                continue
+            compared_lagging += 1
+            if block_hash == reference:
+                agreed_lagging += 1
+            else:
+                hash_mismatch = True
+        if len(hashes) >= 2 or compared_lagging:
+            lines.append(metric("wrfcoin_producer_monitor_hash_mismatch", int(hash_mismatch)))
+        if windows and not hash_mismatch and not root_mismatch:
+            # A single reader can establish a linked local window. The hash
+            # coverage remains separate and can still be below quorum.
+            alias = min(windows, key=tips.__getitem__)
+            lines.extend(windows[alias])
+
+        lines.append(metric("wrfcoin_producer_monitor_lagging_producers", len(lagging)))
+        # Same-chain laggers have no root or producer window at the recent
+        # comparison height. Keep the readable counts honest and expose the
+        # verified exceptions separately for the coverage alert.
+        lines.extend(metric("wrfcoin_producer_monitor_lagging_hash_matches", agreed_lagging,
+                            {"signal": signal}) for signal in ("root", "window"))
+        lines.extend(self.producer_coverage(tip=len(tips), block_hash=len(hashes) + compared_lagging,
+                                            root=len(roots), peer=len(views), window=len(windows)))
+        return lines
+
+    @staticmethod
+    def producer_coverage(**counts: int) -> list[str]:
+        return [metric("wrfcoin_producer_monitor_readable", counts.get(signal, 0), {"signal": signal})
+                for signal in ("tip", "block_hash", "root", "peer", "window")]
+
+    @staticmethod
+    def linked_producer_window(window, height: int, anchor: str) -> list[tuple[int, str, dict]]:
+        """Return the contiguous part of a window linked to the compared block."""
+        if not isinstance(window, list) or len(window) > 24:
+            return []
+        by_height, duplicates = {}, set()
+        for block in window:
+            h = block.get("height") if isinstance(block, dict) else None
+            if type(h) is int and max(1, height - 23) <= h <= height:
+                if h in by_height:
+                    duplicates.add(h)
+                by_height[h] = block
+        linked = []
+        for h in range(height, max(0, height - 24), -1):
+            block = by_height.get(h)
+            if h in duplicates or not block or not anchor or nonzero_block_id(block.get("hash")) != anchor:
+                break
+            linked.append((h, anchor, block))
+            anchor = nonzero_block_id(block.get("prev_block_hash"))
+        return linked
+
+    def producer_window_metrics(self, linked: list[tuple[int, str, dict]]) -> list[str]:
+        if len(linked) < 12:
+            return []
+        aliases = {pubkey: alias for alias, pubkey in self.roster}
+        counts = {alias: 0 for alias, _ in self.roster}
+        for _, _, block in linked[:12]:
+            producer = aliases.get(nonzero_block_id(block.get("producer_pubkey")))
+            if producer is None:
+                return []
+            counts[producer] += 1
+        return [metric("wrfcoin_producer_monitor_window_blocks", 12)] + [
+            metric("wrfcoin_producer_monitor_blocks_by_producer", count, {"producer": alias})
+            for alias, count in counts.items()
+        ]
+
     def poll_once(self) -> None:
         try:
             token = read_token()
@@ -674,6 +1003,7 @@ class Exporter:
             ("stations", self.collect_stations),
             ("liveness", self.collect_liveness),
             ("collector_paths", self.collect_collector_paths),
+            ("producer_health", self.collect_producer_health),
         ):
             if check not in self.sections:
                 continue
@@ -694,6 +1024,15 @@ class Exporter:
     def render(self) -> str:
         with self.lock:
             lines = [l for check in CHECKS for l in self.sections[check]]
+            if "producer_health" in CHECKS:
+                lines.extend((
+                    metric("wrfcoin_producer_monitor_started_timestamp_seconds", self.started),
+                    metric("wrfcoin_producer_monitor_expected", len(self.producer_nodes)),
+                    metric("wrfcoin_producer_monitor_maintenance_until_timestamp_seconds",
+                           self.producer_maintenance_until),
+                ))
+                if not self.sections["producer_health"]:
+                    lines.extend(self.producer_coverage())
             for check in CHECKS:
                 lines.append(metric("wrfcoin_chain_ops_exporter_last_success_timestamp_seconds",
                                     self.last_success[check], {"check": check}))
@@ -731,17 +1070,31 @@ def main() -> int:
         roster = parse_roster(os.environ.get("PRODUCER_ROSTER", ""))
         accounts = parse_station_accounts(os.environ.get("STATION_WATCH", ""))
         paths = None
+        producer_nodes = None
+        producer_pin = None
+        producer_budget = None
+        producer_maintenance_until = 0
+        if "producer_health" in CHECKS:
+            if CHECKS != ("producer_health",) or POLL_SECS < 60:
+                raise ValueError("producer_health requires a separate exporter polling at least 60s apart")
+            producer_pin = os.environ.get("WRFCOIN_GENESIS_HASH", "")
+            producer_nodes = parse_producer_nodes(os.environ.get("PRODUCER_NODES", ""), roster, producer_pin)
+            producer_pin = nonzero_block_id(producer_pin)
+            producer_budget = ProducerPollBudget(Path(os.environ.get("PRODUCER_MONITOR_STATE_DIR", "")))
+            producer_maintenance_until = parse_maintenance_until(os.environ.get("PRODUCER_MAINTENANCE_UNTIL", "0"))
         if "collector_paths" in CHECKS:
             paths = parse_collector_paths(os.environ.get("COLLECTOR_STATIONS", ""),
                                           os.environ.get("WRFCOIN_GENESIS_HASH", ""))
     except ValueError as e:
-        log(str(e))
+        log("invalid producer_health configuration" if "producer_health" in CHECKS else str(e))
         return 2
     unknown = {x.strip() for x in os.environ.get("EXPORTER_CHECKS", DEFAULT_CHECKS).split(",") if x.strip()} - set(ALL_CHECKS)
     if unknown or not CHECKS:
         log(f"invalid EXPORTER_CHECKS (known: {', '.join(ALL_CHECKS)})")
         return 2
-    exporter = Exporter(bonds, stations=stations, roster=roster, watch_accounts=accounts, collector_paths=paths)
+    exporter = Exporter(bonds, stations=stations, roster=roster, watch_accounts=accounts,
+                        collector_paths=paths, producer_nodes=producer_nodes, producer_pin=producer_pin,
+                        producer_budget=producer_budget, producer_maintenance_until=producer_maintenance_until)
     server = serve(exporter)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     log(

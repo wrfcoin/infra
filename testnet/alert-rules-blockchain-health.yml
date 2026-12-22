@@ -200,12 +200,14 @@ groups:
       # without that series, and the inert alarm for pre-vote zero heights.
       - alert: BftFinalityStalled
         expr: |
-          (time() - wrfcoin_chain_bft_last_advance_timestamp_seconds > 600
-            and wrfcoin_chain_bft_last_advance_timestamp_seconds > 0)
-          or
-          (wrfcoin_chain_bft_finalized_height > 0
-            and wrfcoin_chain_bft_finalized_height
-              <= wrfcoin_chain_bft_finalized_height offset 10m)
+          (
+            (time() - wrfcoin_chain_bft_last_advance_timestamp_seconds{bft_expected!="false"} > 600
+              and wrfcoin_chain_bft_last_advance_timestamp_seconds{bft_expected!="false"} > 0)
+            or
+            (wrfcoin_chain_bft_finalized_height{bft_expected!="false"} > 0
+              and wrfcoin_chain_bft_finalized_height{bft_expected!="false"}
+                <= wrfcoin_chain_bft_finalized_height{bft_expected!="false"} offset 10m)
+          ) unless on (chain) wrfcoin:producer_monitor:maintenance
         for: 2m
         labels:
           severity: critical
@@ -226,7 +228,9 @@ groups:
       #
       # Metric shipped by wrfcoin/core4#1417 (detector for #1388).
       - alert: BftFinalityInert
-        expr: wrfcoin_chain_bft_finality_active == 0
+        expr: |
+          (wrfcoin_chain_bft_finality_active{bft_expected!="false"} == 0)
+          unless on (chain) wrfcoin:producer_monitor:maintenance
         for: 10m
         labels:
           severity: critical
@@ -278,6 +282,128 @@ groups:
             to ChainStalled. May be expected
             at genesis with 4h block time; the rule ignores the first 10 blocks
             to avoid slow-start false positives.
+
+  # The producer_watch label is assigned only to approved scrape targets.
+  # At the 10s node scrape cadence, 45 samples cover nearly all of 8 minutes.
+  - name: wrfcoin_producer_ingress
+    rules:
+      # The exporter accepts at most 24h of maintenance. Keep the last
+      # announcement through that window plus a margin for clock skew.
+      - record: wrfcoin:producer_monitor:maintenance
+        expr: |
+          max by (chain) (last_over_time(wrfcoin_producer_monitor_maintenance_until_timestamp_seconds{
+            job="chain-ops-exporter",producer_watch="true",chain="888"}[25h])) > time()
+
+      - alert: ProducerAdvancingWithoutInboundBlocks
+        expr: |
+          delta(wrfcoin_blockchain_block_height{job="wrfcoin-node",producer_watch="true"}[8m]) >= 4
+          and resets(wrfcoin_blockchain_block_height{job="wrfcoin-node",producer_watch="true"}[8m]) == 0
+          and on (job, instance, chain) (
+            increase(wrfcoin_p2p_messages_total{job="wrfcoin-node",producer_watch="true",topic="blocks",direction="received"}[8m]) == 0
+            and resets(wrfcoin_p2p_messages_total{job="wrfcoin-node",producer_watch="true",topic="blocks",direction="received"}[8m]) == 0
+            and count_over_time(wrfcoin_p2p_messages_total{job="wrfcoin-node",producer_watch="true",topic="blocks",direction="received"}[8m]) >= 45
+          )
+          and on (job, instance, chain) (
+            (up{job="wrfcoin-node",producer_watch="true"} == 1)
+            and min_over_time(up{job="wrfcoin-node",producer_watch="true"}[8m]) == 1
+            and count_over_time(up{job="wrfcoin-node",producer_watch="true"}[8m]) >= 45
+            and time() - timestamp(up{job="wrfcoin-node",producer_watch="true"}) < 30
+          )
+          unless on (job, instance, chain) (
+            max_over_time(wrfcoin_p2p_sync_state{job="wrfcoin-node",producer_watch="true",state="downloading"}[8m]) > 0
+          )
+          unless on (chain) wrfcoin:producer_monitor:maintenance
+        for: 2m
+        labels:
+          severity: warning
+          component: producer-connectivity
+        annotations:
+          summary: "Producer tip advances without observed inbound block gossip"
+          description: "The producer height advanced while its inbound gossip counter stayed flat. Check connectivity and compare a shared block height."
+
+  - name: wrfcoin_producer_health
+    rules:
+      # The dedicated exporter polls every minute, and is scraped every 30s.
+      - record: wrfcoin:producer_monitor:scraped
+        expr: |
+          (up{job="chain-ops-exporter",producer_watch="true"} == 1)
+          and min_over_time(up{job="chain-ops-exporter",producer_watch="true"}[3m]) == 1
+          and count_over_time(up{job="chain-ops-exporter",producer_watch="true"}[3m]) >= 5
+          and time() - timestamp(up{job="chain-ops-exporter",producer_watch="true"}) < 75
+          and on (job, instance, chain) (time() - wrfcoin_producer_monitor_started_timestamp_seconds > 300)
+
+      - record: wrfcoin:producer_monitor:ready
+        expr: |
+          wrfcoin:producer_monitor:scraped
+          and on (job, instance, chain) (
+            (time() - wrfcoin_chain_ops_exporter_last_success_timestamp_seconds{check="producer_health"} >= 0)
+            and (time() - wrfcoin_chain_ops_exporter_last_success_timestamp_seconds{check="producer_health"} <= 150)
+          )
+
+      - alert: ProducerMonitorCoverageMissing
+        expr: |
+          (
+            ((
+                wrfcoin_producer_monitor_readable
+                + (
+                  wrfcoin_producer_monitor_lagging_hash_matches
+                  or (0 * wrfcoin_producer_monitor_readable)
+                )
+              ) < on (job, instance, chain) group_left() wrfcoin_producer_monitor_expected
+              and on (job, instance, chain) wrfcoin:producer_monitor:ready)
+            or (wrfcoin_producer_monitor_expected unless on (job, instance, chain) wrfcoin:producer_monitor:ready)
+          )
+          and on (job, instance, chain) wrfcoin:producer_monitor:scraped
+          unless on (chain) wrfcoin:producer_monitor:maintenance
+        for: 3m
+        labels:
+          severity: warning
+          component: producer-connectivity
+        annotations:
+          summary: "Producer monitoring coverage is incomplete"
+          description: "At least one producer observation is unavailable or the latest poll is stale. Check the Reader endpoints and poll budget."
+
+      - alert: ProducerViewsDisagreeAtSameHeight
+        expr: |
+          (wrfcoin_producer_monitor_hash_mismatch == 1 or wrfcoin_producer_monitor_root_mismatch == 1)
+          and on (job, instance, chain) wrfcoin:producer_monitor:ready
+        for: 3m
+        labels:
+          severity: critical
+          component: producer-connectivity
+        annotations:
+          summary: "Producer views disagree at a common height"
+          description: "Independent producer observations disagree at the sampled height. Confirm producer connectivity and the agreed chain view."
+
+      - alert: ProducerPeerAdvertisementsStale
+        expr: |
+          (wrfcoin_producer_monitor_peer_data_age_seconds > 360)
+          and on (job, instance, chain, producer) (delta(wrfcoin_producer_monitor_tip_height[6m]) > 0)
+          and on (job, instance, chain) wrfcoin:producer_monitor:ready
+          unless on (chain) wrfcoin:producer_monitor:maintenance
+        for: 2m
+        labels:
+          severity: warning
+          component: producer-connectivity
+        annotations:
+          summary: "Producer peer observations have stopped updating"
+          description: "The producer tip advances but its latest usable peer advertisements are stale. Check peer connectivity."
+
+      - alert: ProducerDominatesRecentBlockWindow
+        expr: |
+          (wrfcoin_producer_monitor_blocks_by_producer * 3
+            > on (job, instance, chain) group_left() (wrfcoin_producer_monitor_window_blocks * 2))
+          and on (job, instance, chain) (wrfcoin_producer_monitor_window_blocks == 12)
+          and on (job, instance, chain) (delta(wrfcoin_producer_monitor_compared_height[6m]) > 0)
+          and on (job, instance, chain) wrfcoin:producer_monitor:ready
+          unless on (chain) wrfcoin:producer_monitor:maintenance
+        for: 5m
+        labels:
+          severity: warning
+          component: producer-connectivity
+        annotations:
+          summary: "One producer makes most of the recent observed blocks"
+          description: "One producer made more than two thirds of the verified recent window. Check the expected producer roster and peer connectivity."
 
   # ---------------------------------------------------------------------------
   # Faucet depletion (infra#629)

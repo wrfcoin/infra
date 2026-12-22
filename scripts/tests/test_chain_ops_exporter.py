@@ -11,8 +11,10 @@ import importlib.util
 import os
 import tempfile
 import unittest
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 PATH = Path(__file__).parents[2] / "testnet" / "services" / "chain-ops-exporter" / "chain_ops_exporter.py"
 SPEC = importlib.util.spec_from_file_location("chain_ops_exporter", PATH)
@@ -579,3 +581,329 @@ class CollectorPathEvidenceTest(unittest.TestCase):
             self.assertNotIn('wrfcoin_collector_coverage_ready',e.render())
             self.assertNotIn('wrfcoin_collector_reading_age',e.render())
             self.assertIn('errors_total{check="collector_paths"} 1',e.render())
+
+
+class ProducerPollBudgetTest(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.directory = Path(scratch.name)
+        self.now = 1_000
+
+    def budget(self):
+        return exp.ProducerPollBudget(self.directory, lambda: self.now)
+
+    def test_overlapping_polls_cannot_both_read(self):
+        with self.budget().poll():
+            with self.assertRaisesRegex(exp.CollectError, "already in progress"):
+                with self.budget().poll():
+                    self.fail("a second polling process acquired the budget")
+
+    def test_completed_poll_budget_survives_restart_for_a_full_minute(self):
+        with self.budget().poll():
+            self.now += 10
+        self.now = 1069.999
+        with self.assertRaisesRegex(exp.CollectError, "cooling down"):
+            with self.budget().poll():
+                self.fail("restart spent a fresh read budget too early")
+        self.now = 1070
+        with self.budget().poll():
+            pass
+
+    def test_interrupted_poll_recovers_without_immediately_reading(self):
+        budget = self.budget()
+        with budget.poll():
+            self.assertEqual(budget.state.read_text(), "running")
+        budget.state.write_text("running")  # marker left after a killed poll
+        with self.assertRaisesRegex(exp.CollectError, "after interruption"):
+            with self.budget().poll():
+                self.fail("an interrupted poll may have already sent all four reads")
+        self.assertEqual(float(budget.state.read_text()), self.now)
+        self.now += 60
+        with self.budget().poll():
+            pass
+
+    def test_clock_reset_also_restarts_cooldown(self):
+        with self.budget().poll():
+            pass
+        self.now = 10
+        with self.assertRaisesRegex(exp.CollectError, "after clock reset"):
+            with self.budget().poll():
+                self.fail("a clock reset must not replenish the budget")
+        self.now = 70
+        with self.budget().poll():
+            pass
+
+
+class ProducerHealthTest(unittest.TestCase):
+    nodes = [("alpha", "https://alpha.invalid"), ("beta", "https://beta.invalid"),
+             ("gamma", "https://gamma.invalid")]
+    roster = [("alpha", "aa" * 32), ("beta", "bb" * 32), ("gamma", "cc" * 32)]
+    genesis = "dd" * 32
+
+    def routes(self):
+        routes = {}
+        for (alias, origin), tip in zip(self.nodes, (104, 102, 103)):
+            routes[origin + "/network/info"] = 200, {
+                "chain_id": "888", "network_id": "testnet", "genesis_hash": "0x" + self.genesis,
+                "chain_height": tip, "local_peer_id": f"fixture-peer-{alias}",
+            }
+            for height in (100, 101, 102):
+                routes[origin + f"/chain/block/{height}"] = 200, {"data": {
+                    "height": height, "hash": f"{height:064x}", "metadata": {"state_root": "ee" * 32},
+                }}
+            routes[origin + "/network/peers/sync"] = 200, {"peers": [
+                {"banned": False, "advertised_height": 102, "advertisement_age_secs": 10},
+                {"banned": False, "advertised_height": 101, "advertisement_age_secs": 25},
+                {"banned": True, "advertised_height": 105, "advertisement_age_secs": 0},
+            ]}
+            routes[origin + "/chain/producers?limit=24"] = 200, {"data": {"blocks": [
+                {"height": h, "hash": f"{h:064x}", "prev_block_hash": f"{h - 1:064x}",
+                 "producer_pubkey": self.roster[h % len(self.roster)][1]}
+                for h in range(tip - 23, tip + 1)
+            ]}}
+        return routes
+
+    def exporter(self, routes, clock=lambda: 1_000, **kwargs):
+        return exp.Exporter([], get=Fake(routes), clock=clock, roster=self.roster,
+                            producer_nodes=self.nodes, producer_pin=self.genesis,
+                            producer_budget=kwargs.pop("producer_budget", SimpleNamespace(poll=nullcontext)),
+                            **kwargs)
+
+    def collect(self, routes):
+        return values("\n".join(self.exporter(routes).collect_producer_health("fixture")))
+
+    def test_compares_a_shared_height_without_exporting_digests_or_peer_ids(self):
+        exporter = self.exporter(self.routes())
+        text = "\n".join(exporter.collect_producer_health("fixture"))
+        result = values(text)
+        self.assertEqual(result["wrfcoin_producer_monitor_compared_height"], 101)
+        self.assertEqual(result["wrfcoin_producer_monitor_hash_mismatch"], 0)
+        self.assertEqual(result["wrfcoin_producer_monitor_root_mismatch"], 0)
+        self.assertEqual(result['wrfcoin_producer_monitor_peer_data_age_seconds{producer="alpha"}'], 10)
+        self.assertEqual(result['wrfcoin_producer_monitor_blocks_by_producer{producer="alpha"}'], 4)
+        for alias, origin in self.nodes:
+            self.assertLessEqual(sum(url.startswith(origin + "/") for url in exporter.get.calls), 4)
+            self.assertNotIn(origin, text)
+            self.assertNotIn(f"fixture-peer-{alias}", text)
+        self.assertNotIn("ee" * 32, text)
+
+    def test_disagreement_and_missing_root_are_distinct(self):
+        for field, expected in [("hash", "hash_mismatch"), ("metadata", "root_mismatch")]:
+            with self.subTest(field=field):
+                routes = self.routes()
+                block = routes[self.nodes[1][1] + "/chain/block/101"][1]["data"]
+                block[field] = "ff" * 32 if field == "hash" else {"state_root": "ff" * 32}
+                result = self.collect(routes)
+                self.assertEqual(result["wrfcoin_producer_monitor_" + expected], 1)
+                self.assertNotIn("wrfcoin_producer_monitor_window_blocks", result)
+        routes = self.routes()
+        del routes[self.nodes[1][1] + "/chain/block/101"][1]["data"]["metadata"]
+        result = self.collect(routes)
+        self.assertEqual(result['wrfcoin_producer_monitor_readable{signal="root"}'], 2)
+        self.assertEqual(result["wrfcoin_producer_monitor_root_mismatch"], 0)
+        self.assertEqual(result["wrfcoin_producer_monitor_hash_mismatch"], 0)
+
+    def test_bad_height_reduces_coverage_without_discarding_other_samples(self):
+        from unittest.mock import patch
+
+        routes = self.routes()
+        with patch.object(exp, "read_token", return_value="fixture"), patch.object(exp, "CHECKS", ("producer_health",)):
+            exporter = self.exporter(routes)
+            exporter.poll_once()
+            self.assertIn("wrfcoin_producer_monitor_compared_height 101", exporter.render())
+            routes[self.nodes[1][1] + "/chain/block/101"][1]["data"]["height"] = 102
+            exporter.poll_once()
+            result = values(exporter.render())
+            self.assertEqual(result["wrfcoin_producer_monitor_compared_height"], 101)
+            self.assertEqual(result['wrfcoin_producer_monitor_readable{signal="block_hash"}'], 2)
+
+    def test_wrong_identity_does_not_count_toward_coverage(self):
+        for field, invalid in (("genesis_hash", "ff" * 32), ("chain_id", "111")):
+            with self.subTest(field=field):
+                routes = self.routes()
+                routes[self.nodes[1][1] + "/network/info"][1][field] = invalid
+                result = self.collect(routes)
+                self.assertEqual(result['wrfcoin_producer_monitor_readable{signal="tip"}'], 2)
+                self.assertNotIn('wrfcoin_producer_monitor_tip_height{producer="beta"}', result)
+
+    def test_duplicate_peer_stops_discovery_and_does_not_count_as_independent(self):
+        routes = self.routes()
+        routes[self.nodes[1][1] + "/network/info"][1]["local_peer_id"] = "fixture-peer-alpha"
+        exporter = self.exporter(routes)
+        result = values("\n".join(exporter.collect_producer_health("fixture")))
+        self.assertEqual(result['wrfcoin_producer_monitor_readable{signal="tip"}'], 0)
+        self.assertEqual(len(exporter.get.calls), 2)
+
+    def test_one_unreachable_producer_does_not_mask_disagreement_or_peer_data(self):
+        routes = self.routes()
+        routes[self.nodes[1][1] + "/chain/block/100"][1]["data"]["hash"] = "ff" * 32
+        exporter = self.exporter(routes)
+        requests = exporter.get
+
+        def get(url, token):
+            if url.startswith(self.nodes[0][1] + "/"):
+                raise TimeoutError("fixture reader timed out")
+            return requests(url, token)
+
+        exporter.get = get
+        result = values("\n".join(exporter.collect_producer_health("fixture")))
+        self.assertEqual(result["wrfcoin_producer_monitor_hash_mismatch"], 1)
+        self.assertEqual(result['wrfcoin_producer_monitor_readable{signal="block_hash"}'], 2)
+        self.assertEqual(result['wrfcoin_producer_monitor_readable{signal="peer"}'], 2)
+        self.assertEqual(result['wrfcoin_producer_monitor_peer_data_age_seconds{producer="gamma"}'], 10)
+
+    def test_two_unreachable_producers_leave_a_single_reader_window(self):
+        routes = self.routes()
+        for _, origin in self.nodes[:2]:
+            del routes[origin + "/network/info"]
+        result = self.collect(routes)
+        self.assertNotIn("wrfcoin_producer_monitor_hash_mismatch", result)
+        self.assertEqual(result['wrfcoin_producer_monitor_readable{signal="window"}'], 1)
+        self.assertEqual(result["wrfcoin_producer_monitor_window_blocks"], 12)
+
+    def test_lagging_reader_cannot_hide_a_split_between_recent_views(self):
+        routes = self.routes()
+        (lagging, beta, gamma) = (origin for _, origin in self.nodes)
+        routes[lagging + "/network/info"][1]["chain_height"] = 102
+        for origin, digest in ((beta, "aa"), (gamma, "bb")):
+            routes[origin + "/network/info"][1]["chain_height"] = 160
+            routes[origin + "/chain/block/158"] = (200, {"data": {
+                "height": 158, "hash": digest * 32, "metadata": {"state_root": digest * 32},
+            }})
+
+        exporter = self.exporter(routes)
+        result = values("\n".join(exporter.collect_producer_health("fixture")))
+        self.assertEqual(result["wrfcoin_producer_monitor_hash_mismatch"], 1)
+        self.assertEqual(result["wrfcoin_producer_monitor_root_mismatch"], 1)
+        self.assertEqual(result["wrfcoin_producer_monitor_compared_height"], 158)
+        self.assertEqual(result["wrfcoin_producer_monitor_lagging_producers"], 1)
+        self.assertEqual(result['wrfcoin_producer_monitor_readable{signal="block_hash"}'], 2)
+        self.assertEqual(result['wrfcoin_producer_monitor_readable{signal="root"}'], 2)
+        self.assertEqual(result['wrfcoin_producer_monitor_readable{signal="peer"}'], 3)
+        self.assertFalse(any(url.startswith(lagging + "/chain/") for url in exporter.get.calls))
+        for _, origin in self.nodes:
+            self.assertLessEqual(sum(url.startswith(origin + "/") for url in exporter.get.calls), 4)
+
+    def lagging_window_probe(self, tip, *, forked=False):
+        routes = self.routes()
+        lagging, beta, gamma = (origin for _, origin in self.nodes)
+        routes[lagging + "/network/info"][1]["chain_height"] = tip
+        for origin in (beta, gamma):
+            routes[origin + "/network/info"][1]["chain_height"] = 160
+            routes[origin + "/chain/block/158"] = 200, {"data": {
+                "height": 158, "hash": f"{158:064x}", "metadata": {"state_root": "ee" * 32},
+            }}
+            routes[origin + "/chain/producers?limit=24"] = 200, {"data": {"blocks": [
+                {"height": h, "hash": f"{h:064x}", "prev_block_hash": f"{h - 1:064x}",
+                 "producer_pubkey": self.roster[h % len(self.roster)][1]}
+                for h in range(137, 161)
+            ]}}
+        sample = tip - 2
+        routes[lagging + f"/chain/block/{sample}"] = 200, {"data": {
+            "height": sample, "hash": "ff" * 32 if forked else f"{sample:064x}",
+        }}
+        exporter = self.exporter(routes)
+        result = values("\n".join(exporter.collect_producer_health("fixture")))
+        for origin in (beta, gamma):
+            self.assertEqual(sum(url.startswith(origin + "/") for url in exporter.get.calls), 4)
+        self.assertEqual(result["wrfcoin_producer_monitor_compared_height"], 158)
+        return result, [url.removeprefix(lagging) for url in exporter.get.calls if url.startswith(lagging + "/")]
+
+    def test_lagging_fork_raises_disagreement_within_leader_window(self):
+        result, reads = self.lagging_window_probe(150, forked=True)
+        self.assertEqual(result["wrfcoin_producer_monitor_hash_mismatch"], 1)
+        self.assertEqual(result['wrfcoin_producer_monitor_readable{signal="block_hash"}'], 3)
+        self.assertEqual(reads, ["/network/info", "/network/peers/sync", "/chain/block/148"])
+
+    def test_lagging_reader_on_same_chain_counts_as_covered(self):
+        result, reads = self.lagging_window_probe(150)
+        self.assertEqual(result["wrfcoin_producer_monitor_hash_mismatch"], 0)
+        self.assertEqual(result['wrfcoin_producer_monitor_readable{signal="block_hash"}'], 3)
+        for signal in ("root", "window"):
+            self.assertEqual(result[f'wrfcoin_producer_monitor_readable{{signal="{signal}"}}'], 2)
+            self.assertEqual(result[f'wrfcoin_producer_monitor_lagging_hash_matches{{signal="{signal}"}}'], 1)
+        self.assertLessEqual(len(reads), 4)
+
+    def test_lagging_reader_outside_window_leaves_missing_coverage(self):
+        result, reads = self.lagging_window_probe(130, forked=True)
+        self.assertEqual(result["wrfcoin_producer_monitor_hash_mismatch"], 0)
+        self.assertEqual(result['wrfcoin_producer_monitor_readable{signal="block_hash"}'], 2)
+        self.assertEqual(result['wrfcoin_producer_monitor_lagging_hash_matches{signal="root"}'], 0)
+        self.assertEqual(reads, ["/network/info", "/network/peers/sync"])
+
+    def test_maintenance_expiry_fits_the_supported_retention_window(self):
+        from unittest.mock import patch
+
+        with patch.object(exp.time, "time", return_value=1_000):
+            self.assertEqual(exp.parse_maintenance_until("87400"), 87_400)
+            with self.assertRaisesRegex(ValueError, "24 hours"):
+                exp.parse_maintenance_until("87401")
+
+    def test_missing_auth_preserves_maintenance_and_zero_coverage(self):
+        from unittest.mock import patch
+
+        with patch.object(exp, "CHECKS", ("producer_health",)), patch.object(
+                exp, "read_token", side_effect=exp.CollectError("fixture refusal")):
+            exporter = self.exporter(self.routes(), producer_maintenance_until=1400)
+            exporter.poll_once()
+            result = values(exporter.render())
+        self.assertEqual(result["wrfcoin_producer_monitor_maintenance_until_timestamp_seconds"], 1400)
+        self.assertEqual(result["wrfcoin_producer_monitor_expected"], 3)
+        self.assertEqual(result['wrfcoin_producer_monitor_readable{signal="peer"}'], 0)
+        self.assertEqual(exporter.get.calls, [])
+
+    def test_restarted_exporter_cannot_send_a_second_poll_in_same_minute(self):
+        with tempfile.TemporaryDirectory() as directory:
+            routes = self.routes()
+            budget = exp.ProducerPollBudget(Path(directory), lambda: 1000)
+            first = self.exporter(routes, producer_budget=budget)
+            first.collect_producer_health("fixture")
+            self.assertEqual(len(first.get.calls), 12)
+
+            replacement = exp.ProducerPollBudget(Path(directory), lambda: 1059)
+            second = self.exporter(routes, producer_budget=replacement)
+            with self.assertRaisesRegex(exp.CollectError, "cooling down"):
+                second.collect_producer_health("fixture")
+            self.assertEqual(second.get.calls, [])
+
+    def test_window_is_counted_only_when_linked_to_the_compared_anchor(self):
+        routes = self.routes()
+        for _, origin in self.nodes:
+            blocks = routes[origin + "/chain/producers?limit=24"][1]["data"]["blocks"]
+            for block in blocks:
+                if block["height"] <= 101:
+                    block["producer_pubkey"] = self.roster[0][1]
+        result = self.collect(routes)
+        self.assertEqual(result['wrfcoin_producer_monitor_blocks_by_producer{producer="alpha"}'], 12)
+        for field in ("prev_block_hash", "producer_pubkey"):
+            with self.subTest(field=field):
+                routes = self.routes()
+                for _, origin in self.nodes:
+                    blocks = routes[origin + "/chain/producers?limit=24"][1]["data"]["blocks"]
+                    next(block for block in blocks if block["height"] == 99)[field] = "ff" * 32
+                self.assertNotIn("wrfcoin_producer_monitor_window_blocks", self.collect(routes))
+
+    def test_stale_peer_snapshot_ages_and_a_lost_peer_read_stays_unknown(self):
+        routes = self.routes()
+        clock = [1_000]
+        exporter = self.exporter(routes, clock=lambda: clock[0])
+        collect = lambda: values("\n".join(exporter.collect_producer_health("fixture")))
+        age = 'wrfcoin_producer_monitor_peer_data_age_seconds{producer="alpha"}'
+        self.assertEqual(collect()[age], 10)
+        clock[0] += 430
+        self.assertEqual(collect()[age], 430)
+        del routes[self.nodes[0][1] + "/network/peers/sync"]
+        result = collect()
+        self.assertNotIn(age, result)
+        self.assertEqual(result["wrfcoin_producer_monitor_compared_height"], 101)
+
+    def test_scope_requires_distinct_origins_and_the_full_roster(self):
+        valid = ",".join(f"{alias}={origin}" for alias, origin in self.nodes)
+        self.assertEqual(exp.parse_producer_nodes(valid, self.roster, self.genesis), self.nodes)
+        for bad in (valid.split(",", 1)[1], valid.replace("gamma.invalid", "alpha.invalid:443"),
+                    valid.replace("alpha.invalid", "reader@alpha.invalid")):
+            with self.assertRaises(ValueError):
+                exp.parse_producer_nodes(bad, self.roster, self.genesis)
+        with self.assertRaises(ValueError):
+            exp.parse_producer_nodes(valid, self.roster, "0" * 64)
