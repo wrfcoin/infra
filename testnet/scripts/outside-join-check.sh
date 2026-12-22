@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Pass: the joined node is sync-only, its block 1 is the pinned genesis, and it reaches block 500 with the hash the
 # public API reports. Usage, in this order:
-#   outside-join-check.sh public <file>              before the build: save the public hash of block 500
+#   outside-join-check.sh public <file>              before the build: save the public hash of block 500.
+#                                                    With EXPECTED_HASH set, save that instead and ask nobody.
 #   outside-join-check.sh join-failed <log>          when join.sh stopped: say whether that is a result
 #   outside-join-check.sh <infra dir> <core4 dir> <file>
 set -uo pipefail
@@ -18,19 +19,42 @@ import json,sys
 d=json.load(sys.stdin); d=d.get("data",d); d=d.get("block",d)
 print(str(d[sys.argv[1]]).removeprefix("0x"))' "$1" 2>/dev/null; }
 
+is_hash() { [[ $1 =~ ^[0-9a-f]{64}$ ]]; }
+
+# One request. Says why it failed (HTTP code, curl's own message), never what the server sent.
+public_hash() {
+  local body errors code rc reason
+  body=$(mktemp); errors=$(mktemp)
+  code=$(curl -sS -m 20 -o "$body" -w '%{http_code}' "$PUBLIC/blockchain/blocks/$TARGET" 2>"$errors"); rc=$?
+  reason="HTTP ${code//[^0-9]/}"
+  [ $rc = 0 ] || reason="$reason; $(tr -d '\000-\011\013-\037' < "$errors" | tr '\n' ' ' | cut -c1-200)"
+  theirs=
+  if [ $rc = 0 ] && [ "$code" = 200 ]; then theirs=$(value hash < "$body"); reason="$reason; the reply has no block hash"; fi
+  rm -f "$body" "$errors"
+  is_hash "$theirs" || none "could not read block $TARGET from the public API ($reason)"
+}
+
 case $1 in
   public)
-    theirs=$(get "$PUBLIC/blockchain/blocks/$TARGET" | value hash)
-    [[ $theirs =~ ^[0-9a-f]{64}$ ]] || none "could not read block $TARGET from the public API"
-    echo "$theirs" > "$2"; say "public block $TARGET is $theirs"; exit 0 ;;
+    if [ -n "${EXPECTED_HASH:-}" ]; then
+      theirs=${EXPECTED_HASH,,}
+      is_hash "$theirs" || none "expected_hash is not 64 hex characters"
+      printf '%s\nhand\n' "$theirs" > "$2"; say "block $TARGET hash given by hand: $theirs"
+    else
+      public_hash
+      printf '%s\napi\n' "$theirs" > "$2"; say "public block $TARGET is $theirs"
+    fi
+    exit 0 ;;
   join-failed)
     # join.sh itself waits up to 15 minutes for block 1: a full or unreachable seed ends there.
     ! grep -qF "still has no genesis block" "$2" || none "no block 1 from the seed (it may be full or unreachable)"
     fail "the public join script stopped" ;;
 esac
 INFRA=$1; CORE4=$2
-theirs=$(cat "$3" 2>/dev/null)
-[ -n "$theirs" ] || none "no public hash was saved"
+theirs=$(sed -n 1p "$3" 2>/dev/null)
+is_hash "$theirs" || none "no public hash was saved"
+source_of=$(sed -n 2p "$3"); against="the public API"
+[ "$source_of" != hand ] || against="the hash given by hand"
 grep -qE '^WRFCOIN_SYNC_ONLY="?1"?$' "$INFRA/testnet/.env" || fail "the join did not set sync-only"
 say "core4 built: $(git -C "$CORE4" rev-parse HEAD)"
 # shellcheck source=/dev/null
@@ -57,5 +81,5 @@ say "block 1 is the pinned genesis"
 
 ours=$(get "$NODE/chain/block/$TARGET" | value hash)
 [ -n "$ours" ] || fail "could not read block $TARGET from the joined node"
-[ "$ours" = "$theirs" ] || fail "block $TARGET differs: joined $ours, public $theirs"
-say "PASS: block $TARGET $ours matches the public API"
+[ "$ours" = "$theirs" ] || fail "block $TARGET differs: joined $ours, $against $theirs"
+say "PASS: block $TARGET $ours matches $against"
