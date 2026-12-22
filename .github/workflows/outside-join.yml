@@ -1,0 +1,70 @@
+name: Outside join check
+
+# Does a stranger with only this repository get a node on testnet 888? Run by hand. Sync-only; no secrets.
+on:
+  workflow_dispatch:
+    inputs:
+      core4_commit:
+        description: Full core4 commit to build instead of the pin (empty = the pin in testnet/cut-pins.env)
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: outside-join
+  cancel-in-progress: false
+
+jobs:
+  join:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: infra
+          persist-credentials: false
+
+      # Asked before the build: without the public answer there is nothing to compare with.
+      - name: Read the public hash first
+        run: bash infra/testnet/scripts/outside-join-check.sh public "$RUNNER_TEMP/public-hash"
+
+      - name: Make room
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force > /dev/null
+          free=$(df -BG --output=avail / | tail -1 | tr -dc 0-9)
+          echo "free: ${free} GB"
+          [ "$free" -ge 30 ] || { echo "NO RESULT: under 30 GB free"; exit 1; }
+          command -v htpasswd > /dev/null || { sudo apt-get update && sudo apt-get install -y apache2-utils; }
+
+      - name: Join as a stranger would
+        env:
+          WANTED: ${{ inputs.core4_commit }}
+        run: |
+          if [ -n "$WANTED" ]; then
+            [[ $WANTED =~ ^[0-9a-f]{40}$ ]] || { echo "core4_commit is not a full commit"; exit 1; }
+            export CORE4_PIN=$WANTED
+          fi
+          # This log is public: keep the full output in a file and show only its progress lines.
+          start=$(date +%s)
+          if ! bash infra/testnet/join.sh > "$RUNNER_TEMP/join.log" 2>&1; then
+            grep -E '^(==>|ERROR|WARNING)|^error(\[|:)' "$RUNNER_TEMP/join.log" | tail -40
+            bash infra/testnet/scripts/outside-join-check.sh join-failed "$RUNNER_TEMP/join.log"; exit 1
+          fi
+          grep -E '^==>' "$RUNNER_TEMP/join.log" | tail -20
+          echo "join took $(( ($(date +%s) - start) / 60 )) minutes"
+
+      - name: Check where it landed
+        run: bash infra/testnet/scripts/outside-join-check.sh infra core4 "$RUNNER_TEMP/public-hash"
+
+      - name: Disconnect
+        if: always()
+        run: |
+          if [ -f infra/testnet/.env ]; then
+            (cd infra/testnet && docker compose -f docker-compose.testnet.yml -f docker-compose.override.yml down -v)
+          fi
+          left=$(docker ps -q --filter name=wrfcoin-testnet-)
+          [ -z "$left" ] || { docker kill $left; echo "containers had to be killed"; exit 1; }
+          df -BG / | tail -1
