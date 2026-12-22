@@ -242,6 +242,10 @@
       {
         "path": "scripts/tests/test_node_release_compatibility.py",
         "reason": "Offline source compatibility gate with real temporary Git histories, stale/truncated schedule refusals and missing-fix red controls."
+      },
+      {
+        "path": "scripts/tests/test_source_pins.py",
+        "reason": "Offline check that the shipped core4 source pins agree, with a failing case for each differing pin."
       }
     ],
     "shell": [
