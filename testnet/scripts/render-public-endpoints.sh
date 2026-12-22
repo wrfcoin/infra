@@ -146,7 +146,7 @@ for matcher in matchers:
                     "404 while the backend switch is off; body at most 8 KiB at the edge"
                 )
             # Epic 8: backend station-owner-insights-routes.ts answers only the station's owner wallet.
-            if matcher["name"] in ("station_owner_compare_history", "station_owner_site_check"):
+            if matcher["name"] in ("station_owner_compare_history", "station_owner_site_check", "station_owner_reading_check"):
                 auth = (
                     "wallet JWT (the wallet that owns the station only); read-only; the edge proxies it only when "
                     "the request carries an `Authorization: Bearer` header"

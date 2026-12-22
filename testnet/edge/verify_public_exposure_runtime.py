@@ -1731,14 +1731,16 @@ BUCKET_FORECAST_CASES = (
     ("GET", f"{_BF}/x/../status", (), 400),
 )
 
-# Epic 8 station owner reads (backend station-owner-insights-routes.ts): the 30-day comparison and the
-# private "has this station moved?" hint. Wallet Bearer, alias only, exact path, GET only, no query.
+# Epic 8 station owner reads (backend station-owner-insights-routes.ts): the 30-day comparison, the
+# private "has this station moved?" hint and the private reading advice. Wallet Bearer, alias only, exact path, GET only, no query.
 _SO = "/api/stations/st_0123456789ab"
 STATION_OWNER_INSIGHT_CASES = (
     ("GET", f"{_SO}/compare/history", PARITY_BEARER, 502),
     ("GET", f"{_SO}/site-check", PARITY_BEARER, 502),
     ("GET", "/api/stations/st_ffffffffffff/compare/history", PARITY_BEARER, 502),
     ("GET", "/api/stations/st_ffffffffffff/site-check", PARITY_BEARER, 502),
+    ("GET", f"{_SO}/reading-check", PARITY_BEARER, 502),
+    ("GET", "/api/stations/st_ffffffffffff/reading-check", PARITY_BEARER, 502),
     ("GET", f"{_SO}/compare/history", (), 404),  # a visitor's request stops at the edge
     ("GET", f"{_SO}/site-check", (), 404),
     ("GET", f"{_SO}/compare/history", ("Authorization: bearer lower",), 404),
@@ -1757,6 +1759,15 @@ STATION_OWNER_INSIGHT_CASES = (
     ("POST", f"{_SO}/site-check", PARITY_BEARER, 404),
     ("PUT", f"{_SO}/site-check", PARITY_BEARER, 404),
     ("DELETE", f"{_SO}/compare/history", PARITY_BEARER, 404),
+    ("GET", f"{_SO}/reading-check", (), 404),
+    ("GET", f"{_SO}/reading-check", ("Authorization: Bearer",), 404),
+    ("GET", f"{_SO}/reading-check?x=1", PARITY_BEARER, 404),
+    ("GET", "/api/stations/KMAWELLE-12_x/reading-check", PARITY_BEARER, 404),
+    ("GET", "/api/stations/st_0123456789a/reading-check", PARITY_BEARER, 404),
+    ("GET", f"{_SO}/reading-checks", PARITY_BEARER, 404),
+    ("GET", f"{_SO}/reading-check/x", PARITY_BEARER, 404),
+    ("POST", f"{_SO}/reading-check", PARITY_BEARER, 404),
+    ("PUT", f"{_SO}/reading-check", PARITY_BEARER, 404),
 )
 
 # Epic 6 self-serve bonding (backend bond-admission-routes.ts): JSON packet POST with no bearer; the
@@ -2122,7 +2133,7 @@ def main() -> None:
         prove_parity_reads(f"{label}-bond-admission", text, port, "on", BOND_ADMISSION_CASES, 6)
         prove_parity_reads(f"{label}-station-registrar-gate", text, port, None, STATION_REGISTRAR_CASES[:2], 3)
         prove_parity_reads(f"{label}-station-registrar", text, port, "on", STATION_REGISTRAR_CASES, 3)
-        prove_parity_reads(f"{label}-station-owner-insights-gate", text, port, None, STATION_OWNER_INSIGHT_CASES[:4], 12)
+        prove_parity_reads(f"{label}-station-owner-insights-gate", text, port, None, STATION_OWNER_INSIGHT_CASES[:6], 12)
         prove_parity_reads(f"{label}-station-owner-insights", text, port, "on", STATION_OWNER_INSIGHT_CASES, 13)
 
     # S1 + S2 RED controls: each loosening MUST fail the parity proof; if it passes, the cases are vacuous.

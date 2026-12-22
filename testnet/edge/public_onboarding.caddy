@@ -508,6 +508,7 @@
 	# Epic 8, for a station's OWNER only (backend station-owner-insights-routes.ts):
 	#   GET /api/stations/<alias>/compare/history  30-day comparison with the nearest NWS station
 	#   GET /api/stations/<alias>/site-check       private "has this station moved?" hint
+	#   GET /api/stations/<alias>/reading-check    private advice when readings look like a sensor problem
 	# The backend answers only the wallet that owns the station (401 without a wallet
 	# session, 403 for another wallet, 404 while its feature flag is off), so the edge
 	# proxies these only when the request carries a Bearer credential; a visitor's request
@@ -534,6 +535,17 @@
 		header Authorization "Bearer *"
 	}
 	handle @station_owner_site_check {
+		reverse_proxy wrfcoin-testnet-backend:4001
+	}
+
+	@station_owner_reading_check {
+		method GET
+		path_regexp ^/api/stations/st_[0-9a-f]{12}/reading-check$
+		vars {env.PUBLIC_READONLY_API} on
+		expression `{query} == ""`
+		header Authorization "Bearer *"
+	}
+	handle @station_owner_reading_check {
 		reverse_proxy wrfcoin-testnet-backend:4001
 	}
 
