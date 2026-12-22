@@ -18,9 +18,9 @@ tests:
         values: '1x40'
       - series: 'wrfcoin_blockchain_block_height{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
         values: '100+1x40'
-      - series: 'wrfcoin_chain_bft_last_advance_timestamp_seconds{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+      - series: 'wrfcoin_chain_bft_last_advance_timestamp_seconds{job="wrfcoin-node", instance="node-b:8556", chain="111", bft_expected="true"}'
         values: '1+60x40'
-      - series: 'wrfcoin_chain_bft_finality_active{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+      - series: 'wrfcoin_chain_bft_finality_active{job="wrfcoin-node", instance="node-b:8556", chain="111", bft_expected="true"}'
         values: '1x40'
       - series: 'wrfcoin_chain_tip_timestamp_seconds{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
         values: '0+60x40'
@@ -53,9 +53,9 @@ tests:
         values: '1x40'
       - series: 'wrfcoin_blockchain_block_height{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
         values: '100+1x40'
-      - series: 'wrfcoin_chain_bft_last_advance_timestamp_seconds{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+      - series: 'wrfcoin_chain_bft_last_advance_timestamp_seconds{job="wrfcoin-node", instance="node-b:8556", chain="111", bft_expected="true"}'
         values: '1x40'
-      - series: 'wrfcoin_chain_bft_finality_active{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+      - series: 'wrfcoin_chain_bft_finality_active{job="wrfcoin-node", instance="node-b:8556", chain="111", bft_expected="true"}'
         values: '1x40'
       - series: 'wrfcoin_chain_tip_timestamp_seconds{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
         values: '0+60x40'
@@ -72,7 +72,7 @@ tests:
       - eval_time: 13m
         alertname: BftFinalityStalled
         exp_alerts:
-          - exp_labels: {severity: critical, job: wrfcoin-node, instance: "node-b:8556", chain: "111"}
+          - exp_labels: {severity: critical, job: wrfcoin-node, instance: "node-b:8556", chain: "111", bft_expected: "true"}
             exp_annotations:
               summary: "BFT finality has not advanced in 10+ minutes"
               description: "Raw BFT finality is stale. Check the last observed advance and compare raw finalized heights across producers. A rising tip, the depth fallback or a restart cannot establish fresh finality. Check validator votes and gossip before resuming settlement."
@@ -95,9 +95,9 @@ tests:
         values: '1x40'
       - series: 'wrfcoin_blockchain_block_height{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
         values: '500x40'
-      - series: 'wrfcoin_chain_bft_last_advance_timestamp_seconds{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+      - series: 'wrfcoin_chain_bft_last_advance_timestamp_seconds{job="wrfcoin-node", instance="node-b:8556", chain="111", bft_expected="true"}'
         values: '1+60x40'
-      - series: 'wrfcoin_chain_bft_finality_active{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+      - series: 'wrfcoin_chain_bft_finality_active{job="wrfcoin-node", instance="node-b:8556", chain="111", bft_expected="true"}'
         values: '1x40'
       - series: 'wrfcoin_chain_tip_timestamp_seconds{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
         values: '0x40'
@@ -130,9 +130,9 @@ tests:
         values: '1x40'
       - series: 'wrfcoin_blockchain_block_height{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
         values: '100+1x40'
-      - series: 'wrfcoin_chain_bft_last_advance_timestamp_seconds{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+      - series: 'wrfcoin_chain_bft_last_advance_timestamp_seconds{job="wrfcoin-node", instance="node-b:8556", chain="111", bft_expected="true"}'
         values: '1+60x40'
-      - series: 'wrfcoin_chain_bft_finality_active{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+      - series: 'wrfcoin_chain_bft_finality_active{job="wrfcoin-node", instance="node-b:8556", chain="111", bft_expected="true"}'
         values: '1x40'
       - series: 'wrfcoin_chain_tip_timestamp_seconds{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
         values: '0+60x40'
@@ -173,9 +173,9 @@ tests:
         values: '1x40'
       - series: 'wrfcoin_blockchain_block_height{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
         values: '100+1x40'
-      - series: 'wrfcoin_chain_bft_last_advance_timestamp_seconds{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+      - series: 'wrfcoin_chain_bft_last_advance_timestamp_seconds{job="wrfcoin-node", instance="node-b:8556", chain="111", bft_expected="true"}'
         values: '1+60x40'
-      - series: 'wrfcoin_chain_bft_finality_active{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+      - series: 'wrfcoin_chain_bft_finality_active{job="wrfcoin-node", instance="node-b:8556", chain="111", bft_expected="true"}'
         values: '1x40'
       - series: 'wrfcoin_chain_tip_timestamp_seconds{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
         values: '0+60x40'
@@ -215,9 +215,9 @@ tests:
         values: '1x40'
       - series: 'wrfcoin_blockchain_block_height{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
         values: '100+1x40'
-      - series: 'wrfcoin_chain_bft_last_advance_timestamp_seconds{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+      - series: 'wrfcoin_chain_bft_last_advance_timestamp_seconds{job="wrfcoin-node", instance="node-b:8556", chain="111", bft_expected="true"}'
         values: '1+60x40'
-      - series: 'wrfcoin_chain_bft_finality_active{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+      - series: 'wrfcoin_chain_bft_finality_active{job="wrfcoin-node", instance="node-b:8556", chain="111", bft_expected="true"}'
         values: '1x40'
       - series: 'wrfcoin_chain_tip_timestamp_seconds{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
         values: '0+60x40'
@@ -246,9 +246,9 @@ tests:
         values: '1x40'
       - series: 'wrfcoin_blockchain_block_height{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
         values: '100+1x9 stale'
-      - series: 'wrfcoin_chain_bft_last_advance_timestamp_seconds{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+      - series: 'wrfcoin_chain_bft_last_advance_timestamp_seconds{job="wrfcoin-node", instance="node-b:8556", chain="111", bft_expected="true"}'
         values: '1+60x9 stale'
-      - series: 'wrfcoin_chain_bft_finality_active{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+      - series: 'wrfcoin_chain_bft_finality_active{job="wrfcoin-node", instance="node-b:8556", chain="111", bft_expected="true"}'
         values: '1x9 stale'
       - series: 'wrfcoin_chain_tip_timestamp_seconds{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
         values: '0+60x40'
@@ -288,9 +288,9 @@ tests:
         values: '1x9 stale'
       - series: 'wrfcoin_blockchain_block_height{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
         values: '100+1x9 stale'
-      - series: 'wrfcoin_chain_bft_last_advance_timestamp_seconds{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+      - series: 'wrfcoin_chain_bft_last_advance_timestamp_seconds{job="wrfcoin-node", instance="node-b:8556", chain="111", bft_expected="true"}'
         values: '1+60x9 stale'
-      - series: 'wrfcoin_chain_bft_finality_active{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+      - series: 'wrfcoin_chain_bft_finality_active{job="wrfcoin-node", instance="node-b:8556", chain="111", bft_expected="true"}'
         values: '1x9 stale'
       - series: 'wrfcoin_chain_tip_timestamp_seconds{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
         values: '0+60x9 stale'
@@ -346,9 +346,9 @@ tests:
         values: '1x40'
       - series: 'wrfcoin_blockchain_block_height{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
         values: '100+1x40'
-      - series: 'wrfcoin_chain_bft_last_advance_timestamp_seconds{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+      - series: 'wrfcoin_chain_bft_last_advance_timestamp_seconds{job="wrfcoin-node", instance="node-b:8556", chain="111", bft_expected="true"}'
         values: '1+60x40'
-      - series: 'wrfcoin_chain_bft_finality_active{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+      - series: 'wrfcoin_chain_bft_finality_active{job="wrfcoin-node", instance="node-b:8556", chain="111", bft_expected="true"}'
         values: '1x40'
       - series: 'wrfcoin_chain_tip_timestamp_seconds{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
         values: '0+60x9 stale'
@@ -483,9 +483,9 @@ tests:
         values: '1x40'
       - series: 'wrfcoin_blockchain_block_height{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
         values: '100+1x40'
-      - series: 'wrfcoin_chain_bft_last_advance_timestamp_seconds{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+      - series: 'wrfcoin_chain_bft_last_advance_timestamp_seconds{job="wrfcoin-node", instance="node-b:8556", chain="111", bft_expected="true"}'
         values: '1x40'
-      - series: 'wrfcoin_chain_bft_finality_active{job="wrfcoin-node", instance="node-b:8556", chain="111"}'
+      - series: 'wrfcoin_chain_bft_finality_active{job="wrfcoin-node", instance="node-b:8556", chain="111", bft_expected="true"}'
         values: '1x40'
       - series: 'wrfcoin_chain_tip_timestamp_seconds{job="chain-ops-exporter", instance="exporter-b:9202", chain="111"}'
         values: '0+60x40'
@@ -501,7 +501,7 @@ tests:
       - eval_time: 40m
         alertname: BftFinalityStalled
         exp_alerts:
-          - exp_labels: {severity: critical, job: wrfcoin-node, instance: "node-b:8556", chain: "111"}
+          - exp_labels: {severity: critical, job: wrfcoin-node, instance: "node-b:8556", chain: "111", bft_expected: "true"}
             exp_annotations:
               summary: "BFT finality has not advanced in 10+ minutes"
               description: "Raw BFT finality is stale. Check the last observed advance and compare raw finalized heights across producers. A rising tip, the depth fallback or a restart cannot establish fresh finality. Check validator votes and gossip before resuming settlement."
@@ -522,42 +522,42 @@ tests:
         values: '1100+1x25'
       - series: 'wrfcoin_chain_finalized_height{chain="111",job="wrfcoin-node",instance="restart"}'
         values: '990+1x25'
-      - series: 'wrfcoin_chain_bft_finalized_height{chain="111",job="wrfcoin-node",instance="restart"}'
+      - series: 'wrfcoin_chain_bft_finalized_height{chain="111", bft_expected="true",job="wrfcoin-node",instance="restart"}'
         values: '1000x13 1114+1x11'
-      - series: 'wrfcoin_chain_bft_last_advance_timestamp_seconds{chain="111",job="wrfcoin-node",instance="restart"}'
+      - series: 'wrfcoin_chain_bft_last_advance_timestamp_seconds{chain="111", bft_expected="true",job="wrfcoin-node",instance="restart"}'
         values: '1x4 300x4 600x3 840+60x11'
-      - series: 'wrfcoin_chain_bft_finality_active{chain="111",job="wrfcoin-node",instance="restart"}'
+      - series: 'wrfcoin_chain_bft_finality_active{chain="111", bft_expected="true",job="wrfcoin-node",instance="restart"}'
         values: '1x25'
-      - series: 'wrfcoin_chain_bft_finalized_height{chain="111",job="wrfcoin-node",instance="restored"}'
+      - series: 'wrfcoin_chain_bft_finalized_height{chain="111", bft_expected="true",job="wrfcoin-node",instance="restored"}'
         values: '1000x13 1114+1x11'
-      - series: 'wrfcoin_chain_bft_last_advance_timestamp_seconds{chain="111",job="wrfcoin-node",instance="restored"}'
+      - series: 'wrfcoin_chain_bft_last_advance_timestamp_seconds{chain="111", bft_expected="true",job="wrfcoin-node",instance="restored"}'
         values: '0x13 840+60x11'
-      - series: 'wrfcoin_chain_bft_finality_active{chain="111",job="wrfcoin-node",instance="restored"}'
+      - series: 'wrfcoin_chain_bft_finality_active{chain="111", bft_expected="true",job="wrfcoin-node",instance="restored"}'
         values: '1x25'
-      - series: 'wrfcoin_chain_bft_finalized_height{chain="111",job="wrfcoin-node",instance="healthy"}'
+      - series: 'wrfcoin_chain_bft_finalized_height{chain="111", bft_expected="true",job="wrfcoin-node",instance="healthy"}'
         values: '1001+1x25'
-      - series: 'wrfcoin_chain_bft_finalized_height{chain="111",job="wrfcoin-node",instance="never"}'
+      - series: 'wrfcoin_chain_bft_finalized_height{chain="111", bft_expected="true",job="wrfcoin-node",instance="never"}'
         values: '0x25'
-      - series: 'wrfcoin_chain_bft_finalized_height{chain="888",job="wrfcoin-node",instance="restart"}'
+      - series: 'wrfcoin_chain_bft_finalized_height{chain="888",job="wrfcoin-node",instance="restart", bft_expected="true"}'
         values: '1000+1x25'
-      - series: 'wrfcoin_chain_bft_finalized_height{chain="888",job="wrfcoin-node",instance="quiet"}'
+      - series: 'wrfcoin_chain_bft_finalized_height{chain="888",job="wrfcoin-node",instance="quiet", bft_expected="true"}'
         values: '1000x13 1114+1x11'
-      - series: 'wrfcoin_chain_bft_finalized_height{job="wrfcoin-node",instance="plain"}'
+      - series: 'wrfcoin_chain_bft_finalized_height{job="wrfcoin-node",instance="plain", bft_expected="true"}'
         values: '1000x13 1114+1x11'
     alert_rule_test:
       - {eval_time: 11m, alertname: BftFinalityStalled, exp_alerts: []}
       - eval_time: 12m
         alertname: BftFinalityStalled
         exp_alerts:
-          - exp_labels: {chain: "111", instance: restart, job: wrfcoin-node, severity: critical}
+          - exp_labels: {chain: "111", instance: restart, job: wrfcoin-node, severity: critical, bft_expected: "true"}
             exp_annotations: &raw_alert
               summary: "BFT finality has not advanced in 10+ minutes"
               description: "Raw BFT finality is stale. Check the last observed advance and compare raw finalized heights across producers. A rising tip, the depth fallback or a restart cannot establish fresh finality. Check validator votes and gossip before resuming settlement."
-          - exp_labels: {chain: "111", instance: restored, job: wrfcoin-node, severity: critical}
+          - exp_labels: {chain: "111", instance: restored, job: wrfcoin-node, severity: critical, bft_expected: "true"}
             exp_annotations: *raw_alert
-          - exp_labels: {chain: "888", instance: quiet, job: wrfcoin-node, severity: critical}
+          - exp_labels: {chain: "888", instance: quiet, job: wrfcoin-node, severity: critical, bft_expected: "true"}
             exp_annotations: *raw_alert
-          - exp_labels: {instance: plain, job: wrfcoin-node, severity: critical}
+          - exp_labels: {instance: plain, job: wrfcoin-node, severity: critical, bft_expected: "true"}
             exp_annotations: *raw_alert
       - {eval_time: 14m, alertname: BftFinalityStalled, exp_alerts: []}
       - {eval_time: 24m, alertname: BftFinalityStalled, exp_alerts: []}

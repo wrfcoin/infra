@@ -1,0 +1,1584 @@
+# Synthetic producer observations at 10s/30s scrape and 60s poll cadence.
+rule_files:
+- alert-rules.yml
+- alert-rules-blockchain-health.yml
+evaluation_interval: 15s
+group_eval_order:
+- wrfcoin_producer_ingress
+- wrfcoin_producer_health
+- wrfcoin_finality
+- chain_liveness
+tests:
+- name: ingress_normal_turns_missed_turn_quiet_chain_and_actual_silence
+  interval: 10s
+  input_series:
+  - series: up{job="wrfcoin-node",instance="normal",chain="888",producer_watch="true"}
+    values: 1x180
+  - series: wrfcoin_blockchain_block_height{job="wrfcoin-node",instance="normal",chain="888",producer_watch="true"}
+    values: 101x7 102x7 103x7 104x6 105x7 106x7 107x6 108x7 109x7 110x6 111x7 112x7 113x7 114x6 115x7 116x7
+      117x6 118x7 119x7 120x6 121x7 122x7 123x7 124x2
+  - series: wrfcoin_p2p_messages_total{job="wrfcoin-node",instance="normal",chain="888",producer_watch="true",topic="blocks",direction="received"}
+    values: 1x7 2x15 3x6 4x15 5x6 6x15 7x6 8x15 9x7 10x14 11x7 12x14 13x7 14x14 15x7 16x10
+  - series: wrfcoin_p2p_sync_state{job="wrfcoin-node",instance="normal",chain="888",producer_watch="true",state="downloading"}
+    values: '0x180'
+  - series: up{job="wrfcoin-node",instance="missed",chain="888",producer_watch="true"}
+    values: 1x180
+  - series: wrfcoin_blockchain_block_height{job="wrfcoin-node",instance="missed",chain="888",producer_watch="true"}
+    values: 101x7 102x7 103x7 104x6 105x7 106x7 107x12 108x7 109x7 110x6 111x7 112x7 113x7 114x6 115x7 116x7
+      117x6 118x7 119x7 120x6 121x7 122x7 123x4
+  - series: wrfcoin_p2p_messages_total{job="wrfcoin-node",instance="missed",chain="888",producer_watch="true",topic="blocks",direction="received"}
+    values: 1x7 2x15 3x6 4x15 5x12 6x15 7x6 8x15 9x7 10x14 11x7 12x14 13x7 14x14 15x7 16x4
+  - series: wrfcoin_p2p_sync_state{job="wrfcoin-node",instance="missed",chain="888",producer_watch="true",state="downloading"}
+    values: '0x180'
+  - series: up{job="wrfcoin-node",instance="quiet",chain="888",producer_watch="true"}
+    values: 1x180
+  - series: wrfcoin_blockchain_block_height{job="wrfcoin-node",instance="quiet",chain="888",producer_watch="true"}
+    values: 101x7 102x7 103x7 104x6 105x7 106x7 107x133
+  - series: wrfcoin_p2p_messages_total{job="wrfcoin-node",instance="quiet",chain="888",producer_watch="true",topic="blocks",direction="received"}
+    values: 1x7 2x15 3x6 4x15 5x133
+  - series: wrfcoin_p2p_sync_state{job="wrfcoin-node",instance="quiet",chain="888",producer_watch="true",state="downloading"}
+    values: '0x180'
+  - series: up{job="wrfcoin-node",instance="isolation",chain="888",producer_watch="true"}
+    values: 1x180
+  - series: wrfcoin_blockchain_block_height{job="wrfcoin-node",instance="isolation",chain="888",producer_watch="true"}
+    values: 101x7 102x7 103x7 104x6 105x7 106x7 107x6 108x7 109x7 110x6 111x7 112x7 113x7 114x6 115x7 116x7
+      117x6 118x7 119x7 120x6 121x7 122x7 123x7 124x2
+  - series: wrfcoin_p2p_messages_total{job="wrfcoin-node",instance="isolation",chain="888",producer_watch="true",topic="blocks",direction="received"}
+    values: '0x180'
+  - series: wrfcoin_p2p_sync_state{job="wrfcoin-node",instance="isolation",chain="888",producer_watch="true",state="downloading"}
+    values: '0x180'
+  alert_rule_test:
+  - eval_time: 420s
+    alertname: ProducerAdvancingWithoutInboundBlocks
+    exp_alerts: []
+  - eval_time: 780s
+    alertname: ProducerAdvancingWithoutInboundBlocks
+    exp_alerts:
+    - exp_labels:
+        job: wrfcoin-node
+        instance: isolation
+        chain: '888'
+        producer_watch: 'true'
+        severity: warning
+        component: producer-connectivity
+      exp_annotations: &id001
+        summary: Producer tip advances without observed inbound block gossip
+        description: The producer height advanced while its inbound gossip counter stayed flat. Check connectivity
+          and compare a shared block height.
+  - eval_time: 1500s
+    alertname: ProducerAdvancingWithoutInboundBlocks
+    exp_alerts:
+    - exp_labels:
+        job: wrfcoin-node
+        instance: isolation
+        chain: '888'
+        producer_watch: 'true'
+        severity: warning
+        component: producer-connectivity
+      exp_annotations: *id001
+- name: ingress_is_quiet_before_during_and_after_gap_or_rolling_restart
+  interval: 10s
+  input_series:
+  - series: up{job="wrfcoin-node",instance="gap",chain="888",producer_watch="true"}
+    values: 1x77 0x2 1x99
+  - series: wrfcoin_blockchain_block_height{job="wrfcoin-node",instance="gap",chain="888",producer_watch="true"}
+    values: 101x7 102x7 103x7 104x6 105x7 106x7 107x6 108x7 109x7 110x6 111x7 112x7 113x7 114x6 115x7 116x7
+      117x6 118x7 119x7 120x6 121x7 122x7 123x7 124x2
+  - series: wrfcoin_p2p_messages_total{job="wrfcoin-node",instance="gap",chain="888",producer_watch="true",topic="blocks",direction="received"}
+    values: 1x7 2x15 3x6 4x15 5x72 6x7 7x7 8x7 9x6 10x7 11x7 12x6 13x6
+  - series: wrfcoin_p2p_sync_state{job="wrfcoin-node",instance="gap",chain="888",producer_watch="true",state="downloading"}
+    values: '0x180'
+  - series: up{job="wrfcoin-node",instance="range-sync",chain="888",producer_watch="true"}
+    values: 1x180
+  - series: wrfcoin_blockchain_block_height{job="wrfcoin-node",instance="range-sync",chain="888",producer_watch="true"}
+    values: 101x7 102x7 103x7 104x6 105x7 106x7 107x6 108x7 109x7 110x6 111x7 112x7 113x7 114x6 115x7 116x7
+      117x6 118x7 119x7 120x6 121x7 122x7 123x7 124x2
+  - series: wrfcoin_p2p_messages_total{job="wrfcoin-node",instance="range-sync",chain="888",producer_watch="true",topic="blocks",direction="received"}
+    values: 1x7 2x15 3x6 4x15 5x72 6x7 7x7 8x7 9x6 10x7 11x7 12x6 13x6
+  - series: wrfcoin_p2p_sync_state{job="wrfcoin-node",instance="range-sync",chain="888",producer_watch="true",state="downloading"}
+    values: 0x77 1x11 0x90
+  - series: up{job="wrfcoin-node",instance="counter-reset",chain="888",producer_watch="true"}
+    values: 1x180
+  - series: wrfcoin_blockchain_block_height{job="wrfcoin-node",instance="counter-reset",chain="888",producer_watch="true"}
+    values: 101x7 102x7 103x7 104x6 105x7 106x7 107x6 108x7 109x7 110x6 111x7 112x7 113x7 114x6 115x7 116x7
+      117x6 118x7 119x7 120x6 121x7 122x7 123x7 124x2
+  - series: wrfcoin_p2p_messages_total{job="wrfcoin-node",instance="counter-reset",chain="888",producer_watch="true",topic="blocks",direction="received"}
+    values: 7x47 0x51 1x7 2x7 3x7 4x6 5x7 6x7 7x6 8x7 9x7 10x6 11x3
+  - series: wrfcoin_p2p_sync_state{job="wrfcoin-node",instance="counter-reset",chain="888",producer_watch="true",state="downloading"}
+    values: '0x180'
+  alert_rule_test:
+  - eval_time: 420s
+    alertname: ProducerAdvancingWithoutInboundBlocks
+    exp_alerts: []
+  - eval_time: 780s
+    alertname: ProducerAdvancingWithoutInboundBlocks
+    exp_alerts: []
+  - eval_time: 1140s
+    alertname: ProducerAdvancingWithoutInboundBlocks
+    exp_alerts: []
+  - eval_time: 1440s
+    alertname: ProducerAdvancingWithoutInboundBlocks
+    exp_alerts: []
+- name: healthy_turns_one_missed_turn_and_long_quiet
+  interval: 30s
+  input_series:
+  - series: up{job="chain-ops-exporter",instance="normal",chain="888",producer_watch="true"}
+    values: 1x60
+  - series: wrfcoin_producer_monitor_started_timestamp_seconds{job="chain-ops-exporter",instance="normal",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_chain_ops_exporter_last_success_timestamp_seconds{job="chain-ops-exporter",instance="normal",chain="888",producer_watch="true",check="producer_health"}
+    values: 0x1 60x1 120x1 180x1 240x1 300x1 360x1 420x1 480x1 540x1 600x1 660x1 720x1 780x1 840x1 900x1 960x1
+      1020x1 1080x1 1140x1 1200x1 1260x1 1320x1 1380x1 1440x1 1500x1 1560x1 1620x1 1680x1 1740x1 1800
+  - series: wrfcoin_producer_monitor_expected{job="chain-ops-exporter",instance="normal",chain="888",producer_watch="true"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_maintenance_until_timestamp_seconds{job="chain-ops-exporter",instance="normal",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_producer_monitor_hash_mismatch{job="chain-ops-exporter",instance="normal",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_producer_monitor_root_mismatch{job="chain-ops-exporter",instance="normal",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_producer_monitor_compared_height{job="chain-ops-exporter",instance="normal",chain="888",producer_watch="true"}
+    values: 100x3 101x1 102x1 103x3 104x1 105x1 106x1 107x3 108x1 109x1 110x3 111x1 112x1 113x1 114x3 115x1
+      116x1 117x3 118x1 119x1 120x1 121x3 122x1 123
+  - series: wrfcoin_producer_monitor_tip_height{job="chain-ops-exporter",instance="normal",chain="888",producer_watch="true",producer="alpha"}
+    values: 100x3 101x1 102x1 103x3 104x1 105x1 106x1 107x3 108x1 109x1 110x3 111x1 112x1 113x1 114x3 115x1
+      116x1 117x3 118x1 119x1 120x1 121x3 122x1 123
+  - series: wrfcoin_producer_monitor_peer_data_age_seconds{job="chain-ops-exporter",instance="normal",chain="888",producer_watch="true",producer="alpha"}
+    values: 10x60
+  - series: wrfcoin_producer_monitor_window_blocks{job="chain-ops-exporter",instance="normal",chain="888",producer_watch="true"}
+    values: 12x60
+  - series: wrfcoin_producer_monitor_blocks_by_producer{job="chain-ops-exporter",instance="normal",chain="888",producer_watch="true",producer="alpha"}
+    values: 4x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="normal",chain="888",producer_watch="true",signal="block_hash"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="normal",chain="888",producer_watch="true",signal="peer"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="normal",chain="888",producer_watch="true",signal="root"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="normal",chain="888",producer_watch="true",signal="tip"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="normal",chain="888",producer_watch="true",signal="window"}
+    values: 3x60
+  - series: up{job="chain-ops-exporter",instance="one-missed",chain="888",producer_watch="true"}
+    values: 1x60
+  - series: wrfcoin_producer_monitor_started_timestamp_seconds{job="chain-ops-exporter",instance="one-missed",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_chain_ops_exporter_last_success_timestamp_seconds{job="chain-ops-exporter",instance="one-missed",chain="888",producer_watch="true",check="producer_health"}
+    values: 0x1 60x1 120x1 180x1 240x1 300x1 360x1 420x1 480x1 540x1 600x1 660x1 720x1 780x1 840x1 900x1 960x1
+      1020x1 1080x1 1140x1 1200x1 1260x1 1320x1 1380x1 1440x1 1500x1 1560x1 1620x1 1680x1 1740x1 1800
+  - series: wrfcoin_producer_monitor_expected{job="chain-ops-exporter",instance="one-missed",chain="888",producer_watch="true"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_maintenance_until_timestamp_seconds{job="chain-ops-exporter",instance="one-missed",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_producer_monitor_hash_mismatch{job="chain-ops-exporter",instance="one-missed",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_producer_monitor_root_mismatch{job="chain-ops-exporter",instance="one-missed",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_producer_monitor_compared_height{job="chain-ops-exporter",instance="one-missed",chain="888",producer_watch="true"}
+    values: 100x3 101x1 102x1 103x3 104x1 105x1 106x1 107x3 108x1 109x1 110x3 111x1 112x1 113x1 114x3 115x1
+      116x1 117x3 118x1 119x1 120x1 121x3 122x1 123
+  - series: wrfcoin_producer_monitor_tip_height{job="chain-ops-exporter",instance="one-missed",chain="888",producer_watch="true",producer="alpha"}
+    values: 100x3 101x1 102x1 103x3 104x1 105x1 106x1 107x3 108x1 109x1 110x3 111x1 112x1 113x1 114x3 115x1
+      116x1 117x3 118x1 119x1 120x1 121x3 122x1 123
+  - series: wrfcoin_producer_monitor_peer_data_age_seconds{job="chain-ops-exporter",instance="one-missed",chain="888",producer_watch="true",producer="alpha"}
+    values: 10x60
+  - series: wrfcoin_producer_monitor_window_blocks{job="chain-ops-exporter",instance="one-missed",chain="888",producer_watch="true"}
+    values: 12x60
+  - series: wrfcoin_producer_monitor_blocks_by_producer{job="chain-ops-exporter",instance="one-missed",chain="888",producer_watch="true",producer="alpha"}
+    values: 5x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="one-missed",chain="888",producer_watch="true",signal="block_hash"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="one-missed",chain="888",producer_watch="true",signal="peer"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="one-missed",chain="888",producer_watch="true",signal="root"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="one-missed",chain="888",producer_watch="true",signal="tip"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="one-missed",chain="888",producer_watch="true",signal="window"}
+    values: 3x60
+  - series: up{job="chain-ops-exporter",instance="quiet",chain="888",producer_watch="true"}
+    values: 1x60
+  - series: wrfcoin_producer_monitor_started_timestamp_seconds{job="chain-ops-exporter",instance="quiet",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_chain_ops_exporter_last_success_timestamp_seconds{job="chain-ops-exporter",instance="quiet",chain="888",producer_watch="true",check="producer_health"}
+    values: 0x1 60x1 120x1 180x1 240x1 300x1 360x1 420x1 480x1 540x1 600x1 660x1 720x1 780x1 840x1 900x1 960x1
+      1020x1 1080x1 1140x1 1200x1 1260x1 1320x1 1380x1 1440x1 1500x1 1560x1 1620x1 1680x1 1740x1 1800
+  - series: wrfcoin_producer_monitor_expected{job="chain-ops-exporter",instance="quiet",chain="888",producer_watch="true"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_maintenance_until_timestamp_seconds{job="chain-ops-exporter",instance="quiet",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_producer_monitor_hash_mismatch{job="chain-ops-exporter",instance="quiet",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_producer_monitor_root_mismatch{job="chain-ops-exporter",instance="quiet",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_producer_monitor_compared_height{job="chain-ops-exporter",instance="quiet",chain="888",producer_watch="true"}
+    values: 100x3 101x1 102x1 103x3 104x1 105x1 106x44
+  - series: wrfcoin_producer_monitor_tip_height{job="chain-ops-exporter",instance="quiet",chain="888",producer_watch="true",producer="alpha"}
+    values: 100x3 101x1 102x1 103x3 104x1 105x1 106x44
+  - series: wrfcoin_producer_monitor_peer_data_age_seconds{job="chain-ops-exporter",instance="quiet",chain="888",producer_watch="true",producer="alpha"}
+    values: 10x17 70x1 130x1 190x1 250x1 310x1 370x1 430x1 490x1 550x1 610x1 670x1 730x1 790x1 850x1 910x1
+      970x1 1030x1 1090x1 1150x1 1210x1 1270x1 1330
+  - series: wrfcoin_producer_monitor_window_blocks{job="chain-ops-exporter",instance="quiet",chain="888",producer_watch="true"}
+    values: 12x60
+  - series: wrfcoin_producer_monitor_blocks_by_producer{job="chain-ops-exporter",instance="quiet",chain="888",producer_watch="true",producer="alpha"}
+    values: 4x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="quiet",chain="888",producer_watch="true",signal="block_hash"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="quiet",chain="888",producer_watch="true",signal="peer"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="quiet",chain="888",producer_watch="true",signal="root"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="quiet",chain="888",producer_watch="true",signal="tip"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="quiet",chain="888",producer_watch="true",signal="window"}
+    values: 3x60
+  alert_rule_test:
+  - eval_time: 420s
+    alertname: ProducerViewsDisagreeAtSameHeight
+    exp_alerts: []
+  - eval_time: 420s
+    alertname: ProducerPeerAdvertisementsStale
+    exp_alerts: []
+  - eval_time: 420s
+    alertname: ProducerDominatesRecentBlockWindow
+    exp_alerts: []
+  - eval_time: 420s
+    alertname: ProducerMonitorCoverageMissing
+    exp_alerts: []
+  - eval_time: 780s
+    alertname: ProducerViewsDisagreeAtSameHeight
+    exp_alerts: []
+  - eval_time: 780s
+    alertname: ProducerPeerAdvertisementsStale
+    exp_alerts: []
+  - eval_time: 780s
+    alertname: ProducerDominatesRecentBlockWindow
+    exp_alerts: []
+  - eval_time: 780s
+    alertname: ProducerMonitorCoverageMissing
+    exp_alerts: []
+  - eval_time: 1500s
+    alertname: ProducerViewsDisagreeAtSameHeight
+    exp_alerts: []
+  - eval_time: 1500s
+    alertname: ProducerPeerAdvertisementsStale
+    exp_alerts: []
+  - eval_time: 1500s
+    alertname: ProducerDominatesRecentBlockWindow
+    exp_alerts: []
+  - eval_time: 1500s
+    alertname: ProducerMonitorCoverageMissing
+    exp_alerts: []
+- name: healthy_before_during_and_after_exporter_restart_or_scrape_gap
+  interval: 30s
+  input_series:
+  - series: up{job="chain-ops-exporter",instance="restart",chain="888",producer_watch="true"}
+    values: 1x60
+  - series: wrfcoin_producer_monitor_started_timestamp_seconds{job="chain-ops-exporter",instance="restart",chain="888",producer_watch="true"}
+    values: 0x21 660x38
+  - series: wrfcoin_chain_ops_exporter_last_success_timestamp_seconds{job="chain-ops-exporter",instance="restart",chain="888",producer_watch="true",check="producer_health"}
+    values: 0x1 60x1 120x1 180x1 240x1 300x1 360x1 420x1 480x1 540x1 600x1 660x1 720x1 780x1 840x1 900x1 960x1
+      1020x1 1080x1 1140x1 1200x1 1260x1 1320x1 1380x1 1440x1 1500x1 1560x1 1620x1 1680x1 1740x1 1800
+  - series: wrfcoin_producer_monitor_expected{job="chain-ops-exporter",instance="restart",chain="888",producer_watch="true"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_maintenance_until_timestamp_seconds{job="chain-ops-exporter",instance="restart",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_producer_monitor_hash_mismatch{job="chain-ops-exporter",instance="restart",chain="888",producer_watch="true"}
+    values: 0x21 1x7 0x30
+  - series: wrfcoin_producer_monitor_root_mismatch{job="chain-ops-exporter",instance="restart",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_producer_monitor_compared_height{job="chain-ops-exporter",instance="restart",chain="888",producer_watch="true"}
+    values: 100x3 101x1 102x1 103x3 104x1 105x1 106x1 107x3 108x1 109x1 110x3 111x1 112x1 113x1 114x3 115x1
+      116x1 117x3 118x1 119x1 120x1 121x3 122x1 123
+  - series: wrfcoin_producer_monitor_tip_height{job="chain-ops-exporter",instance="restart",chain="888",producer_watch="true",producer="alpha"}
+    values: 100x3 101x1 102x1 103x3 104x1 105x1 106x1 107x3 108x1 109x1 110x3 111x1 112x1 113x1 114x3 115x1
+      116x1 117x3 118x1 119x1 120x1 121x3 122x1 123
+  - series: wrfcoin_producer_monitor_peer_data_age_seconds{job="chain-ops-exporter",instance="restart",chain="888",producer_watch="true",producer="alpha"}
+    values: 10x60
+  - series: wrfcoin_producer_monitor_window_blocks{job="chain-ops-exporter",instance="restart",chain="888",producer_watch="true"}
+    values: 12x60
+  - series: wrfcoin_producer_monitor_blocks_by_producer{job="chain-ops-exporter",instance="restart",chain="888",producer_watch="true",producer="alpha"}
+    values: 4x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="restart",chain="888",producer_watch="true",signal="block_hash"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="restart",chain="888",producer_watch="true",signal="peer"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="restart",chain="888",producer_watch="true",signal="root"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="restart",chain="888",producer_watch="true",signal="tip"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="restart",chain="888",producer_watch="true",signal="window"}
+    values: 3x60
+  - series: up{job="chain-ops-exporter",instance="gap",chain="888",producer_watch="true"}
+    values: 1x21 0 1x37
+  - series: wrfcoin_producer_monitor_started_timestamp_seconds{job="chain-ops-exporter",instance="gap",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_chain_ops_exporter_last_success_timestamp_seconds{job="chain-ops-exporter",instance="gap",chain="888",producer_watch="true",check="producer_health"}
+    values: 0x1 60x1 120x1 180x1 240x1 300x1 360x1 420x1 480x1 540x1 600x1 660x1 720x1 780x1 840x1 900x1 960x1
+      1020x1 1080x1 1140x1 1200x1 1260x1 1320x1 1380x1 1440x1 1500x1 1560x1 1620x1 1680x1 1740x1 1800
+  - series: wrfcoin_producer_monitor_expected{job="chain-ops-exporter",instance="gap",chain="888",producer_watch="true"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_maintenance_until_timestamp_seconds{job="chain-ops-exporter",instance="gap",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_producer_monitor_hash_mismatch{job="chain-ops-exporter",instance="gap",chain="888",producer_watch="true"}
+    values: 0x23 1x9 0x26
+  - series: wrfcoin_producer_monitor_root_mismatch{job="chain-ops-exporter",instance="gap",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_producer_monitor_compared_height{job="chain-ops-exporter",instance="gap",chain="888",producer_watch="true"}
+    values: 100x3 101x1 102x1 103x3 104x1 105x1 106x1 107x3 108x1 109x1 110x3 111x1 112x1 113x1 114x3 115x1
+      116x1 117x3 118x1 119x1 120x1 121x3 122x1 123
+  - series: wrfcoin_producer_monitor_tip_height{job="chain-ops-exporter",instance="gap",chain="888",producer_watch="true",producer="alpha"}
+    values: 100x3 101x1 102x1 103x3 104x1 105x1 106x1 107x3 108x1 109x1 110x3 111x1 112x1 113x1 114x3 115x1
+      116x1 117x3 118x1 119x1 120x1 121x3 122x1 123
+  - series: wrfcoin_producer_monitor_peer_data_age_seconds{job="chain-ops-exporter",instance="gap",chain="888",producer_watch="true",producer="alpha"}
+    values: 10x60
+  - series: wrfcoin_producer_monitor_window_blocks{job="chain-ops-exporter",instance="gap",chain="888",producer_watch="true"}
+    values: 12x60
+  - series: wrfcoin_producer_monitor_blocks_by_producer{job="chain-ops-exporter",instance="gap",chain="888",producer_watch="true",producer="alpha"}
+    values: 4x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="gap",chain="888",producer_watch="true",signal="block_hash"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="gap",chain="888",producer_watch="true",signal="peer"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="gap",chain="888",producer_watch="true",signal="root"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="gap",chain="888",producer_watch="true",signal="tip"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="gap",chain="888",producer_watch="true",signal="window"}
+    values: 3x60
+  alert_rule_test:
+  - eval_time: 495s
+    alertname: ProducerViewsDisagreeAtSameHeight
+    exp_alerts: []
+  - eval_time: 495s
+    alertname: ProducerPeerAdvertisementsStale
+    exp_alerts: []
+  - eval_time: 495s
+    alertname: ProducerDominatesRecentBlockWindow
+    exp_alerts: []
+  - eval_time: 495s
+    alertname: ProducerMonitorCoverageMissing
+    exp_alerts: []
+  - eval_time: 660s
+    alertname: ProducerViewsDisagreeAtSameHeight
+    exp_alerts: []
+  - eval_time: 660s
+    alertname: ProducerPeerAdvertisementsStale
+    exp_alerts: []
+  - eval_time: 660s
+    alertname: ProducerDominatesRecentBlockWindow
+    exp_alerts: []
+  - eval_time: 660s
+    alertname: ProducerMonitorCoverageMissing
+    exp_alerts: []
+  - eval_time: 870s
+    alertname: ProducerViewsDisagreeAtSameHeight
+    exp_alerts: []
+  - eval_time: 870s
+    alertname: ProducerPeerAdvertisementsStale
+    exp_alerts: []
+  - eval_time: 870s
+    alertname: ProducerDominatesRecentBlockWindow
+    exp_alerts: []
+  - eval_time: 870s
+    alertname: ProducerMonitorCoverageMissing
+    exp_alerts: []
+  - eval_time: 900s
+    alertname: ProducerViewsDisagreeAtSameHeight
+    exp_alerts: []
+  - eval_time: 900s
+    alertname: ProducerPeerAdvertisementsStale
+    exp_alerts: []
+  - eval_time: 900s
+    alertname: ProducerDominatesRecentBlockWindow
+    exp_alerts: []
+  - eval_time: 900s
+    alertname: ProducerMonitorCoverageMissing
+    exp_alerts: []
+  - eval_time: 960s
+    alertname: ProducerViewsDisagreeAtSameHeight
+    exp_alerts: []
+  - eval_time: 960s
+    alertname: ProducerPeerAdvertisementsStale
+    exp_alerts: []
+  - eval_time: 960s
+    alertname: ProducerDominatesRecentBlockWindow
+    exp_alerts: []
+  - eval_time: 960s
+    alertname: ProducerMonitorCoverageMissing
+    exp_alerts: []
+  - eval_time: 1140s
+    alertname: ProducerViewsDisagreeAtSameHeight
+    exp_alerts: []
+  - eval_time: 1140s
+    alertname: ProducerPeerAdvertisementsStale
+    exp_alerts: []
+  - eval_time: 1140s
+    alertname: ProducerDominatesRecentBlockWindow
+    exp_alerts: []
+  - eval_time: 1140s
+    alertname: ProducerMonitorCoverageMissing
+    exp_alerts: []
+- name: two_readable_views_can_still_disagree
+  interval: 30s
+  input_series:
+  - series: up{job="chain-ops-exporter",instance="fork",chain="888",producer_watch="true"}
+    values: 1x60
+  - series: wrfcoin_producer_monitor_started_timestamp_seconds{job="chain-ops-exporter",instance="fork",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_chain_ops_exporter_last_success_timestamp_seconds{job="chain-ops-exporter",instance="fork",chain="888",producer_watch="true",check="producer_health"}
+    values: 0x1 60x1 120x1 180x1 240x1 300x1 360x1 420x1 480x1 540x1 600x1 660x1 720x1 780x1 840x1 900x1 960x1
+      1020x1 1080x1 1140x1 1200x1 1260x1 1320x1 1380x1 1440x1 1500x1 1560x1 1620x1 1680x1 1740x1 1800
+  - series: wrfcoin_producer_monitor_expected{job="chain-ops-exporter",instance="fork",chain="888",producer_watch="true"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_maintenance_until_timestamp_seconds{job="chain-ops-exporter",instance="fork",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_producer_monitor_hash_mismatch{job="chain-ops-exporter",instance="fork",chain="888",producer_watch="true"}
+    values: 1x60
+  - series: wrfcoin_producer_monitor_root_mismatch{job="chain-ops-exporter",instance="fork",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_producer_monitor_compared_height{job="chain-ops-exporter",instance="fork",chain="888",producer_watch="true"}
+    values: 100x3 101x1 102x1 103x3 104x1 105x1 106x1 107x3 108x1 109x1 110x3 111x1 112x1 113x1 114x3 115x1
+      116x1 117x3 118x1 119x1 120x1 121x3 122x1 123
+  - series: wrfcoin_producer_monitor_tip_height{job="chain-ops-exporter",instance="fork",chain="888",producer_watch="true",producer="alpha"}
+    values: 100x3 101x1 102x1 103x3 104x1 105x1 106x1 107x3 108x1 109x1 110x3 111x1 112x1 113x1 114x3 115x1
+      116x1 117x3 118x1 119x1 120x1 121x3 122x1 123
+  - series: wrfcoin_producer_monitor_peer_data_age_seconds{job="chain-ops-exporter",instance="fork",chain="888",producer_watch="true",producer="alpha"}
+    values: 10x60
+  - series: wrfcoin_producer_monitor_window_blocks{job="chain-ops-exporter",instance="fork",chain="888",producer_watch="true"}
+    values: 12x60
+  - series: wrfcoin_producer_monitor_blocks_by_producer{job="chain-ops-exporter",instance="fork",chain="888",producer_watch="true",producer="alpha"}
+    values: 4x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="fork",chain="888",producer_watch="true",signal="block_hash"}
+    values: 3x13 2x46
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="fork",chain="888",producer_watch="true",signal="peer"}
+    values: 3x13 2x46
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="fork",chain="888",producer_watch="true",signal="root"}
+    values: 3x13 2x46
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="fork",chain="888",producer_watch="true",signal="tip"}
+    values: 3x13 2x46
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="fork",chain="888",producer_watch="true",signal="window"}
+    values: 3x13 2x46
+  - series: up{job="chain-ops-exporter",instance="root",chain="888",producer_watch="true"}
+    values: 1x60
+  - series: wrfcoin_producer_monitor_started_timestamp_seconds{job="chain-ops-exporter",instance="root",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_chain_ops_exporter_last_success_timestamp_seconds{job="chain-ops-exporter",instance="root",chain="888",producer_watch="true",check="producer_health"}
+    values: 0x1 60x1 120x1 180x1 240x1 300x1 360x1 420x1 480x1 540x1 600x1 660x1 720x1 780x1 840x1 900x1 960x1
+      1020x1 1080x1 1140x1 1200x1 1260x1 1320x1 1380x1 1440x1 1500x1 1560x1 1620x1 1680x1 1740x1 1800
+  - series: wrfcoin_producer_monitor_expected{job="chain-ops-exporter",instance="root",chain="888",producer_watch="true"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_maintenance_until_timestamp_seconds{job="chain-ops-exporter",instance="root",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_producer_monitor_hash_mismatch{job="chain-ops-exporter",instance="root",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_producer_monitor_root_mismatch{job="chain-ops-exporter",instance="root",chain="888",producer_watch="true"}
+    values: 1x60
+  - series: wrfcoin_producer_monitor_compared_height{job="chain-ops-exporter",instance="root",chain="888",producer_watch="true"}
+    values: 100x3 101x1 102x1 103x3 104x1 105x1 106x1 107x3 108x1 109x1 110x3 111x1 112x1 113x1 114x3 115x1
+      116x1 117x3 118x1 119x1 120x1 121x3 122x1 123
+  - series: wrfcoin_producer_monitor_tip_height{job="chain-ops-exporter",instance="root",chain="888",producer_watch="true",producer="alpha"}
+    values: 100x3 101x1 102x1 103x3 104x1 105x1 106x1 107x3 108x1 109x1 110x3 111x1 112x1 113x1 114x3 115x1
+      116x1 117x3 118x1 119x1 120x1 121x3 122x1 123
+  - series: wrfcoin_producer_monitor_peer_data_age_seconds{job="chain-ops-exporter",instance="root",chain="888",producer_watch="true",producer="alpha"}
+    values: 10x60
+  - series: wrfcoin_producer_monitor_window_blocks{job="chain-ops-exporter",instance="root",chain="888",producer_watch="true"}
+    values: 12x60
+  - series: wrfcoin_producer_monitor_blocks_by_producer{job="chain-ops-exporter",instance="root",chain="888",producer_watch="true",producer="alpha"}
+    values: 4x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="root",chain="888",producer_watch="true",signal="block_hash"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="root",chain="888",producer_watch="true",signal="peer"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="root",chain="888",producer_watch="true",signal="root"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="root",chain="888",producer_watch="true",signal="tip"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="root",chain="888",producer_watch="true",signal="window"}
+    values: 3x60
+  alert_rule_test:
+  - eval_time: 465s
+    alertname: ProducerViewsDisagreeAtSameHeight
+    exp_alerts: []
+  - eval_time: 690s
+    alertname: ProducerViewsDisagreeAtSameHeight
+    exp_alerts:
+    - exp_labels:
+        job: chain-ops-exporter
+        instance: fork
+        chain: '888'
+        producer_watch: 'true'
+        severity: critical
+        component: producer-connectivity
+      exp_annotations: &id002
+        summary: Producer views disagree at a common height
+        description: Independent producer observations disagree at the sampled height. Confirm producer connectivity
+          and the agreed chain view.
+    - exp_labels:
+        job: chain-ops-exporter
+        instance: root
+        chain: '888'
+        producer_watch: 'true'
+        severity: critical
+        component: producer-connectivity
+      exp_annotations: *id002
+  - eval_time: 690s
+    alertname: ProducerMonitorCoverageMissing
+    exp_alerts:
+    - exp_labels:
+        job: chain-ops-exporter
+        instance: fork
+        chain: '888'
+        producer_watch: 'true'
+        signal: block_hash
+        severity: warning
+        component: producer-connectivity
+      exp_annotations: &id003
+        summary: Producer monitoring coverage is incomplete
+        description: At least one producer observation is unavailable or the latest poll is stale. Check the
+          Reader endpoints and poll budget.
+    - exp_labels:
+        job: chain-ops-exporter
+        instance: fork
+        chain: '888'
+        producer_watch: 'true'
+        signal: peer
+        severity: warning
+        component: producer-connectivity
+      exp_annotations: *id003
+    - exp_labels:
+        job: chain-ops-exporter
+        instance: fork
+        chain: '888'
+        producer_watch: 'true'
+        signal: root
+        severity: warning
+        component: producer-connectivity
+      exp_annotations: *id003
+    - exp_labels:
+        job: chain-ops-exporter
+        instance: fork
+        chain: '888'
+        producer_watch: 'true'
+        signal: tip
+        severity: warning
+        component: producer-connectivity
+      exp_annotations: *id003
+    - exp_labels:
+        job: chain-ops-exporter
+        instance: fork
+        chain: '888'
+        producer_watch: 'true'
+        signal: window
+        severity: warning
+        component: producer-connectivity
+      exp_annotations: *id003
+- name: lagging_fork_alerts_same_chain_is_quiet_and_outside_window_lacks_coverage
+  interval: 30s
+  input_series:
+  - series: up{job="chain-ops-exporter",instance="lagger-fork",chain="888",producer_watch="true"}
+    values: 1x60
+  - series: wrfcoin_producer_monitor_started_timestamp_seconds{job="chain-ops-exporter",instance="lagger-fork",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_chain_ops_exporter_last_success_timestamp_seconds{job="chain-ops-exporter",instance="lagger-fork",chain="888",producer_watch="true",check="producer_health"}
+    values: 0x1 60x1 120x1 180x1 240x1 300x1 360x1 420x1 480x1 540x1 600x1 660x1 720x1 780x1 840x1 900x1 960x1
+      1020x1 1080x1 1140x1 1200x1 1260x1 1320x1 1380x1 1440x1 1500x1 1560x1 1620x1 1680x1 1740x1 1800
+  - series: wrfcoin_producer_monitor_expected{job="chain-ops-exporter",instance="lagger-fork",chain="888",producer_watch="true"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_maintenance_until_timestamp_seconds{job="chain-ops-exporter",instance="lagger-fork",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_producer_monitor_hash_mismatch{job="chain-ops-exporter",instance="lagger-fork",chain="888",producer_watch="true"}
+    values: 1x60
+  - series: wrfcoin_producer_monitor_root_mismatch{job="chain-ops-exporter",instance="lagger-fork",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_producer_monitor_compared_height{job="chain-ops-exporter",instance="lagger-fork",chain="888",producer_watch="true"}
+    values: 100x3 101x1 102x1 103x3 104x1 105x1 106x1 107x3 108x1 109x1 110x3 111x1 112x1 113x1 114x3 115x1
+      116x1 117x3 118x1 119x1 120x1 121x3 122x1 123
+  - series: wrfcoin_producer_monitor_tip_height{job="chain-ops-exporter",instance="lagger-fork",chain="888",producer_watch="true",producer="alpha"}
+    values: 100x3 101x1 102x1 103x3 104x1 105x1 106x1 107x3 108x1 109x1 110x3 111x1 112x1 113x1 114x3 115x1
+      116x1 117x3 118x1 119x1 120x1 121x3 122x1 123
+  - series: wrfcoin_producer_monitor_peer_data_age_seconds{job="chain-ops-exporter",instance="lagger-fork",chain="888",producer_watch="true",producer="alpha"}
+    values: 10x60
+  - series: wrfcoin_producer_monitor_window_blocks{job="chain-ops-exporter",instance="lagger-fork",chain="888",producer_watch="true"}
+    values: 12x60
+  - series: wrfcoin_producer_monitor_blocks_by_producer{job="chain-ops-exporter",instance="lagger-fork",chain="888",producer_watch="true",producer="alpha"}
+    values: 4x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="lagger-fork",chain="888",producer_watch="true",signal="block_hash"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="lagger-fork",chain="888",producer_watch="true",signal="peer"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="lagger-fork",chain="888",producer_watch="true",signal="root"}
+    values: 2x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="lagger-fork",chain="888",producer_watch="true",signal="tip"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="lagger-fork",chain="888",producer_watch="true",signal="window"}
+    values: 2x60
+  - series: wrfcoin_producer_monitor_lagging_hash_matches{job="chain-ops-exporter",instance="lagger-fork",chain="888",producer_watch="true",signal="root"}
+    values: '0x60'
+  - series: wrfcoin_producer_monitor_lagging_hash_matches{job="chain-ops-exporter",instance="lagger-fork",chain="888",producer_watch="true",signal="window"}
+    values: '0x60'
+  - series: up{job="chain-ops-exporter",instance="lagger-agrees",chain="888",producer_watch="true"}
+    values: 1x60
+  - series: wrfcoin_producer_monitor_started_timestamp_seconds{job="chain-ops-exporter",instance="lagger-agrees",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_chain_ops_exporter_last_success_timestamp_seconds{job="chain-ops-exporter",instance="lagger-agrees",chain="888",producer_watch="true",check="producer_health"}
+    values: 0x1 60x1 120x1 180x1 240x1 300x1 360x1 420x1 480x1 540x1 600x1 660x1 720x1 780x1 840x1 900x1 960x1
+      1020x1 1080x1 1140x1 1200x1 1260x1 1320x1 1380x1 1440x1 1500x1 1560x1 1620x1 1680x1 1740x1 1800
+  - series: wrfcoin_producer_monitor_expected{job="chain-ops-exporter",instance="lagger-agrees",chain="888",producer_watch="true"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_maintenance_until_timestamp_seconds{job="chain-ops-exporter",instance="lagger-agrees",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_producer_monitor_hash_mismatch{job="chain-ops-exporter",instance="lagger-agrees",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_producer_monitor_root_mismatch{job="chain-ops-exporter",instance="lagger-agrees",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_producer_monitor_compared_height{job="chain-ops-exporter",instance="lagger-agrees",chain="888",producer_watch="true"}
+    values: 100x3 101x1 102x1 103x3 104x1 105x1 106x1 107x3 108x1 109x1 110x3 111x1 112x1 113x1 114x3 115x1
+      116x1 117x3 118x1 119x1 120x1 121x3 122x1 123
+  - series: wrfcoin_producer_monitor_tip_height{job="chain-ops-exporter",instance="lagger-agrees",chain="888",producer_watch="true",producer="alpha"}
+    values: 100x3 101x1 102x1 103x3 104x1 105x1 106x1 107x3 108x1 109x1 110x3 111x1 112x1 113x1 114x3 115x1
+      116x1 117x3 118x1 119x1 120x1 121x3 122x1 123
+  - series: wrfcoin_producer_monitor_peer_data_age_seconds{job="chain-ops-exporter",instance="lagger-agrees",chain="888",producer_watch="true",producer="alpha"}
+    values: 10x60
+  - series: wrfcoin_producer_monitor_window_blocks{job="chain-ops-exporter",instance="lagger-agrees",chain="888",producer_watch="true"}
+    values: 12x60
+  - series: wrfcoin_producer_monitor_blocks_by_producer{job="chain-ops-exporter",instance="lagger-agrees",chain="888",producer_watch="true",producer="alpha"}
+    values: 4x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="lagger-agrees",chain="888",producer_watch="true",signal="block_hash"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="lagger-agrees",chain="888",producer_watch="true",signal="peer"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="lagger-agrees",chain="888",producer_watch="true",signal="root"}
+    values: 2x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="lagger-agrees",chain="888",producer_watch="true",signal="tip"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="lagger-agrees",chain="888",producer_watch="true",signal="window"}
+    values: 2x60
+  - series: wrfcoin_producer_monitor_lagging_hash_matches{job="chain-ops-exporter",instance="lagger-agrees",chain="888",producer_watch="true",signal="root"}
+    values: 1x60
+  - series: wrfcoin_producer_monitor_lagging_hash_matches{job="chain-ops-exporter",instance="lagger-agrees",chain="888",producer_watch="true",signal="window"}
+    values: 1x60
+  - series: up{job="chain-ops-exporter",instance="lagger-outside",chain="888",producer_watch="true"}
+    values: 1x60
+  - series: wrfcoin_producer_monitor_started_timestamp_seconds{job="chain-ops-exporter",instance="lagger-outside",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_chain_ops_exporter_last_success_timestamp_seconds{job="chain-ops-exporter",instance="lagger-outside",chain="888",producer_watch="true",check="producer_health"}
+    values: 0x1 60x1 120x1 180x1 240x1 300x1 360x1 420x1 480x1 540x1 600x1 660x1 720x1 780x1 840x1 900x1 960x1
+      1020x1 1080x1 1140x1 1200x1 1260x1 1320x1 1380x1 1440x1 1500x1 1560x1 1620x1 1680x1 1740x1 1800
+  - series: wrfcoin_producer_monitor_expected{job="chain-ops-exporter",instance="lagger-outside",chain="888",producer_watch="true"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_maintenance_until_timestamp_seconds{job="chain-ops-exporter",instance="lagger-outside",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_producer_monitor_hash_mismatch{job="chain-ops-exporter",instance="lagger-outside",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_producer_monitor_root_mismatch{job="chain-ops-exporter",instance="lagger-outside",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_producer_monitor_compared_height{job="chain-ops-exporter",instance="lagger-outside",chain="888",producer_watch="true"}
+    values: 100x3 101x1 102x1 103x3 104x1 105x1 106x1 107x3 108x1 109x1 110x3 111x1 112x1 113x1 114x3 115x1
+      116x1 117x3 118x1 119x1 120x1 121x3 122x1 123
+  - series: wrfcoin_producer_monitor_tip_height{job="chain-ops-exporter",instance="lagger-outside",chain="888",producer_watch="true",producer="alpha"}
+    values: 100x3 101x1 102x1 103x3 104x1 105x1 106x1 107x3 108x1 109x1 110x3 111x1 112x1 113x1 114x3 115x1
+      116x1 117x3 118x1 119x1 120x1 121x3 122x1 123
+  - series: wrfcoin_producer_monitor_peer_data_age_seconds{job="chain-ops-exporter",instance="lagger-outside",chain="888",producer_watch="true",producer="alpha"}
+    values: 10x60
+  - series: wrfcoin_producer_monitor_window_blocks{job="chain-ops-exporter",instance="lagger-outside",chain="888",producer_watch="true"}
+    values: 12x60
+  - series: wrfcoin_producer_monitor_blocks_by_producer{job="chain-ops-exporter",instance="lagger-outside",chain="888",producer_watch="true",producer="alpha"}
+    values: 4x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="lagger-outside",chain="888",producer_watch="true",signal="block_hash"}
+    values: 2x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="lagger-outside",chain="888",producer_watch="true",signal="peer"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="lagger-outside",chain="888",producer_watch="true",signal="root"}
+    values: 2x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="lagger-outside",chain="888",producer_watch="true",signal="tip"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="lagger-outside",chain="888",producer_watch="true",signal="window"}
+    values: 2x60
+  - series: wrfcoin_producer_monitor_lagging_hash_matches{job="chain-ops-exporter",instance="lagger-outside",chain="888",producer_watch="true",signal="root"}
+    values: '0x60'
+  - series: wrfcoin_producer_monitor_lagging_hash_matches{job="chain-ops-exporter",instance="lagger-outside",chain="888",producer_watch="true",signal="window"}
+    values: '0x60'
+  alert_rule_test:
+  - eval_time: 780s
+    alertname: ProducerViewsDisagreeAtSameHeight
+    exp_alerts:
+    - exp_labels:
+        job: chain-ops-exporter
+        instance: lagger-fork
+        chain: '888'
+        producer_watch: 'true'
+        severity: critical
+        component: producer-connectivity
+      exp_annotations: *id002
+  - eval_time: 780s
+    alertname: ProducerMonitorCoverageMissing
+    exp_alerts:
+    - exp_labels:
+        job: chain-ops-exporter
+        instance: lagger-fork
+        chain: '888'
+        producer_watch: 'true'
+        signal: root
+        severity: warning
+        component: producer-connectivity
+      exp_annotations: *id003
+    - exp_labels:
+        job: chain-ops-exporter
+        instance: lagger-fork
+        chain: '888'
+        producer_watch: 'true'
+        signal: window
+        severity: warning
+        component: producer-connectivity
+      exp_annotations: *id003
+    - exp_labels:
+        job: chain-ops-exporter
+        instance: lagger-outside
+        chain: '888'
+        producer_watch: 'true'
+        signal: block_hash
+        severity: warning
+        component: producer-connectivity
+      exp_annotations: *id003
+    - exp_labels:
+        job: chain-ops-exporter
+        instance: lagger-outside
+        chain: '888'
+        producer_watch: 'true'
+        signal: root
+        severity: warning
+        component: producer-connectivity
+      exp_annotations: *id003
+    - exp_labels:
+        job: chain-ops-exporter
+        instance: lagger-outside
+        chain: '888'
+        producer_watch: 'true'
+        signal: window
+        severity: warning
+        component: producer-connectivity
+      exp_annotations: *id003
+- name: peer_age_warns_only_on_an_advancing_view
+  interval: 30s
+  input_series:
+  - series: up{job="chain-ops-exporter",instance="stale",chain="888",producer_watch="true"}
+    values: 1x60
+  - series: wrfcoin_producer_monitor_started_timestamp_seconds{job="chain-ops-exporter",instance="stale",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_chain_ops_exporter_last_success_timestamp_seconds{job="chain-ops-exporter",instance="stale",chain="888",producer_watch="true",check="producer_health"}
+    values: 0x1 60x1 120x1 180x1 240x1 300x1 360x1 420x1 480x1 540x1 600x1 660x1 720x1 780x1 840x1 900x1 960x1
+      1020x1 1080x1 1140x1 1200x1 1260x1 1320x1 1380x1 1440x1 1500x1 1560x1 1620x1 1680x1 1740x1 1800
+  - series: wrfcoin_producer_monitor_expected{job="chain-ops-exporter",instance="stale",chain="888",producer_watch="true"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_maintenance_until_timestamp_seconds{job="chain-ops-exporter",instance="stale",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_producer_monitor_hash_mismatch{job="chain-ops-exporter",instance="stale",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_producer_monitor_root_mismatch{job="chain-ops-exporter",instance="stale",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_producer_monitor_compared_height{job="chain-ops-exporter",instance="stale",chain="888",producer_watch="true"}
+    values: 100x3 101x1 102x1 103x3 104x1 105x1 106x1 107x3 108x1 109x1 110x3 111x1 112x1 113x1 114x3 115x1
+      116x1 117x3 118x1 119x1 120x1 121x3 122x1 123
+  - series: wrfcoin_producer_monitor_tip_height{job="chain-ops-exporter",instance="stale",chain="888",producer_watch="true",producer="alpha"}
+    values: 100x3 101x1 102x1 103x3 104x1 105x1 106x1 107x3 108x1 109x1 110x3 111x1 112x1 113x1 114x3 115x1
+      116x1 117x3 118x1 119x1 120x1 121x3 122x1 123
+  - series: wrfcoin_producer_monitor_peer_data_age_seconds{job="chain-ops-exporter",instance="stale",chain="888",producer_watch="true",producer="alpha"}
+    values: 480x60
+  - series: wrfcoin_producer_monitor_window_blocks{job="chain-ops-exporter",instance="stale",chain="888",producer_watch="true"}
+    values: 12x60
+  - series: wrfcoin_producer_monitor_blocks_by_producer{job="chain-ops-exporter",instance="stale",chain="888",producer_watch="true",producer="alpha"}
+    values: 4x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="stale",chain="888",producer_watch="true",signal="block_hash"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="stale",chain="888",producer_watch="true",signal="peer"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="stale",chain="888",producer_watch="true",signal="root"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="stale",chain="888",producer_watch="true",signal="tip"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="stale",chain="888",producer_watch="true",signal="window"}
+    values: 3x60
+  alert_rule_test:
+  - eval_time: 420s
+    alertname: ProducerPeerAdvertisementsStale
+    exp_alerts: []
+  - eval_time: 510s
+    alertname: ProducerPeerAdvertisementsStale
+    exp_alerts:
+    - exp_labels:
+        job: chain-ops-exporter
+        instance: stale
+        chain: '888'
+        producer_watch: 'true'
+        producer: alpha
+        severity: warning
+        component: producer-connectivity
+      exp_annotations:
+        summary: Producer peer observations have stopped updating
+        description: The producer tip advances but its latest usable peer advertisements are stale. Check
+          peer connectivity.
+- name: only_nine_of_twelve_pages
+  interval: 30s
+  input_series:
+  - series: up{job="chain-ops-exporter",instance="eight",chain="888",producer_watch="true"}
+    values: 1x60
+  - series: wrfcoin_producer_monitor_started_timestamp_seconds{job="chain-ops-exporter",instance="eight",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_chain_ops_exporter_last_success_timestamp_seconds{job="chain-ops-exporter",instance="eight",chain="888",producer_watch="true",check="producer_health"}
+    values: 0x1 60x1 120x1 180x1 240x1 300x1 360x1 420x1 480x1 540x1 600x1 660x1 720x1 780x1 840x1 900x1 960x1
+      1020x1 1080x1 1140x1 1200x1 1260x1 1320x1 1380x1 1440x1 1500x1 1560x1 1620x1 1680x1 1740x1 1800
+  - series: wrfcoin_producer_monitor_expected{job="chain-ops-exporter",instance="eight",chain="888",producer_watch="true"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_maintenance_until_timestamp_seconds{job="chain-ops-exporter",instance="eight",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_producer_monitor_hash_mismatch{job="chain-ops-exporter",instance="eight",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_producer_monitor_root_mismatch{job="chain-ops-exporter",instance="eight",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_producer_monitor_compared_height{job="chain-ops-exporter",instance="eight",chain="888",producer_watch="true"}
+    values: 100x3 101x1 102x1 103x3 104x1 105x1 106x1 107x3 108x1 109x1 110x3 111x1 112x1 113x1 114x3 115x1
+      116x1 117x3 118x1 119x1 120x1 121x3 122x1 123
+  - series: wrfcoin_producer_monitor_tip_height{job="chain-ops-exporter",instance="eight",chain="888",producer_watch="true",producer="alpha"}
+    values: 100x3 101x1 102x1 103x3 104x1 105x1 106x1 107x3 108x1 109x1 110x3 111x1 112x1 113x1 114x3 115x1
+      116x1 117x3 118x1 119x1 120x1 121x3 122x1 123
+  - series: wrfcoin_producer_monitor_peer_data_age_seconds{job="chain-ops-exporter",instance="eight",chain="888",producer_watch="true",producer="alpha"}
+    values: 10x60
+  - series: wrfcoin_producer_monitor_window_blocks{job="chain-ops-exporter",instance="eight",chain="888",producer_watch="true"}
+    values: 12x60
+  - series: wrfcoin_producer_monitor_blocks_by_producer{job="chain-ops-exporter",instance="eight",chain="888",producer_watch="true",producer="alpha"}
+    values: 8x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="eight",chain="888",producer_watch="true",signal="block_hash"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="eight",chain="888",producer_watch="true",signal="peer"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="eight",chain="888",producer_watch="true",signal="root"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="eight",chain="888",producer_watch="true",signal="tip"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="eight",chain="888",producer_watch="true",signal="window"}
+    values: 3x60
+  - series: up{job="chain-ops-exporter",instance="nine",chain="888",producer_watch="true"}
+    values: 1x60
+  - series: wrfcoin_producer_monitor_started_timestamp_seconds{job="chain-ops-exporter",instance="nine",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_chain_ops_exporter_last_success_timestamp_seconds{job="chain-ops-exporter",instance="nine",chain="888",producer_watch="true",check="producer_health"}
+    values: 0x1 60x1 120x1 180x1 240x1 300x1 360x1 420x1 480x1 540x1 600x1 660x1 720x1 780x1 840x1 900x1 960x1
+      1020x1 1080x1 1140x1 1200x1 1260x1 1320x1 1380x1 1440x1 1500x1 1560x1 1620x1 1680x1 1740x1 1800
+  - series: wrfcoin_producer_monitor_expected{job="chain-ops-exporter",instance="nine",chain="888",producer_watch="true"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_maintenance_until_timestamp_seconds{job="chain-ops-exporter",instance="nine",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_producer_monitor_hash_mismatch{job="chain-ops-exporter",instance="nine",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_producer_monitor_root_mismatch{job="chain-ops-exporter",instance="nine",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_producer_monitor_compared_height{job="chain-ops-exporter",instance="nine",chain="888",producer_watch="true"}
+    values: 100x3 101x1 102x1 103x3 104x1 105x1 106x1 107x3 108x1 109x1 110x3 111x1 112x1 113x1 114x3 115x1
+      116x1 117x3 118x1 119x1 120x1 121x3 122x1 123
+  - series: wrfcoin_producer_monitor_tip_height{job="chain-ops-exporter",instance="nine",chain="888",producer_watch="true",producer="alpha"}
+    values: 100x3 101x1 102x1 103x3 104x1 105x1 106x1 107x3 108x1 109x1 110x3 111x1 112x1 113x1 114x3 115x1
+      116x1 117x3 118x1 119x1 120x1 121x3 122x1 123
+  - series: wrfcoin_producer_monitor_peer_data_age_seconds{job="chain-ops-exporter",instance="nine",chain="888",producer_watch="true",producer="alpha"}
+    values: 10x60
+  - series: wrfcoin_producer_monitor_window_blocks{job="chain-ops-exporter",instance="nine",chain="888",producer_watch="true"}
+    values: 12x60
+  - series: wrfcoin_producer_monitor_blocks_by_producer{job="chain-ops-exporter",instance="nine",chain="888",producer_watch="true",producer="alpha"}
+    values: 9x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="nine",chain="888",producer_watch="true",signal="block_hash"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="nine",chain="888",producer_watch="true",signal="peer"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="nine",chain="888",producer_watch="true",signal="root"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="nine",chain="888",producer_watch="true",signal="tip"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="nine",chain="888",producer_watch="true",signal="window"}
+    values: 3x60
+  alert_rule_test:
+  - eval_time: 600s
+    alertname: ProducerDominatesRecentBlockWindow
+    exp_alerts: []
+  - eval_time: 630s
+    alertname: ProducerDominatesRecentBlockWindow
+    exp_alerts:
+    - exp_labels:
+        job: chain-ops-exporter
+        instance: nine
+        chain: '888'
+        producer_watch: 'true'
+        producer: alpha
+        severity: warning
+        component: producer-connectivity
+      exp_annotations: &id004
+        summary: One producer makes most of the recent observed blocks
+        description: One producer made more than two thirds of the verified recent window. Check the expected
+          producer roster and peer connectivity.
+- name: two_unreachable_producers_keep_one_view_and_warn_about_coverage
+  interval: 30s
+  input_series:
+  - series: up{job="chain-ops-exporter",instance="down",chain="888",producer_watch="true"}
+    values: 1x60
+  - series: wrfcoin_producer_monitor_started_timestamp_seconds{job="chain-ops-exporter",instance="down",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_chain_ops_exporter_last_success_timestamp_seconds{job="chain-ops-exporter",instance="down",chain="888",producer_watch="true",check="producer_health"}
+    values: 0x1 60x1 120x1 180x1 240x1 300x1 360x1 420x1 480x1 540x1 600x1 660x1 720x1 780x1 840x1 900x1 960x1
+      1020x1 1080x1 1140x1 1200x1 1260x1 1320x1 1380x1 1440x1 1500x1 1560x1 1620x1 1680x1 1740x1 1800
+  - series: wrfcoin_producer_monitor_expected{job="chain-ops-exporter",instance="down",chain="888",producer_watch="true"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_maintenance_until_timestamp_seconds{job="chain-ops-exporter",instance="down",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_producer_monitor_hash_mismatch{job="chain-ops-exporter",instance="down",chain="888",producer_watch="true"}
+    values: 0x13 stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale
+      stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale
+      stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale
+  - series: wrfcoin_producer_monitor_root_mismatch{job="chain-ops-exporter",instance="down",chain="888",producer_watch="true"}
+    values: 0x13 stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale
+      stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale
+      stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale
+  - series: wrfcoin_producer_monitor_compared_height{job="chain-ops-exporter",instance="down",chain="888",producer_watch="true"}
+    values: 100x3 101x1 102x1 103x3 104x1 105x1 106x1 107x3 108x1 109x1 110x3 111x1 112x1 113x1 114x3 115x1
+      116x1 117x3 118x1 119x1 120x1 121x3 122x1 123
+  - series: wrfcoin_producer_monitor_tip_height{job="chain-ops-exporter",instance="down",chain="888",producer_watch="true",producer="alpha"}
+    values: 100x3 101x1 102x1 103x3 104x1 105x1 106x1 107x3 108x1 109x1 110x3 111x1 112x1 113x1 114x3 115x1
+      116x1 117x3 118x1 119x1 120x1 121x3 122x1 123
+  - series: wrfcoin_producer_monitor_peer_data_age_seconds{job="chain-ops-exporter",instance="down",chain="888",producer_watch="true",producer="alpha"}
+    values: 10x60
+  - series: wrfcoin_producer_monitor_window_blocks{job="chain-ops-exporter",instance="down",chain="888",producer_watch="true"}
+    values: 12x60
+  - series: wrfcoin_producer_monitor_blocks_by_producer{job="chain-ops-exporter",instance="down",chain="888",producer_watch="true",producer="alpha"}
+    values: 4x13 12x46
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="down",chain="888",producer_watch="true",signal="block_hash"}
+    values: 3x13 1x46
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="down",chain="888",producer_watch="true",signal="peer"}
+    values: 3x13 1x46
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="down",chain="888",producer_watch="true",signal="root"}
+    values: 3x13 1x46
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="down",chain="888",producer_watch="true",signal="tip"}
+    values: 3x13 1x46
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="down",chain="888",producer_watch="true",signal="window"}
+    values: 3x13 1x46
+  alert_rule_test:
+  - eval_time: 480s
+    alertname: ProducerMonitorCoverageMissing
+    exp_alerts: []
+  - eval_time: 630s
+    alertname: ProducerMonitorCoverageMissing
+    exp_alerts:
+    - exp_labels:
+        job: chain-ops-exporter
+        instance: down
+        chain: '888'
+        producer_watch: 'true'
+        signal: block_hash
+        severity: warning
+        component: producer-connectivity
+      exp_annotations: *id003
+    - exp_labels:
+        job: chain-ops-exporter
+        instance: down
+        chain: '888'
+        producer_watch: 'true'
+        signal: peer
+        severity: warning
+        component: producer-connectivity
+      exp_annotations: *id003
+    - exp_labels:
+        job: chain-ops-exporter
+        instance: down
+        chain: '888'
+        producer_watch: 'true'
+        signal: root
+        severity: warning
+        component: producer-connectivity
+      exp_annotations: *id003
+    - exp_labels:
+        job: chain-ops-exporter
+        instance: down
+        chain: '888'
+        producer_watch: 'true'
+        signal: tip
+        severity: warning
+        component: producer-connectivity
+      exp_annotations: *id003
+    - exp_labels:
+        job: chain-ops-exporter
+        instance: down
+        chain: '888'
+        producer_watch: 'true'
+        signal: window
+        severity: warning
+        component: producer-connectivity
+      exp_annotations: *id003
+  - eval_time: 750s
+    alertname: ProducerDominatesRecentBlockWindow
+    exp_alerts:
+    - exp_labels:
+        job: chain-ops-exporter
+        instance: down
+        chain: '888'
+        producer_watch: 'true'
+        producer: alpha
+        severity: warning
+        component: producer-connectivity
+      exp_annotations: *id004
+  - eval_time: 750s
+    alertname: ProducerViewsDisagreeAtSameHeight
+    exp_alerts: []
+- name: maintenance_suppresses_both_pause_modes_then_expires
+  interval: 30s
+  input_series:
+  - series: up{job="chain-ops-exporter",instance="paused-signing",chain="888",producer_watch="true"}
+    values: 1x60
+  - series: wrfcoin_producer_monitor_started_timestamp_seconds{job="chain-ops-exporter",instance="paused-signing",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_chain_ops_exporter_last_success_timestamp_seconds{job="chain-ops-exporter",instance="paused-signing",chain="888",producer_watch="true",check="producer_health"}
+    values: 0x1 60x1 120x1 180x1 240x1 300x1 360x1 420x1 480x1 540x1 600x1 660x1 720x1 780x1 840x1 900x1 960x1
+      1020x1 1080x1 1140x1 1200x1 1260x1 1320x1 1380x1 1440x1 1500x1 1560x1 1620x1 1680x1 1740x1 1800
+  - series: wrfcoin_producer_monitor_expected{job="chain-ops-exporter",instance="paused-signing",chain="888",producer_watch="true"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_maintenance_until_timestamp_seconds{job="chain-ops-exporter",instance="paused-signing",chain="888",producer_watch="true"}
+    values: 1200x60
+  - series: wrfcoin_producer_monitor_hash_mismatch{job="chain-ops-exporter",instance="paused-signing",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_producer_monitor_root_mismatch{job="chain-ops-exporter",instance="paused-signing",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_producer_monitor_compared_height{job="chain-ops-exporter",instance="paused-signing",chain="888",producer_watch="true"}
+    values: 100x3 101x1 102x1 103x3 104x1 105x1 106x1 107x3 108x1 109x1 110x3 111x1 112x1 113x1 114x3 115x1
+      116x1 117x3 118x1 119x1 120x1 121x3 122x1 123
+  - series: wrfcoin_producer_monitor_tip_height{job="chain-ops-exporter",instance="paused-signing",chain="888",producer_watch="true",producer="alpha"}
+    values: 100x3 101x1 102x1 103x3 104x1 105x1 106x1 107x3 108x1 109x1 110x3 111x1 112x1 113x1 114x3 115x1
+      116x1 117x3 118x1 119x1 120x1 121x3 122x1 123
+  - series: wrfcoin_producer_monitor_peer_data_age_seconds{job="chain-ops-exporter",instance="paused-signing",chain="888",producer_watch="true",producer="alpha"}
+    values: 10x60
+  - series: wrfcoin_producer_monitor_window_blocks{job="chain-ops-exporter",instance="paused-signing",chain="888",producer_watch="true"}
+    values: 12x60
+  - series: wrfcoin_producer_monitor_blocks_by_producer{job="chain-ops-exporter",instance="paused-signing",chain="888",producer_watch="true",producer="alpha"}
+    values: 4x13 12x46
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="paused-signing",chain="888",producer_watch="true",signal="block_hash"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="paused-signing",chain="888",producer_watch="true",signal="peer"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="paused-signing",chain="888",producer_watch="true",signal="root"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="paused-signing",chain="888",producer_watch="true",signal="tip"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="paused-signing",chain="888",producer_watch="true",signal="window"}
+    values: 3x60
+  - series: up{job="chain-ops-exporter",instance="paused-readers",chain="888",producer_watch="true"}
+    values: 1x60
+  - series: wrfcoin_producer_monitor_started_timestamp_seconds{job="chain-ops-exporter",instance="paused-readers",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_chain_ops_exporter_last_success_timestamp_seconds{job="chain-ops-exporter",instance="paused-readers",chain="888",producer_watch="true",check="producer_health"}
+    values: 0x1 60x1 120x1 180x1 240x1 300x1 360x1 420x1 480x1 540x1 600x1 660x1 720x1 780x1 840x1 900x1 960x1
+      1020x1 1080x1 1140x1 1200x1 1260x1 1320x1 1380x1 1440x1 1500x1 1560x1 1620x1 1680x1 1740x1 1800
+  - series: wrfcoin_producer_monitor_expected{job="chain-ops-exporter",instance="paused-readers",chain="888",producer_watch="true"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_maintenance_until_timestamp_seconds{job="chain-ops-exporter",instance="paused-readers",chain="888",producer_watch="true"}
+    values: 1200x60
+  - series: wrfcoin_producer_monitor_hash_mismatch{job="chain-ops-exporter",instance="paused-readers",chain="888",producer_watch="true"}
+    values: 0x13 stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale
+      stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale
+      stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale
+  - series: wrfcoin_producer_monitor_root_mismatch{job="chain-ops-exporter",instance="paused-readers",chain="888",producer_watch="true"}
+    values: 0x13 stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale
+      stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale
+      stale stale stale stale stale stale stale stale stale stale stale stale stale stale stale
+  - series: wrfcoin_producer_monitor_compared_height{job="chain-ops-exporter",instance="paused-readers",chain="888",producer_watch="true"}
+    values: 100x3 101x1 102x1 103x3 104x1 105x1 106x1 107x3 108x1 109x1 110x3 111x1 112x1 113x1 114x3 115x1
+      116x1 117x3 118x1 119x1 120x1 121x3 122x1 123
+  - series: wrfcoin_producer_monitor_tip_height{job="chain-ops-exporter",instance="paused-readers",chain="888",producer_watch="true",producer="alpha"}
+    values: 100x3 101x1 102x1 103x3 104x1 105x1 106x1 107x3 108x1 109x1 110x3 111x1 112x1 113x1 114x3 115x1
+      116x1 117x3 118x1 119x1 120x1 121x3 122x1 123
+  - series: wrfcoin_producer_monitor_peer_data_age_seconds{job="chain-ops-exporter",instance="paused-readers",chain="888",producer_watch="true",producer="alpha"}
+    values: 10x60
+  - series: wrfcoin_producer_monitor_window_blocks{job="chain-ops-exporter",instance="paused-readers",chain="888",producer_watch="true"}
+    values: 12x60
+  - series: wrfcoin_producer_monitor_blocks_by_producer{job="chain-ops-exporter",instance="paused-readers",chain="888",producer_watch="true",producer="alpha"}
+    values: 4x13 12x46
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="paused-readers",chain="888",producer_watch="true",signal="block_hash"}
+    values: 3x13 1x46
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="paused-readers",chain="888",producer_watch="true",signal="peer"}
+    values: 3x13 1x46
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="paused-readers",chain="888",producer_watch="true",signal="root"}
+    values: 3x13 1x46
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="paused-readers",chain="888",producer_watch="true",signal="tip"}
+    values: 3x13 1x46
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="paused-readers",chain="888",producer_watch="true",signal="window"}
+    values: 3x13 1x46
+  - series: up{job="chain-ops-exporter",instance="confirmed-split",chain="888",producer_watch="true"}
+    values: 1x60
+  - series: wrfcoin_producer_monitor_started_timestamp_seconds{job="chain-ops-exporter",instance="confirmed-split",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_chain_ops_exporter_last_success_timestamp_seconds{job="chain-ops-exporter",instance="confirmed-split",chain="888",producer_watch="true",check="producer_health"}
+    values: 0x1 60x1 120x1 180x1 240x1 300x1 360x1 420x1 480x1 540x1 600x1 660x1 720x1 780x1 840x1 900x1 960x1
+      1020x1 1080x1 1140x1 1200x1 1260x1 1320x1 1380x1 1440x1 1500x1 1560x1 1620x1 1680x1 1740x1 1800
+  - series: wrfcoin_producer_monitor_expected{job="chain-ops-exporter",instance="confirmed-split",chain="888",producer_watch="true"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_maintenance_until_timestamp_seconds{job="chain-ops-exporter",instance="confirmed-split",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_producer_monitor_hash_mismatch{job="chain-ops-exporter",instance="confirmed-split",chain="888",producer_watch="true"}
+    values: 1x60
+  - series: wrfcoin_producer_monitor_root_mismatch{job="chain-ops-exporter",instance="confirmed-split",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_producer_monitor_compared_height{job="chain-ops-exporter",instance="confirmed-split",chain="888",producer_watch="true"}
+    values: 100x3 101x1 102x1 103x3 104x1 105x1 106x1 107x3 108x1 109x1 110x3 111x1 112x1 113x1 114x3 115x1
+      116x1 117x3 118x1 119x1 120x1 121x3 122x1 123
+  - series: wrfcoin_producer_monitor_tip_height{job="chain-ops-exporter",instance="confirmed-split",chain="888",producer_watch="true",producer="alpha"}
+    values: 100x3 101x1 102x1 103x3 104x1 105x1 106x1 107x3 108x1 109x1 110x3 111x1 112x1 113x1 114x3 115x1
+      116x1 117x3 118x1 119x1 120x1 121x3 122x1 123
+  - series: wrfcoin_producer_monitor_peer_data_age_seconds{job="chain-ops-exporter",instance="confirmed-split",chain="888",producer_watch="true",producer="alpha"}
+    values: 10x60
+  - series: wrfcoin_producer_monitor_window_blocks{job="chain-ops-exporter",instance="confirmed-split",chain="888",producer_watch="true"}
+    values: 12x60
+  - series: wrfcoin_producer_monitor_blocks_by_producer{job="chain-ops-exporter",instance="confirmed-split",chain="888",producer_watch="true",producer="alpha"}
+    values: 4x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="confirmed-split",chain="888",producer_watch="true",signal="block_hash"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="confirmed-split",chain="888",producer_watch="true",signal="peer"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="confirmed-split",chain="888",producer_watch="true",signal="root"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="confirmed-split",chain="888",producer_watch="true",signal="tip"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="confirmed-split",chain="888",producer_watch="true",signal="window"}
+    values: 3x60
+  alert_rule_test:
+  - eval_time: 480s
+    alertname: ProducerDominatesRecentBlockWindow
+    exp_alerts: []
+  - eval_time: 480s
+    alertname: ProducerMonitorCoverageMissing
+    exp_alerts: []
+  - eval_time: 780s
+    alertname: ProducerDominatesRecentBlockWindow
+    exp_alerts: []
+  - eval_time: 780s
+    alertname: ProducerMonitorCoverageMissing
+    exp_alerts: []
+  - eval_time: 1185s
+    alertname: ProducerDominatesRecentBlockWindow
+    exp_alerts: []
+  - eval_time: 1185s
+    alertname: ProducerMonitorCoverageMissing
+    exp_alerts: []
+  - eval_time: 780s
+    alertname: ProducerViewsDisagreeAtSameHeight
+    exp_alerts:
+    - exp_labels:
+        job: chain-ops-exporter
+        instance: confirmed-split
+        chain: '888'
+        producer_watch: 'true'
+        severity: critical
+        component: producer-connectivity
+      exp_annotations: *id002
+  - eval_time: 1395s
+    alertname: ProducerMonitorCoverageMissing
+    exp_alerts:
+    - exp_labels:
+        job: chain-ops-exporter
+        instance: paused-readers
+        chain: '888'
+        producer_watch: 'true'
+        signal: block_hash
+        severity: warning
+        component: producer-connectivity
+      exp_annotations: *id003
+    - exp_labels:
+        job: chain-ops-exporter
+        instance: paused-readers
+        chain: '888'
+        producer_watch: 'true'
+        signal: peer
+        severity: warning
+        component: producer-connectivity
+      exp_annotations: *id003
+    - exp_labels:
+        job: chain-ops-exporter
+        instance: paused-readers
+        chain: '888'
+        producer_watch: 'true'
+        signal: root
+        severity: warning
+        component: producer-connectivity
+      exp_annotations: *id003
+    - exp_labels:
+        job: chain-ops-exporter
+        instance: paused-readers
+        chain: '888'
+        producer_watch: 'true'
+        signal: tip
+        severity: warning
+        component: producer-connectivity
+      exp_annotations: *id003
+    - exp_labels:
+        job: chain-ops-exporter
+        instance: paused-readers
+        chain: '888'
+        producer_watch: 'true'
+        signal: window
+        severity: warning
+        component: producer-connectivity
+      exp_annotations: *id003
+  - eval_time: 1485s
+    alertname: ProducerDominatesRecentBlockWindow
+    exp_alerts: []
+  - eval_time: 1515s
+    alertname: ProducerDominatesRecentBlockWindow
+    exp_alerts:
+    - exp_labels:
+        job: chain-ops-exporter
+        instance: paused-signing
+        chain: '888'
+        producer_watch: 'true'
+        producer: alpha
+        severity: warning
+        component: producer-connectivity
+      exp_annotations: *id004
+    - exp_labels:
+        job: chain-ops-exporter
+        instance: paused-readers
+        chain: '888'
+        producer_watch: 'true'
+        producer: alpha
+        severity: warning
+        component: producer-connectivity
+      exp_annotations: *id004
+- name: stale_success_clock_warns_without_reusing_observations
+  interval: 30s
+  input_series:
+  - series: up{job="chain-ops-exporter",instance="slow-poll",chain="888",producer_watch="true"}
+    values: 1x60
+  - series: wrfcoin_producer_monitor_started_timestamp_seconds{job="chain-ops-exporter",instance="slow-poll",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_chain_ops_exporter_last_success_timestamp_seconds{job="chain-ops-exporter",instance="slow-poll",chain="888",producer_watch="true",check="producer_health"}
+    values: 0x1 60x1 120x1 180x1 240x1 300x1 360x1 420x1 480x44
+  - series: wrfcoin_producer_monitor_expected{job="chain-ops-exporter",instance="slow-poll",chain="888",producer_watch="true"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_maintenance_until_timestamp_seconds{job="chain-ops-exporter",instance="slow-poll",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_producer_monitor_hash_mismatch{job="chain-ops-exporter",instance="slow-poll",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_producer_monitor_root_mismatch{job="chain-ops-exporter",instance="slow-poll",chain="888",producer_watch="true"}
+    values: '0x60'
+  - series: wrfcoin_producer_monitor_compared_height{job="chain-ops-exporter",instance="slow-poll",chain="888",producer_watch="true"}
+    values: 100x3 101x1 102x1 103x3 104x1 105x1 106x1 107x3 108x1 109x1 110x3 111x1 112x1 113x1 114x3 115x1
+      116x1 117x3 118x1 119x1 120x1 121x3 122x1 123
+  - series: wrfcoin_producer_monitor_tip_height{job="chain-ops-exporter",instance="slow-poll",chain="888",producer_watch="true",producer="alpha"}
+    values: 100x3 101x1 102x1 103x3 104x1 105x1 106x1 107x3 108x1 109x1 110x3 111x1 112x1 113x1 114x3 115x1
+      116x1 117x3 118x1 119x1 120x1 121x3 122x1 123
+  - series: wrfcoin_producer_monitor_peer_data_age_seconds{job="chain-ops-exporter",instance="slow-poll",chain="888",producer_watch="true",producer="alpha"}
+    values: 10x60
+  - series: wrfcoin_producer_monitor_window_blocks{job="chain-ops-exporter",instance="slow-poll",chain="888",producer_watch="true"}
+    values: 12x60
+  - series: wrfcoin_producer_monitor_blocks_by_producer{job="chain-ops-exporter",instance="slow-poll",chain="888",producer_watch="true",producer="alpha"}
+    values: 9x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="slow-poll",chain="888",producer_watch="true",signal="block_hash"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="slow-poll",chain="888",producer_watch="true",signal="peer"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="slow-poll",chain="888",producer_watch="true",signal="root"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="slow-poll",chain="888",producer_watch="true",signal="tip"}
+    values: 3x60
+  - series: wrfcoin_producer_monitor_readable{job="chain-ops-exporter",instance="slow-poll",chain="888",producer_watch="true",signal="window"}
+    values: 3x60
+  alert_rule_test:
+  - eval_time: 735s
+    alertname: ProducerMonitorCoverageMissing
+    exp_alerts: []
+  - eval_time: 840s
+    alertname: ProducerMonitorCoverageMissing
+    exp_alerts:
+    - exp_labels:
+        job: chain-ops-exporter
+        instance: slow-poll
+        chain: '888'
+        producer_watch: 'true'
+        severity: warning
+        component: producer-connectivity
+      exp_annotations: *id003
+  - eval_time: 840s
+    alertname: ProducerDominatesRecentBlockWindow
+    exp_alerts: []
+- name: planned_pause_suppresses_ingress_and_missed_turns_until_expiry
+  interval: 10s
+  input_series:
+  - series: up{job="wrfcoin-node",instance="paused-node",chain="888",producer_watch="true"}
+    values: 1x180
+  - series: wrfcoin_blockchain_block_height{job="wrfcoin-node",instance="paused-node",chain="888",producer_watch="true"}
+    values: 101x7 102x7 103x7 104x6 105x7 106x7 107x6 108x7 109x7 110x6 111x7 112x7 113x7 114x6 115x7 116x7
+      117x6 118x7 119x7 120x6 121x7 122x7 123x7 124x2
+  - series: wrfcoin_p2p_messages_total{job="wrfcoin-node",instance="paused-node",chain="888",producer_watch="true",topic="blocks",direction="received"}
+    values: '0x180'
+  - series: wrfcoin_p2p_sync_state{job="wrfcoin-node",instance="paused-node",chain="888",producer_watch="true",state="downloading"}
+    values: '0x180'
+  - series: wrfcoin_producer_monitor_maintenance_until_timestamp_seconds{job="chain-ops-exporter",instance="watch",chain="888",producer_watch="true"}
+    values: 1200x180
+  - series: wrfcoin_chain_producer_missed_turns{job="chain-ops-exporter",instance="liveness",chain="888",producer_watch="true",producer="alpha"}
+    values: 0x47 8x132
+  - series: wrfcoin_chain_tip_timestamp_seconds{job="chain-ops-exporter",instance="liveness",chain="888",producer_watch="true"}
+    values: 0 10 20 30 40 50 60 70 80 90 100 110 120 130 140 150 160 170 180 190 200 210 220 230 240 250 260
+      270 280 290 300 310 320 330 340 350 360 370 380 390 400 410 420 430 440 450 460 470 480 490 500 510
+      520 530 540 550 560 570 580 590 600 610 620 630 640 650 660 670 680 690 700 710 720 730 740 750 760
+      770 780 790 800 810 820 830 840 850 860 870 880 890 900 910 920 930 940 950 960 970 980 990 1000 1010
+      1020 1030 1040 1050 1060 1070 1080 1090 1100 1110 1120 1130 1140 1150 1160 1170 1180 1190 1200 1210
+      1220 1230 1240 1250 1260 1270 1280 1290 1300 1310 1320 1330 1340 1350 1360 1370 1380 1390 1400 1410
+      1420 1430 1440 1450 1460 1470 1480 1490 1500 1510 1520 1530 1540 1550 1560 1570 1580 1590 1600 1610
+      1620 1630 1640 1650 1660 1670 1680 1690 1700 1710 1720 1730 1740 1750 1760 1770 1780 1790 1800
+  alert_rule_test:
+  - eval_time: 780s
+    alertname: ProducerAdvancingWithoutInboundBlocks
+    exp_alerts: []
+  - eval_time: 780s
+    alertname: ProducerMissedTurns
+    exp_alerts: []
+  - eval_time: 1500s
+    alertname: ProducerAdvancingWithoutInboundBlocks
+    exp_alerts:
+    - exp_labels:
+        job: wrfcoin-node
+        instance: paused-node
+        chain: '888'
+        producer_watch: 'true'
+        severity: warning
+        component: producer-connectivity
+      exp_annotations: *id001
+  - eval_time: 1515s
+    alertname: ProducerMissedTurns
+    exp_alerts:
+    - exp_labels:
+        job: chain-ops-exporter
+        instance: liveness
+        chain: '888'
+        producer_watch: 'true'
+        producer: alpha
+        severity: critical
+        service: producer
+      exp_annotations:
+        summary: Producer alpha has signed no block in 8 roster rounds (chain-ops-exporter)
+        description: 'Other producers are covering its turns, so blocks still come, but this host is not signing.
+          Runbook: producer down (ws: YubiKey detached first).'
+- name: finality_alarms_default_to_expected_and_allow_opt_out
+  interval: 10s
+  input_series:
+  - series: wrfcoin_chain_bft_finality_active{job="wrfcoin-node",instance="unlabelled-inert",chain="888",producer_watch="true"}
+    values: '0x180'
+  - series: wrfcoin_chain_bft_last_advance_timestamp_seconds{job="wrfcoin-node",instance="unlabelled-inert",chain="888",producer_watch="true"}
+    values: '0x180'
+  - series: wrfcoin_chain_bft_finalized_height{job="wrfcoin-node",instance="unlabelled-inert",chain="888",producer_watch="true"}
+    values: '0x180'
+  - series: wrfcoin_chain_bft_finality_active{job="wrfcoin-node",instance="unlabelled-stalled",chain="888",producer_watch="true"}
+    values: 1x180
+  - series: wrfcoin_chain_bft_last_advance_timestamp_seconds{job="wrfcoin-node",instance="unlabelled-stalled",chain="888",producer_watch="true"}
+    values: 1x180
+  - series: wrfcoin_chain_bft_finalized_height{job="wrfcoin-node",instance="unlabelled-stalled",chain="888",producer_watch="true"}
+    values: 100x180
+  - series: wrfcoin_chain_bft_finality_active{job="wrfcoin-node",instance="disabled-inert",chain="888",producer_watch="true",bft_expected="false"}
+    values: '0x180'
+  - series: wrfcoin_chain_bft_last_advance_timestamp_seconds{job="wrfcoin-node",instance="disabled-inert",chain="888",producer_watch="true",bft_expected="false"}
+    values: '0x180'
+  - series: wrfcoin_chain_bft_finalized_height{job="wrfcoin-node",instance="disabled-inert",chain="888",producer_watch="true",bft_expected="false"}
+    values: '0x180'
+  - series: wrfcoin_chain_bft_finality_active{job="wrfcoin-node",instance="disabled-stalled",chain="888",producer_watch="true",bft_expected="false"}
+    values: 1x180
+  - series: wrfcoin_chain_bft_last_advance_timestamp_seconds{job="wrfcoin-node",instance="disabled-stalled",chain="888",producer_watch="true",bft_expected="false"}
+    values: 1x180
+  - series: wrfcoin_chain_bft_finalized_height{job="wrfcoin-node",instance="disabled-stalled",chain="888",producer_watch="true",bft_expected="false"}
+    values: 100x180
+  - series: wrfcoin_chain_bft_finality_active{job="wrfcoin-node",instance="enabled-inert",chain="888",producer_watch="true",bft_expected="true"}
+    values: '0x180'
+  - series: wrfcoin_chain_bft_last_advance_timestamp_seconds{job="wrfcoin-node",instance="enabled-inert",chain="888",producer_watch="true",bft_expected="true"}
+    values: '0x180'
+  - series: wrfcoin_chain_bft_finalized_height{job="wrfcoin-node",instance="enabled-inert",chain="888",producer_watch="true",bft_expected="true"}
+    values: '0x180'
+  - series: wrfcoin_chain_bft_finality_active{job="wrfcoin-node",instance="enabled-stalled",chain="888",producer_watch="true",bft_expected="true"}
+    values: 1x180
+  - series: wrfcoin_chain_bft_last_advance_timestamp_seconds{job="wrfcoin-node",instance="enabled-stalled",chain="888",producer_watch="true",bft_expected="true"}
+    values: 1x180
+  - series: wrfcoin_chain_bft_finalized_height{job="wrfcoin-node",instance="enabled-stalled",chain="888",producer_watch="true",bft_expected="true"}
+    values: 100x180
+  alert_rule_test:
+  - eval_time: 585s
+    alertname: BftFinalityInert
+    exp_alerts: []
+  - eval_time: 705s
+    alertname: BftFinalityStalled
+    exp_alerts: []
+  - eval_time: 900s
+    alertname: BftFinalityInert
+    exp_alerts:
+    - exp_labels:
+        job: wrfcoin-node
+        instance: unlabelled-inert
+        chain: '888'
+        producer_watch: 'true'
+        severity: critical
+      exp_annotations: &id005
+        summary: BFT finality gadget has never fired on this node
+        description: "wrfcoin_chain_bft_finality_active has been 0 for 10+ minutes. The BFT finality channel\
+          \ exists but has never delivered a finality message \u2014 distinguish from healthy nodes with active\
+          \ finality. Pairs with BftFinalityStalled (never-fired vs fired-then-stopped). See core4#1417 +\
+          \ #1388.\n"
+    - exp_labels:
+        job: wrfcoin-node
+        instance: enabled-inert
+        chain: '888'
+        producer_watch: 'true'
+        bft_expected: 'true'
+        severity: critical
+      exp_annotations: *id005
+  - eval_time: 900s
+    alertname: BftFinalityStalled
+    exp_alerts:
+    - exp_labels:
+        job: wrfcoin-node
+        instance: unlabelled-stalled
+        chain: '888'
+        producer_watch: 'true'
+        severity: critical
+      exp_annotations: &id006
+        summary: BFT finality has not advanced in 10+ minutes
+        description: Raw BFT finality is stale. Check the last observed advance and compare raw finalized
+          heights across producers. A rising tip, the depth fallback or a restart cannot establish fresh finality.
+          Check validator votes and gossip before resuming settlement.
+    - exp_labels:
+        job: wrfcoin-node
+        instance: enabled-stalled
+        chain: '888'
+        producer_watch: 'true'
+        bft_expected: 'true'
+        severity: critical
+      exp_annotations: *id006
+- name: finality_expectation_resumes_after_producer_maintenance
+  interval: 10s
+  input_series:
+  - series: wrfcoin_chain_bft_finality_active{job="wrfcoin-node",instance="enabled",chain="888",producer_watch="true",bft_expected="true"}
+    values: 1x180
+  - series: wrfcoin_chain_bft_last_advance_timestamp_seconds{job="wrfcoin-node",instance="enabled",chain="888",producer_watch="true",bft_expected="true"}
+    values: 1x180
+  - series: wrfcoin_chain_bft_finalized_height{job="wrfcoin-node",instance="enabled",chain="888",producer_watch="true",bft_expected="true"}
+    values: 100x180
+  - series: wrfcoin_producer_monitor_maintenance_until_timestamp_seconds{job="chain-ops-exporter",instance="watch",chain="888",producer_watch="true"}
+    values: 900x180
+  alert_rule_test:
+  - eval_time: 840s
+    alertname: BftFinalityStalled
+    exp_alerts: []
+  - eval_time: 1005s
+    alertname: BftFinalityStalled
+    exp_alerts: []
+  - eval_time: 1020s
+    alertname: BftFinalityStalled
+    exp_alerts:
+    - exp_labels:
+        job: wrfcoin-node
+        instance: enabled
+        chain: '888'
+        producer_watch: 'true'
+        bft_expected: 'true'
+        severity: critical
+      exp_annotations: *id006
+- name: raw_finality_coverage_defaults_to_expected
+  interval: 10s
+  input_series:
+  - series: up{chain="111",job="wrfcoin-node",instance="unlabelled"}
+    values: 1x180
+  alert_rule_test:
+  - eval_time: 300s
+    alertname: ChainRawFinalityMissing
+    exp_alerts:
+    - exp_labels:
+        chain: '111'
+        severity: critical
+        service: chain-monitoring
+      exp_annotations:
+        summary: Chain 111 is missing raw finality telemetry
+        description: Check the node scrape and finality metrics. Keep settlement on hold until raw BFT can
+          be confirmed.
+- name: raw_finality_coverage_can_be_explicitly_disabled
+  interval: 10s
+  input_series:
+  - series: up{chain="111",job="wrfcoin-node",instance="wrfcoin-node",bft_expected="false"}
+    values: 1x180
+  - series: up{chain="111",job="chain-ops-exporter",instance="chain-ops-exporter",bft_expected="false"}
+    values: 1x180
+  alert_rule_test:
+  - eval_time: 300s
+    alertname: ChainRawFinalityMissing
+    exp_alerts: []
+- name: maintenance_survives_exporter_scrape_loss_and_still_expires
+  interval: 10s
+  input_series:
+  - series: up{job="wrfcoin-node",instance="paused-scrape-loss",chain="888",producer_watch="true"}
+    values: 1x306
+  - series: wrfcoin_blockchain_block_height{job="wrfcoin-node",instance="paused-scrape-loss",chain="888",producer_watch="true"}
+    values: 101x7 102x7 103x7 104x6 105x7 106x7 107x6 108x7 109x7 110x6 111x7 112x7 113x7 114x6 115x7 116x7
+      117x6 118x7 119x7 120x6 121x7 122x7 123x7 124x6 125x7 126x7 127x6 128x7 129x7 130x6 131x7 132x7 133x7
+      134x6 135x7 136x7 137x6 138x7 139x7 140x5
+  - series: wrfcoin_p2p_messages_total{job="wrfcoin-node",instance="paused-scrape-loss",chain="888",producer_watch="true",topic="blocks",direction="received"}
+    values: '0x306'
+  - series: wrfcoin_p2p_sync_state{job="wrfcoin-node",instance="paused-scrape-loss",chain="888",producer_watch="true",state="downloading"}
+    values: '0x306'
+  - series: wrfcoin_chain_bft_finality_active{job="wrfcoin-node",instance="paused-scrape-loss",chain="888",producer_watch="true",bft_expected="true"}
+    values: '0x306'
+  - series: wrfcoin_chain_bft_last_advance_timestamp_seconds{job="wrfcoin-node",instance="paused-scrape-loss",chain="888",producer_watch="true",bft_expected="true"}
+    values: '0x306'
+  - series: wrfcoin_chain_bft_finalized_height{job="wrfcoin-node",instance="paused-scrape-loss",chain="888",producer_watch="true",bft_expected="true"}
+    values: '0x306'
+  - series: wrfcoin_producer_monitor_maintenance_until_timestamp_seconds{job="chain-ops-exporter",instance="lost-watch",chain="888",producer_watch="true"}
+    values: 2400 _ _ 2400 _ _ 2400 _ _ 2400 _ _ 2400 _ _ stale
+  alert_rule_test:
+  - eval_time: 120s
+    alertname: ProducerAdvancingWithoutInboundBlocks
+    exp_alerts: []
+  - eval_time: 120s
+    alertname: BftFinalityInert
+    exp_alerts: []
+  - eval_time: 900s
+    alertname: ProducerAdvancingWithoutInboundBlocks
+    exp_alerts: []
+  - eval_time: 900s
+    alertname: BftFinalityInert
+    exp_alerts: []
+  - eval_time: 1200s
+    alertname: ProducerAdvancingWithoutInboundBlocks
+    exp_alerts: []
+  - eval_time: 1200s
+    alertname: BftFinalityInert
+    exp_alerts: []
+  - eval_time: 2385s
+    alertname: ProducerAdvancingWithoutInboundBlocks
+    exp_alerts: []
+  - eval_time: 2385s
+    alertname: BftFinalityInert
+    exp_alerts: []
+  - eval_time: 2400s
+    alertname: ProducerAdvancingWithoutInboundBlocks
+    exp_alerts: []
+  - eval_time: 2400s
+    alertname: BftFinalityInert
+    exp_alerts: []
+  - eval_time: 2535s
+    alertname: ProducerAdvancingWithoutInboundBlocks
+    exp_alerts:
+    - exp_labels:
+        job: wrfcoin-node
+        instance: paused-scrape-loss
+        chain: '888'
+        producer_watch: 'true'
+        severity: warning
+        component: producer-connectivity
+      exp_annotations: *id001
+  - eval_time: 3015s
+    alertname: BftFinalityInert
+    exp_alerts:
+    - exp_labels:
+        job: wrfcoin-node
+        instance: paused-scrape-loss
+        chain: '888'
+        producer_watch: 'true'
+        bft_expected: 'true'
+        severity: critical
+      exp_annotations: *id005

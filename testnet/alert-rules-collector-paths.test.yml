@@ -43,7 +43,7 @@ tests:
   - name: missing_watch_and_raw_gauge_are_telemetry_failures
     interval: 30s
     input_series:
-      - series: 'up{chain="111",job="chain-ops-exporter",instance="fixture"}'
+      - series: 'up{chain="111",job="chain-ops-exporter",instance="fixture",bft_expected="true"}'
         values: '1x32'
       - series: 'wrfcoin_chain_tip_timestamp_seconds{chain="111",job="chain-ops-exporter",instance="fixture"}'
         values: '0+30x32'
@@ -55,9 +55,9 @@ tests:
         values: '10x32'
       - series: 'wrfcoin_collector_reading_age_seconds{chain="111",job="chain-ops-exporter",instance="fixture",collector="B"}'
         values: '15x9 stale _x11 30x9'
-      - series: 'wrfcoin_chain_bft_finality_active{chain="111",job="wrfcoin-node",instance="fixture"}'
+      - series: 'wrfcoin_chain_bft_finality_active{chain="111",bft_expected="true",job="wrfcoin-node",instance="fixture"}'
         values: '1x32'
-      - series: 'wrfcoin_chain_bft_last_advance_timestamp_seconds{chain="111",job="wrfcoin-node",instance="fixture"}'
+      - series: 'wrfcoin_chain_bft_last_advance_timestamp_seconds{chain="111",bft_expected="true",job="wrfcoin-node",instance="fixture"}'
         values: '0+30x32'
       - series: 'wrfcoin_chain_bft_finalized_height{chain="888",job="wrfcoin-node",instance="fixture"}'
         values: '100+1x32'
@@ -82,17 +82,17 @@ tests:
   - name: stale_chain_uses_existing_chain_alarm_and_healthy_raw_data_stays_quiet
     interval: 30s
     input_series:
-      - series: 'up{chain="111",job="wrfcoin-node",instance="fixture"}'
+      - series: 'up{chain="111",bft_expected="true",job="wrfcoin-node",instance="fixture"}'
         values: '1x32'
       - series: 'wrfcoin_chain_tip_timestamp_seconds{chain="111",job="chain-ops-exporter",instance="fixture"}'
         values: '0x32'
       - series: 'wrfcoin_collector_reading_age_seconds{chain="111",job="chain-ops-exporter",instance="fixture",collector="A"}'
         values: '0+30x32'
-      - series: 'wrfcoin_chain_bft_finality_active{chain="111",job="wrfcoin-node",instance="fixture"}'
+      - series: 'wrfcoin_chain_bft_finality_active{chain="111",bft_expected="true",job="wrfcoin-node",instance="fixture"}'
         values: '1x32'
-      - series: 'wrfcoin_chain_bft_last_advance_timestamp_seconds{chain="111",job="wrfcoin-node",instance="fixture"}'
+      - series: 'wrfcoin_chain_bft_last_advance_timestamp_seconds{chain="111",bft_expected="true",job="wrfcoin-node",instance="fixture"}'
         values: '0+30x32'
-      - series: 'wrfcoin_chain_bft_finalized_height{chain="111",job="wrfcoin-node",instance="fixture"}'
+      - series: 'wrfcoin_chain_bft_finalized_height{chain="111",bft_expected="true",job="wrfcoin-node",instance="fixture"}'
         values: '200+1x32'
     alert_rule_test:
       - {eval_time: 15m, alertname: CollectorPathSilent, exp_alerts: []}
@@ -113,15 +113,15 @@ tests:
         values: '10x32'
       - series: 'wrfcoin_chain_ops_exporter_last_success_timestamp_seconds{chain="111",job="chain-ops-exporter",instance="fixture",check="collector_paths"}'
         values: '0x14 450+30x17'
-      - series: 'up{chain="111",job="wrfcoin-node",instance="one"}'
+      - series: 'up{chain="111",bft_expected="true",job="wrfcoin-node",instance="one"}'
         values: '1x32'
-      - series: 'up{chain="111",job="wrfcoin-node",instance="two"}'
+      - series: 'up{chain="111",bft_expected="true",job="wrfcoin-node",instance="two"}'
         values: '1x32'
-      - series: 'wrfcoin_chain_bft_finality_active{chain="111",job="wrfcoin-node",instance="one"}'
+      - series: 'wrfcoin_chain_bft_finality_active{chain="111",bft_expected="true",job="wrfcoin-node",instance="one"}'
         values: '1x32'
-      - series: 'wrfcoin_chain_bft_last_advance_timestamp_seconds{chain="111",job="wrfcoin-node",instance="one"}'
+      - series: 'wrfcoin_chain_bft_last_advance_timestamp_seconds{chain="111",bft_expected="true",job="wrfcoin-node",instance="one"}'
         values: '0+30x32'
-      - series: 'wrfcoin_chain_bft_finalized_height{chain="111",job="wrfcoin-node",instance="one"}'
+      - series: 'wrfcoin_chain_bft_finalized_height{chain="111",bft_expected="true",job="wrfcoin-node",instance="one"}'
         values: '200+1x32'
     alert_rule_test:
       - eval_time: 6m
