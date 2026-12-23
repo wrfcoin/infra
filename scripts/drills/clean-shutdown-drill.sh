@@ -217,8 +217,8 @@ main() {
   before_tip="$(echo "${before_state}"    | awk -F'|' '{print $2}')"
   log "pre-shutdown: height=${before_height:-<n/a>} tip=${before_tip:-<n/a>}"
   # Before anything is stopped: without both, the drill could not prove its result.
-  if [ -z "${before_height}" ] || [ -z "$(normal_hash "${before_tip}")" ]; then
-    err "failed to read chain height and tip hash from ${NODE_API}/blockchain; nothing was stopped"
+  if ! valid_height "${before_height}" || [ -z "$(normal_hash "${before_tip}")" ]; then
+    err "no valid chain height and tip hash from ${NODE_API}/blockchain; nothing was stopped"
     exit 1
   fi
 

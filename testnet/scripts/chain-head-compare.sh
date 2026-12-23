@@ -10,6 +10,11 @@ normal_hash() {
   fi
 }
 
+# A block height: a plain whole number.
+valid_height() {
+  [[ "${1-}" =~ ^(0|[1-9][0-9]{0,17})$ ]]
+}
+
 # compare_chain_head BEFORE_HEIGHT BEFORE_TIP AFTER_HEIGHT AFTER_TIP HASH_AT_BEFORE_HEIGHT
 # Reads and changes nothing. Prints one line; 0 only if both hashes prove that the chain was kept:
 #   same: ...       the same block is still the tip
@@ -22,8 +27,7 @@ compare_chain_head() {
   before_tip="$(normal_hash "${2-}")"
   after_tip="$(normal_hash "${4-}")"
   kept="$(normal_hash "${5-}")"
-  local height='^(0|[1-9][0-9]{0,17})$'
-  if ! [[ "${before_height}" =~ ${height} && "${after_height}" =~ ${height} ]]; then
+  if ! valid_height "${before_height}" || ! valid_height "${after_height}"; then
     echo "failed: no valid height (before '${before_height}', after '${after_height}')"; return 1
   fi
   if [ -z "${before_tip}" ] || [ -z "${after_tip}" ]; then
