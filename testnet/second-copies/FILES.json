@@ -1,0 +1,77 @@
+{
+  "schema": "wrfcoin-timer-files/v1",
+  "repo": "wrfcoin/storage-providers",
+  "commit": "1df5770a677bb6ac358189decdfb6103e3ca0db1",
+  "files": [
+    {
+      "name": "archive_mirror.py",
+      "to": "/opt/wrfcoin-second-copies/1df5770a677bb6ac358189decdfb6103e3ca0db1/archive_mirror.py",
+      "owner": "root",
+      "mode": "0644",
+      "sha256": "c36c804a82744ceb296c06a645dabd05ec692e6f1bf75090e99f75106195704b"
+    },
+    {
+      "name": "archive_days.py",
+      "to": "/opt/wrfcoin-second-copies/1df5770a677bb6ac358189decdfb6103e3ca0db1/archive_days.py",
+      "owner": "root",
+      "mode": "0644",
+      "sha256": "4f18a38a4eed3aa7b626a6fbe4c3bff74b4aee8ec7dabad4cbb7186887e6102c"
+    },
+    {
+      "name": "archive_station_day.py",
+      "to": "/opt/wrfcoin-second-copies/1df5770a677bb6ac358189decdfb6103e3ca0db1/archive_station_day.py",
+      "owner": "root",
+      "mode": "0644",
+      "sha256": "059509ed9c27f95ae448abafc686a4d47dd4009c4ca01ee966bd6b5c6aa3d274"
+    },
+    {
+      "name": "archive_keeper.py",
+      "to": "/opt/wrfcoin-second-copies/1df5770a677bb6ac358189decdfb6103e3ca0db1/archive_keeper.py",
+      "owner": "root",
+      "mode": "0644",
+      "sha256": "e5f4083c3ed13f014142c29aae845a3589011571c6fbcc4a0ec4644807320e58"
+    },
+    {
+      "name": "archive_chain.py",
+      "to": "/opt/wrfcoin-second-copies/1df5770a677bb6ac358189decdfb6103e3ca0db1/archive_chain.py",
+      "owner": "root",
+      "mode": "0644",
+      "sha256": "3ddcc71ba64545294e76d98fe0e1753826606e6f003d0cc1d98e7fb3081fd3d1"
+    },
+    {
+      "name": "archive_verify.py",
+      "to": "/opt/wrfcoin-second-copies/1df5770a677bb6ac358189decdfb6103e3ca0db1/archive_verify.py",
+      "owner": "root",
+      "mode": "0644",
+      "sha256": "6e9694116e85b7641956c2803b635ab15da097886b28eceb5291f07f3c2e9b58"
+    },
+    {
+      "name": "second_copies.py",
+      "to": "/opt/wrfcoin-second-copies/1df5770a677bb6ac358189decdfb6103e3ca0db1/second_copies.py",
+      "owner": "root",
+      "mode": "0644",
+      "sha256": "7fe155a17e7ff7e63dc796f3830bc04b3ab21406b34328ae096d449876fa8209"
+    },
+    {
+      "name": "second_copy.py",
+      "to": "/opt/wrfcoin-second-copies/1df5770a677bb6ac358189decdfb6103e3ca0db1/second_copy.py",
+      "owner": "root",
+      "mode": "0644",
+      "sha256": "309c7af531f33594f6050c82bfc72f00e8fa8990c259845991dfb8acd6840bd4"
+    },
+    {
+      "name": "wrfcoin-second-copies@.service",
+      "to": "/etc/systemd/system/wrfcoin-second-copies@.service",
+      "owner": "root",
+      "mode": "0644",
+      "sha256": "249e04e682ed321a9d75232db318dd257279a25fe2ac94381dfb21e81dd07371"
+    },
+    {
+      "name": "wrfcoin-second-copies@.timer",
+      "to": "/etc/systemd/system/wrfcoin-second-copies@.timer",
+      "owner": "root",
+      "mode": "0644",
+      "sha256": "da7f80ccba9c92245c730647524885bdb1ac09ec04517df929caa97283af323a"
+    }
+  ]
+}

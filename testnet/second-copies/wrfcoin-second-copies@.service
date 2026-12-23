@@ -1,0 +1,23 @@
+[Unit]
+Description=WRFCoin second copies: fetch, check and report, as user %i (README.md here)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# An ordinary user: it needs that user's ssh key, and nothing of root.
+User=%i
+ExecStart=/usr/bin/python3 -I /opt/wrfcoin-second-copies/1df5770a677bb6ac358189decdfb6103e3ca0db1/second_copies.py /etc/wrfcoin-second-copies/settings.json
+TimeoutStartSec=7h
+TimeoutStopSec=60
+Nice=19
+CPUWeight=10
+IOSchedulingClass=idle
+MemoryMax=512M
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/wrfcoin-second-copies
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

@@ -918,6 +918,107 @@ groups:
           summary: "No Postgres base backup result has been recorded"
           description: "Node-exporter has shown no base backup result for 26+ hours, so the other backup alerts are blind. Check the cron entry, /var/lib/node_exporter/textfile_collector on the host and node-exporter's --collector.textfile.directory flag (POSTGRES_PITR_RUNBOOK.md section 3)."
 
+  # Daily station archive (testnet/station-archive/, storage-providers archive_daily.py). It can make up for the last
+  # 7 finished days; after that a day is lost for good. While publishing is off, the oldest-missing-day and lost-day
+  # series do not exist, so a rehearsal can neither look like an archived day nor page for a missing one.
+  - name: station_archive
+    rules:
+      - alert: StationArchiveDayMissing
+        expr: time() - wrfcoin_station_archive_oldest_missing_day_end_timestamp_seconds > 129600
+        for: 15m
+        labels:
+          severity: warning
+          service: station-archive
+        annotations:
+          summary: "A finished day has been missing from the station archive for more than 36 hours"
+          description: "The run tries again every 6 hours and can make a day up to 7 days after it ended. See journalctl -u wrfcoin-station-archive.service and testnet/station-archive/README.md."
+
+      - alert: StationArchiveDayAlmostLost
+        expr: time() - wrfcoin_station_archive_oldest_missing_day_end_timestamp_seconds > 432000
+        for: 15m
+        labels:
+          severity: critical
+          service: station-archive
+        annotations:
+          summary: "A day will be lost from the station archive in less than 2 days"
+          description: "It ended more than 5 days ago and can only be archived until 7 days after its end. See journalctl -u wrfcoin-station-archive.service."
+
+      - alert: StationArchiveDayLost
+        expr: time() - wrfcoin_station_archive_lost_day_end_timestamp_seconds < 1209600
+        labels:
+          severity: critical
+          service: station-archive
+        annotations:
+          summary: "A day was not archived in time and is lost from the station archive"
+          description: "Nothing can add it any more. This fires until 14 days after the end of that day. Make sure that the newer days are being archived."
+
+      # Every 6 hours, so 26 hours is at least four runs in a row.
+      - alert: StationArchiveRunStale
+        expr: time() - wrfcoin_station_archive_last_run_timestamp_seconds > 93600
+        for: 15m
+        labels:
+          severity: warning
+          service: station-archive
+        annotations:
+          summary: "The station archive run has not ended for 26+ hours"
+          description: "The other station archive alerts may be blind. Check systemctl list-timers wrfcoin-station-archive.timer."
+
+      # install.py install writes the marker last and install.py remove deletes it.
+      - alert: StationArchiveRunMissing
+        expr: (wrfcoin_station_archive_expected == 1) unless on (job, instance) wrfcoin_station_archive_last_run_timestamp_seconds
+        for: 26h
+        labels:
+          severity: warning
+          service: station-archive
+        annotations:
+          summary: "The station archive run is switched on but shows no result"
+          description: "It never ended, or node-exporter cannot read wrfcoin_station_archive.prom, so the other station archive alerts are blind."
+
+      - alert: StationArchiveRehearsalFailing
+        expr: (wrfcoin_station_archive_last_run_success == 0) and on (job, instance) (wrfcoin_station_archive_publishing == 0)
+        for: 26h
+        labels:
+          severity: warning
+          service: station-archive
+        annotations:
+          summary: "The station archive rehearsal has not worked for 26+ hours"
+          description: "Publishing is off and nothing is archived, so nothing is lost. See journalctl -u wrfcoin-station-archive.service before switching it on."
+
+  # Our second copies on another machine (testnet/second-copies/). That machine reports once a day, so silence is the
+  # alarm: a machine that is off, a job that is gone and a copy that is not good all look the same here. A copy that was
+  # never switched on has no series.
+  - name: second_copies
+    rules:
+      - alert: SecondCopyArchiveStale
+        expr: time() - wrfcoin_second_copy_last_good_timestamp_seconds{copy="archive"} > 172800
+        for: 15m
+        labels:
+          severity: critical
+          service: second-copy
+        annotations:
+          summary: "The second copy of the station archive has not been confirmed for 2 days"
+          description: "The machine that keeps it is off, its daily job stopped, or the copy is not good. There, see journalctl for wrfcoin-second-copies. If it says that a day changed, read testnet/second-copies/README.md before allowing it."
+
+      - alert: SecondCopyDatabaseStale
+        expr: time() - wrfcoin_second_copy_last_good_timestamp_seconds{copy="database"} > 172800
+        for: 15m
+        labels:
+          severity: critical
+          service: second-copy
+        annotations:
+          summary: "The second copy of the database has not been confirmed for 2 days"
+          description: "The machine that keeps it is off, its daily job stopped, or the newest copy is damaged or too old. There, see journalctl for wrfcoin-second-copies; here, check that a new locked copy is made every night (testnet/second-copy/README.md)."
+
+      - alert: SecondCopySignMissing
+        expr: present_over_time(wrfcoin_second_copies_sign_timestamp_seconds[7d]) unless wrfcoin_second_copies_sign_timestamp_seconds
+        for: 1h
+        labels:
+          severity: critical
+          service: second-copy
+        annotations:
+          summary: "The report about the second copies has disappeared"
+          description: "wrfcoin_second_copies.prom was deleted or cannot be read by node-exporter, so the two alerts about the second copies are blind. This stops by itself 7 days after the job was removed on purpose."
+
   # Container DNS canary (testnet/scripts/dns-canary.sh --textfile, from host cron every
   # 15 minutes, via node-exporter's textfile collector). A container whose Docker DNS
   # upstream died keeps resolving compose names but not outside ones. Two failed runs

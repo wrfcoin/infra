@@ -1,0 +1,101 @@
+# promtool rule unit tests for the second_copies group.
+# Run: promtool test rules testnet/alert-rules-second-copies.test.yml
+rule_files:
+  - alert-rules.yml
+
+evaluation_interval: 1h
+
+tests:
+  # The archive copy stops being good at t=0; the database copy stays good and quiet.
+  - interval: 1h
+    input_series:
+      - series: 'wrfcoin_second_copy_last_good_timestamp_seconds{job="node-exporter", copy="archive"}'
+        values: '0x60'
+      - series: 'wrfcoin_second_copy_last_good_timestamp_seconds{job="node-exporter", copy="database"}'
+        values: '0+3600x60'
+      - series: 'wrfcoin_second_copies_sign_timestamp_seconds{job="node-exporter"}'
+        values: '0+3600x60'
+    alert_rule_test:
+      - {eval_time: 48h, alertname: SecondCopyArchiveStale, exp_alerts: []}
+      - eval_time: 50h
+        alertname: SecondCopyArchiveStale
+        exp_alerts:
+          - exp_labels: {severity: critical, service: second-copy, job: node-exporter, copy: "archive"}
+            exp_annotations:
+              summary: "The second copy of the station archive has not been confirmed for 2 days"
+              description: "The machine that keeps it is off, its daily job stopped, or the copy is not good. There, see journalctl for wrfcoin-second-copies. If it says that a day changed, read testnet/second-copies/README.md before allowing it."
+      - {eval_time: 50h, alertname: SecondCopyDatabaseStale, exp_alerts: []}
+      - {eval_time: 50h, alertname: SecondCopySignMissing, exp_alerts: []}
+
+  # Never installed: there is no report at all, only other things from the same host. Nothing fires, however long.
+  - interval: 1h
+    input_series:
+      - series: 'up{job="node-exporter"}'
+        values: '1x400'
+    alert_rule_test:
+      - {eval_time: 50h, alertname: SecondCopyArchiveStale, exp_alerts: []}
+      - {eval_time: 399h, alertname: SecondCopyArchiveStale, exp_alerts: []}
+      - {eval_time: 50h, alertname: SecondCopyDatabaseStale, exp_alerts: []}
+      - {eval_time: 399h, alertname: SecondCopyDatabaseStale, exp_alerts: []}
+      - {eval_time: 50h, alertname: SecondCopySignMissing, exp_alerts: []}
+      - {eval_time: 399h, alertname: SecondCopySignMissing, exp_alerts: []}
+
+  # The machine is off: the last report stays readable and only gets older. Both copies alarm, each with its own text.
+  - interval: 1h
+    input_series:
+      - series: 'wrfcoin_second_copy_last_good_timestamp_seconds{job="node-exporter", copy="archive"}'
+        values: '0x60'
+      - series: 'wrfcoin_second_copy_last_good_timestamp_seconds{job="node-exporter", copy="database"}'
+        values: '0x60'
+      - series: 'wrfcoin_second_copies_sign_timestamp_seconds{job="node-exporter"}'
+        values: '0x60'
+    alert_rule_test:
+      - eval_time: 50h
+        alertname: SecondCopyArchiveStale
+        exp_alerts:
+          - exp_labels: {severity: critical, service: second-copy, job: node-exporter, copy: "archive"}
+            exp_annotations:
+              summary: "The second copy of the station archive has not been confirmed for 2 days"
+              description: "The machine that keeps it is off, its daily job stopped, or the copy is not good. There, see journalctl for wrfcoin-second-copies. If it says that a day changed, read testnet/second-copies/README.md before allowing it."
+      - eval_time: 50h
+        alertname: SecondCopyDatabaseStale
+        exp_alerts:
+          - exp_labels: {severity: critical, service: second-copy, job: node-exporter, copy: "database"}
+            exp_annotations:
+              summary: "The second copy of the database has not been confirmed for 2 days"
+              description: "The machine that keeps it is off, its daily job stopped, or the newest copy is damaged or too old. There, see journalctl for wrfcoin-second-copies; here, check that a new locked copy is made every night (testnet/second-copy/README.md)."
+
+  # Only the database copy is on: nothing is said about the archive.
+  - interval: 1h
+    input_series:
+      - series: 'wrfcoin_second_copy_last_good_timestamp_seconds{job="node-exporter", copy="database"}'
+        values: '0+3600x60'
+      - series: 'wrfcoin_second_copies_sign_timestamp_seconds{job="node-exporter"}'
+        values: '0+3600x60'
+    alert_rule_test:
+      - {eval_time: 59h, alertname: SecondCopyArchiveStale, exp_alerts: []}
+      - {eval_time: 59h, alertname: SecondCopyDatabaseStale, exp_alerts: []}
+      - {eval_time: 59h, alertname: SecondCopySignMissing, exp_alerts: []}
+
+  # The report disappears after 10 hours, and the alarm ends a week later.
+  - interval: 1h
+    input_series:
+      - series: 'wrfcoin_second_copies_sign_timestamp_seconds{job="node-exporter"}'
+        values: '0+3600x10 _x200'
+    alert_rule_test:
+      - {eval_time: 10h, alertname: SecondCopySignMissing, exp_alerts: []}
+      - eval_time: 13h
+        alertname: SecondCopySignMissing
+        exp_alerts:
+          - exp_labels: {severity: critical, service: second-copy, job: node-exporter}
+            exp_annotations:
+              summary: "The report about the second copies has disappeared"
+              description: "wrfcoin_second_copies.prom was deleted or cannot be read by node-exporter, so the two alerts about the second copies are blind. This stops by itself 7 days after the job was removed on purpose."
+      - eval_time: 170h
+        alertname: SecondCopySignMissing
+        exp_alerts:
+          - exp_labels: {severity: critical, service: second-copy, job: node-exporter}
+            exp_annotations:
+              summary: "The report about the second copies has disappeared"
+              description: "wrfcoin_second_copies.prom was deleted or cannot be read by node-exporter, so the two alerts about the second copies are blind. This stops by itself 7 days after the job was removed on purpose."
+      - {eval_time: 185h, alertname: SecondCopySignMissing, exp_alerts: []}

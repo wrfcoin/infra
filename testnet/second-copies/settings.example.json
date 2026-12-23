@@ -1,0 +1,7 @@
+{
+  "schema": "wrfcoin-second-copies/v1",
+  "archive": null,
+  "database": null,
+  "sign": null,
+  "state": "/var/lib/wrfcoin-second-copies/state"
+}

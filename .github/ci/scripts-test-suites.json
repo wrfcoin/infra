@@ -256,8 +256,16 @@
         "reason": "Offline source compatibility gate with real temporary Git histories, stale/truncated schedule refusals and missing-fix red controls."
       },
       {
+        "path": "scripts/tests/test_second_copies.py",
+        "reason": "Portable source/fixture regression; temporary folders and stand-ins for both tools, systemctl and the sign only."
+      },
+      {
         "path": "scripts/tests/test_source_pins.py",
         "reason": "Offline check that the shipped core4 source pins agree, with a failing case for each differing pin."
+      },
+      {
+        "path": "scripts/tests/test_station_archive_install.py",
+        "reason": "Portable source/fixture regression; temporary folders and a stand-in for systemctl only."
       }
     ],
     "shell": [

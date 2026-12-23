@@ -1,0 +1,134 @@
+# promtool rule unit tests for the station_archive group.
+# Run: promtool test rules testnet/alert-rules-station-archive.test.yml
+rule_files:
+  - alert-rules.yml
+
+# One sample and one evaluation an hour keep this quick. "for: 15m" therefore shows one hour later.
+evaluation_interval: 1h
+
+tests:
+  # The day that ended at t=0 stays missing: a warning after 36 hours, urgent after 5 days.
+  - interval: 1h
+    input_series:
+      - series: 'wrfcoin_station_archive_oldest_missing_day_end_timestamp_seconds{job="node-exporter"}'
+        values: '0x130'
+      - series: 'wrfcoin_station_archive_last_run_timestamp_seconds{job="node-exporter"}'
+        values: '0+3600x130'
+      - series: 'wrfcoin_station_archive_publishing{job="node-exporter"}'
+        values: '1x130'
+      - series: 'wrfcoin_station_archive_last_run_success{job="node-exporter"}'
+        values: '0x130'
+    alert_rule_test:
+      - {eval_time: 36h, alertname: StationArchiveDayMissing, exp_alerts: []}
+      - eval_time: 38h
+        alertname: StationArchiveDayMissing
+        exp_alerts:
+          - exp_labels: {severity: warning, service: station-archive, job: node-exporter}
+            exp_annotations:
+              summary: "A finished day has been missing from the station archive for more than 36 hours"
+              description: "The run tries again every 6 hours and can make a day up to 7 days after it ended. See journalctl -u wrfcoin-station-archive.service and testnet/station-archive/README.md."
+      - {eval_time: 119h, alertname: StationArchiveDayAlmostLost, exp_alerts: []}
+      - eval_time: 122h
+        alertname: StationArchiveDayAlmostLost
+        exp_alerts:
+          - exp_labels: {severity: critical, service: station-archive, job: node-exporter}
+            exp_annotations:
+              summary: "A day will be lost from the station archive in less than 2 days"
+              description: "It ended more than 5 days ago and can only be archived until 7 days after its end. See journalctl -u wrfcoin-station-archive.service."
+      - {eval_time: 121h, alertname: StationArchiveDayLost, exp_alerts: []}
+      - {eval_time: 121h, alertname: StationArchiveRunStale, exp_alerts: []}
+      - {eval_time: 121h, alertname: StationArchiveRehearsalFailing, exp_alerts: []}
+
+  # A lost day fires until 14 days after its end, then goes quiet.
+  - interval: 1h
+    input_series:
+      - series: 'wrfcoin_station_archive_lost_day_end_timestamp_seconds{job="node-exporter"}'
+        values: '_x192 0x160'
+    alert_rule_test:
+      - {eval_time: 190h, alertname: StationArchiveDayLost, exp_alerts: []}
+      - eval_time: 194h
+        alertname: StationArchiveDayLost
+        exp_alerts:
+          - exp_labels: {severity: critical, service: station-archive, job: node-exporter}
+            exp_annotations:
+              summary: "A day was not archived in time and is lost from the station archive"
+              description: "Nothing can add it any more. This fires until 14 days after the end of that day. Make sure that the newer days are being archived."
+      - eval_time: 335h
+        alertname: StationArchiveDayLost
+        exp_alerts:
+          - exp_labels: {severity: critical, service: station-archive, job: node-exporter}
+            exp_annotations:
+              summary: "A day was not archived in time and is lost from the station archive"
+              description: "Nothing can add it any more. This fires until 14 days after the end of that day. Make sure that the newer days are being archived."
+      - {eval_time: 337h, alertname: StationArchiveDayLost, exp_alerts: []}
+
+  # A rehearsal that works: nothing fires, however long it goes on.
+  - interval: 1h
+    input_series:
+      - series: 'wrfcoin_station_archive_last_run_timestamp_seconds{job="node-exporter"}'
+        values: '0+3600x200'
+      - series: 'wrfcoin_station_archive_publishing{job="node-exporter"}'
+        values: '0x200'
+      - series: 'wrfcoin_station_archive_last_run_success{job="node-exporter"}'
+        values: '1x200'
+      - series: 'wrfcoin_station_archive_expected{job="node-exporter"}'
+        values: '1x200'
+    alert_rule_test:
+      - {eval_time: 199h, alertname: StationArchiveDayMissing, exp_alerts: []}
+      - {eval_time: 199h, alertname: StationArchiveDayAlmostLost, exp_alerts: []}
+      - {eval_time: 199h, alertname: StationArchiveDayLost, exp_alerts: []}
+      - {eval_time: 199h, alertname: StationArchiveRunStale, exp_alerts: []}
+      - {eval_time: 199h, alertname: StationArchiveRunMissing, exp_alerts: []}
+      - {eval_time: 199h, alertname: StationArchiveRehearsalFailing, exp_alerts: []}
+
+  # A rehearsal that fails.
+  - interval: 1h
+    input_series:
+      - series: 'wrfcoin_station_archive_last_run_timestamp_seconds{job="node-exporter"}'
+        values: '0+3600x40'
+      - series: 'wrfcoin_station_archive_publishing{job="node-exporter"}'
+        values: '0x40'
+      - series: 'wrfcoin_station_archive_last_run_success{job="node-exporter"}'
+        values: '0x40'
+    alert_rule_test:
+      - {eval_time: 25h, alertname: StationArchiveRehearsalFailing, exp_alerts: []}
+      - eval_time: 27h
+        alertname: StationArchiveRehearsalFailing
+        exp_alerts:
+          - exp_labels: {severity: warning, service: station-archive, job: node-exporter}
+            exp_annotations:
+              summary: "The station archive rehearsal has not worked for 26+ hours"
+              description: "Publishing is off and nothing is archived, so nothing is lost. See journalctl -u wrfcoin-station-archive.service before switching it on."
+
+  # The timer died: the last result stays readable and only gets older.
+  - interval: 1h
+    input_series:
+      - series: 'wrfcoin_station_archive_last_run_timestamp_seconds{job="node-exporter"}'
+        values: '0x40'
+      - series: 'wrfcoin_station_archive_expected{job="node-exporter"}'
+        values: '1x40'
+    alert_rule_test:
+      - {eval_time: 26h, alertname: StationArchiveRunStale, exp_alerts: []}
+      - eval_time: 28h
+        alertname: StationArchiveRunStale
+        exp_alerts:
+          - exp_labels: {severity: warning, service: station-archive, job: node-exporter}
+            exp_annotations:
+              summary: "The station archive run has not ended for 26+ hours"
+              description: "The other station archive alerts may be blind. Check systemctl list-timers wrfcoin-station-archive.timer."
+      - {eval_time: 40h, alertname: StationArchiveRunMissing, exp_alerts: []}
+
+  # Switched on, but no result was ever seen.
+  - interval: 1h
+    input_series:
+      - series: 'wrfcoin_station_archive_expected{job="node-exporter"}'
+        values: '1x40'
+    alert_rule_test:
+      - {eval_time: 25h, alertname: StationArchiveRunMissing, exp_alerts: []}
+      - eval_time: 27h
+        alertname: StationArchiveRunMissing
+        exp_alerts:
+          - exp_labels: {severity: warning, service: station-archive, job: node-exporter}
+            exp_annotations:
+              summary: "The station archive run is switched on but shows no result"
+              description: "It never ended, or node-exporter cannot read wrfcoin_station_archive.prom, so the other station archive alerts are blind."
