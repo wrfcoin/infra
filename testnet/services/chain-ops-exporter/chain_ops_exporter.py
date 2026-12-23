@@ -68,9 +68,11 @@ Environment:
   LOKI_URL                 default http://loki:3100 (producer_reports)
   producer_reports         compares the chain status each producer sends this node over
                            P2P (height, block hash, state root), read from the node's own
-                           log in Loki, with this node's blocks. Needs liveness, whose
-                           block reads it shares: no extra node read. It shows what a
-                           producer says about itself, as this node received it.
+                           log in Loki, with this node's blocks. This node's own state
+                           root comes from its "Accepted P2P block" log lines, so it is
+                           unknown at the heights this node produced itself. Needs
+                           liveness, whose block reads it shares: no extra node read. It
+                           shows what a producer says about itself, as this node received it.
   EXPORTER_CHECKS          default node_pay,index,stations (liveness is opt-in): which checks run
                            (a second chain's node with no backend or bonds yet
                            runs liveness only; a check left out is not served,
@@ -124,6 +126,8 @@ _PEER_ID = re.compile(r"^12D3KooW[1-9A-HJ-NP-Za-km-z]{44}$")
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 _PEER_STATUS = re.compile(r"P2P peer (12D3KooW[1-9A-HJ-NP-Za-km-z]{44}) chain status: "
                           r"height=([0-9]{1,18}) tip=([0-9a-f]{64}) state_root=([0-9a-f]{64})\s*$")
+_OWN_BLOCK = re.compile(r"Accepted P2P block height=([0-9]{1,18}) hash=(?:0x)?([0-9a-f]{64}) txs=[0-9]+ transitions=[0-9]+ "
+                        r"state_root=([0-9a-f]{64})\s*$")
 LOKI_URL = os.environ.get("LOKI_URL", "http://loki:3100").rstrip("/")
 REPORT_WINDOW_SECS = 1800   # log read per poll; a producer unheard for this long reads as "at least" this old
 REPORT_MAX_LINES = 1000
@@ -822,11 +826,15 @@ class Exporter:
         return out
 
     # -- what the other producers report about themselves ----------------------------------------------
-    def read_producer_reports(self) -> dict[str, dict[int, tuple[float, str, str]]]:
-        """alias -> height -> (time received, block hash, state root), the newest report per height."""
+    def read_producer_reports(self) -> tuple[dict[str, dict[int, tuple[float, str, str]]], dict[int, tuple[float, str, str]]]:
+        """(alias -> height -> (time, block hash, state root), and the same for this node's own blocks), newest line per height.
+
+        No node route returns the state root of a past block. The node logs the root it computed itself for every
+        block it takes from a peer. It logs none for the blocks it makes, so those heights have no own root.
+        """
         aliases = {peer: alias for alias, peer in self.producer_peers}
         now = self.clock()
-        query = '{compose_service="wrfcoin-node"} |= "chain status: height=" |~ "%s"' % "|".join(aliases)
+        query = '{compose_service="wrfcoin-node"} |~ "P2P peer (%s) chain status: height=|Accepted P2P block height="' % "|".join(aliases)
         params = urllib.parse.urlencode({"query": query, "start": int((now - REPORT_WINDOW_SECS) * 1e9), "end": int(now * 1e9),
                                          "limit": REPORT_MAX_LINES, "direction": "backward"})
         try:
@@ -837,22 +845,28 @@ class Exporter:
         if not isinstance(data, dict) or data.get("resultType") != "streams" or not isinstance(data.get("result"), list):
             raise CollectError(f"log store answered {status}")
         reports: dict[str, dict[int, tuple[float, str, str]]] = {alias: {} for alias, _ in self.producer_peers}
+        own: dict[int, tuple[float, str, str]] = {}
         for stream in data["result"]:
             for stamp, line in stream.get("values") or []:
-                found = _PEER_STATUS.search(_ANSI.sub("", str(line)))
-                alias = aliases.get(found[1]) if found else None
-                if alias is None:
-                    continue
-                at, height = int(stamp) / 1e9, int(found[2])
-                if height not in reports[alias] or at > reports[alias][height][0]:
-                    reports[alias][height] = (at, found[3], found[4])
-        return reports
+                text = _ANSI.sub("", str(line))
+                found = _PEER_STATUS.search(text)
+                if found:
+                    into, (height, block_hash, root) = reports.get(aliases.get(found[1], "")), found.groups()[1:]
+                else:
+                    found = _OWN_BLOCK.search(text)
+                    if not found:
+                        continue
+                    into, (height, block_hash, root) = own, found.groups()
+                at, height = int(stamp) / 1e9, int(height)
+                if into is not None and (height not in into or at > into[height][0]):
+                    into[height] = (at, block_hash, root)
+        return reports, own
 
     def collect_producer_reports(self, _token: str) -> list[str]:
         if not self.producer_peers or not self.live_blocks:
             raise CollectError("producer list or this node's own blocks missing")
         now, tip = self.clock(), max(self.live_blocks)
-        reports = self.read_producer_reports()
+        reports, own_log = self.read_producer_reports()
         out = [metric("wrfcoin_producer_report_expected", len(self.producer_peers))]
         fresh = {}
         for alias, _ in self.producer_peers:
@@ -867,10 +881,16 @@ class Exporter:
                 fresh[alias] = {h: report for h, report in seen.items() if h <= height}
                 out.append(metric("wrfcoin_producer_report_height", height, labels))
                 out.append(metric("wrfcoin_producer_report_behind_blocks", max(0, tip - height), labels))
-        # This node's own view, at the heights the liveness check already read.
-        own = {h: (now, block[0].removeprefix("0x").lower(), self.live_roots.get(h) or "0" * 64) for h, block in self.live_blocks.items()}
+        # This node's own view, at the heights the liveness check already read. Its root comes from its log line for
+        # exactly that block (or from the block, should a later node put it there), else it is unknown.
+        own = {}
+        for h, block in self.live_blocks.items():
+            block_hash = block[0].removeprefix("0x").lower()
+            logged = own_log.get(h)
+            root = self.live_roots.get(h) or (logged[2] if logged and logged[1] == block_hash else "0" * 64)
+            own[h] = (now, block_hash, root)
+        known = lambda view, h: int(view[h][2], 16) != 0
         views = {self.producer_local: own, **fresh}
-        compared = {alias: 0 for alias, _ in self.producer_peers}
         names = list(views)
         for i, a in enumerate(names):
             for b in names[i + 1:]:
@@ -879,16 +899,20 @@ class Exporter:
                     continue
                 # Only the newest shared height counts: a one-block race is settled at the next
                 # one, a real split is not. Being behind is never a disagreement.
-                (_, hash_a, root_a), (_, hash_b, root_b) = views[a][max(common)], views[b][max(common)]
-                roots_known = int(root_a, 16) != 0 and int(root_b, 16) != 0
                 pair = {"producer": a, "other": b}
-                out.append(metric("wrfcoin_producer_report_block_mismatch", int(hash_a != hash_b), pair))
-                if not roots_known:
-                    continue   # one side sent no state root: no verdict, and the producer stays "not comparable"
-                out.append(metric("wrfcoin_producer_report_state_mismatch", int(root_a != root_b), pair))
-                for alias in (a, b):
-                    if alias in compared:
-                        compared[alias] = 1
+                newest = max(common)
+                out.append(metric("wrfcoin_producer_report_block_mismatch", int(views[a][newest][1] != views[b][newest][1]), pair))
+                # The same for the state, at the newest shared height where both roots are known. None: no verdict.
+                rooted = max((h for h in common if known(views[a], h) and known(views[b], h)), default=None)
+                if rooted is not None:
+                    out.append(metric("wrfcoin_producer_report_state_mismatch", int(views[a][rooted][2] != views[b][rooted][2]), pair))
+        # Comparable depends on that producer and this node alone, never on another producer being up: at the newest
+        # height whose block this node also has, it sent a state root.
+        compared = {}
+        for alias, _ in self.producer_peers:
+            shared = max((h for h in fresh.get(alias, {}) if h in own), default=None)
+            compared[alias] = int(shared is not None and known(fresh[alias], shared))
+        out.append(metric("wrfcoin_producer_report_own_roots", sum(known(own, h) for h in own)))
         out.extend(metric("wrfcoin_producer_report_comparable", ok, {"producer": alias}) for alias, ok in compared.items())
         return out
 
