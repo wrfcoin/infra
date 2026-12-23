@@ -20,6 +20,8 @@ const T0 = 1_800_000_000;
 const KEY_FILE = '/run/secrets/test-only-placeholder.key';
 const MAINNET_BLOCK_ONE = '/run/station-registrar/mainnet-block-one.json';
 const HSM_MODULE = '/usr/lib/softhsm/libsofthsm2.so';
+const GOVERNANCE_KEY = '61'.repeat(32);
+const REGISTRAR_KEY = '71'.repeat(32);
 const MAINNET_HSM_ENV = {
   WRFCOIN_CHAIN_ID: '111',
   WRFCOIN_NETWORK_ID: 'mainnet',
@@ -40,7 +42,7 @@ function validateRegistrarSignClapArgs(args) {
     '--row-file', '--chain-id', '--network-id', '--genesis-hash', '--expected-nonce',
     '--key-file', '--mainnet-block-one',
     '--pkcs11-module', '--token-label', '--key-label', '--pin-env',
-    '--submitted-at', '--out',
+    '--submitted-at', '--out', '--allowlist',
   ]);
   const BOOL_FLAGS = new Set(['--check', '--web']);
   const seen = new Map();
@@ -70,6 +72,7 @@ function validateRegistrarSignClapArgs(args) {
   } else {
     assert.ok(seen.has('--submitted-at'), 'clap requires --submitted-at unless --check');
     assert.ok(seen.has('--out'), 'clap requires --out unless --check');
+    assert.equal(seen.get('--allowlist'), GOVERNANCE_KEY, 'core4 needs the governance keys to sign');
   }
   if (seen.has('--key-file')) {
     for (const hsmFlag of HSM_FLAGS) {
@@ -187,10 +190,22 @@ function fakeNode() {
   return { chain, node };
 }
 
+// Stands in for core4 `station registrar-keys`: refuses a registrar key on the list.
+function registrarKeysAnswer(args) {
+  const list = args[args.indexOf('--allowlist') + 1].split(',');
+  if (list.includes(REGISTRAR_KEY)) return { ok: false, message: 'a registrar key must never be a governance key' };
+  return { ok: true, data: { registrar_keys: [REGISTRAR_KEY], governance_keys: list } };
+}
+
+// `calls` are the registrar-sign calls, `keyCalls` the registrar-keys ones.
 function fakeCli() {
   const calls = [];
-  const cli = { calls, refuseCheck: null, failSign: false, answer: null };
+  const cli = { calls, keyCalls: [], refuseCheck: null, failSign: false, answer: null, keysAnswer: registrarKeysAnswer };
   cli.run = async (args) => {
+    if (args[1] === 'registrar-keys') {
+      cli.keyCalls.push(args);
+      return cli.keysAnswer(args);
+    }
     calls.push(args);
     const flag = (name) => args[args.indexOf(name) + 1];
     const file = flag('--row-file');
@@ -221,6 +236,7 @@ function setup(env = {}) {
     WRFCOIN_NETWORK_ID: 'testnet',
     STATION_REGISTRAR_GENESIS_HASH: 'ab'.repeat(32),
     STATION_REGISTRAR_KEY_FILE: KEY_FILE,
+    STATION_REGISTRAR_GOVERNANCE_KEYS: GOVERNANCE_KEY,
     STATION_REGISTRAR_STATE_FILE: path.join(dir, 'state.json'),
     STATION_REGISTRAR_NODE_TOKEN: 'test-token-not-real',
     STATION_REGISTRAR_IP_SALT: 'test-salt-0123456789',
@@ -315,6 +331,10 @@ test('mainnet opt-in preserves opaque chain id 111 end-to-end through owner proo
   };
   const cliCalls = [];
   const mainnetCli = async (args) => {
+    if (args[1] === 'registrar-keys') {
+      assert.equal(args[args.indexOf('--mainnet-block-one') + 1], MAINNET_BLOCK_ONE);
+      return registrarKeysAnswer(args);
+    }
     cliCalls.push(args);
     const parsed = validateRegistrarSignClapArgs(args);
     const r = JSON.parse(fs.readFileSync(parsed.get('--row-file'), 'utf8'));
@@ -388,7 +408,8 @@ test('mainnet binds the node to the configured first block before admitting a ph
     key.privateKey).toString('hex');
   const body = row(ownerAddr, { station_id: stationId, owner_pubkey: key.pubkey, owner_signature: sig });
   let calls = 0;
-  const svc = createService({ config: s.config, store: s.store, node, runCli: () => { calls += 1; },
+  const svc = createService({ config: s.config, store: s.store, node, 
+    runCli: async (args) => { if (args[1] === 'registrar-keys') return registrarKeysAnswer(args); calls += 1; },
     now: () => s.clock.now, log: () => {} });
   await withServer(svc, async (base) => {
     for (const change of [{ genesis_hash: 'bc'.repeat(32) }, { genesis_hash: undefined },
@@ -1782,10 +1803,11 @@ async function getHealth(base) {
 test('GET /health tracks last release tick and answers 503 when ticks go stale', async () => {
   const s = setup({ STATION_REGISTRAR_TICK_SECONDS: '30' });
   await withServer(s.service, async (base) => {
-    // Within startup grace (default maxTickAgeSeconds = max(30 * 3, 90) = 90): 200.
+    // Within startup grace (default maxTickAgeSeconds = max(30 * 3, 90) = 90) the
+    // missing tick is no fault, but the keys are not checked yet: 503.
     let h = await getHealth(base);
-    assert.equal(h.status, 200);
-    assert.equal(h.body.ok, true);
+    assert.equal(h.status, 503);
+    assert.equal(h.body.governanceKeys, 'unchecked');
     assert.equal(h.body.stale, false);
     assert.equal(h.body.maxTickAgeSeconds, 90);
     assert.equal(h.body.lastTickAt, null);
@@ -1896,6 +1918,7 @@ test('mainnet requires block-one + PKCS#11 HSM config, forwards PIN env safely, 
   // 1. Missing block-one or HSM config on mainnet fails both validateStartupConfig and configured().
   for (const [override, pattern] of [
     [{ STATION_REGISTRAR_MAINNET_BLOCK_ONE: '' }, /STATION_REGISTRAR_MAINNET_BLOCK_ONE/],
+    [{ STATION_REGISTRAR_GOVERNANCE_KEYS: '' }, /STATION_REGISTRAR_GOVERNANCE_KEYS/],
     [{ STATION_REGISTRAR_PKCS11_MODULE: '' }, /STATION_REGISTRAR_PKCS11_MODULE/],
     [{ STATION_REGISTRAR_HSM_TOKEN_LABEL: '' }, /STATION_REGISTRAR_HSM_TOKEN_LABEL/],
     [{ STATION_REGISTRAR_HSM_KEY_LABEL: '' }, /STATION_REGISTRAR_HSM_KEY_LABEL/],
@@ -1988,5 +2011,103 @@ test('mainnet requires block-one + PKCS#11 HSM config, forwards PIN env safely, 
     for (const field of ['pub pkcs11_module', 'pub token_label', 'pub key_label', 'pub pin_env']) {
       assert.ok(hsmSrc.includes(field), `core4 hsm_args.rs missing ${field}`);
     }
+  }
+});
+
+// Refused from the start, on both routes, and nothing is stored or signed.
+async function assertRefusesEverything(s) {
+  await withServer(s.service, async (base) => {
+    for (const r of [await post(base, row()), await postWeb(base, webBody(webRow()))]) {
+      assert.equal(r.status, 503);
+      assert.equal(r.body.error.code, 'REGISTRAR_UNAVAILABLE');
+    }
+    assert.equal((await getHealth(base)).status, 503);
+    await s.service.tick();
+    const h = await getHealth(base);
+    assert.equal(h.status, 503);
+    assert.equal(h.body.ok, false);
+    assert.notEqual(h.body.governanceKeys, 'ok');
+    assert.equal((await post(base, row())).status, 503);
+  });
+  assert.equal(s.store.snapshot().length, 0);
+  assert.equal(s.cli.calls.length, 0);
+}
+
+for (const [name, value] of [
+  ['missing', undefined],
+  ['empty', ' , '],
+  ['mistyped', GOVERNANCE_KEY.slice(1)],
+  ['partly mistyped', `${GOVERNANCE_KEY},${GOVERNANCE_KEY}0`],
+]) {
+  test(`governance keys ${name}: nothing is accepted and /health is not green`, async () => {
+    const s = setup({ ...WEB_ON, STATION_REGISTRAR_GOVERNANCE_KEYS: value });
+    assert.equal(s.service.configured(), false);
+    await assertRefusesEverything(s);
+    assert.equal(s.cli.keyCalls.length, 0);
+  });
+}
+
+test('a registrar key on the governance list: nothing is accepted and /health is not green', async () => {
+  const s = setup({ ...WEB_ON, STATION_REGISTRAR_GOVERNANCE_KEYS: `${GOVERNANCE_KEY},${REGISTRAR_KEY.toUpperCase()}` });
+  await assertRefusesEverything(s);
+  // One check for the first requests, one per release step; no request repeats a refused one.
+  assert.equal(s.cli.keyCalls.length, 2);
+  assert.deepEqual(await s.service.tick(), { action: 'wait', reason: 'governance-keys' });
+});
+
+test('a key check answer that shows no usable registrar key counts as refused', async () => {
+  for (const answer of [
+    { ok: true, data: {} },
+    { ok: true, data: { registrar_keys: [] } },
+    { ok: true, data: { registrar_keys: [GOVERNANCE_KEY] } },
+    { ok: false, message: 'CLI output unreadable' },
+  ]) {
+    const s = setup(WEB_ON);
+    s.cli.keysAnswer = () => answer;
+    await assertRefusesEverything(s);
+  }
+});
+
+test('a held request is not signed while the key check fails, and goes on once it passes', async () => {
+  const s = setup();
+  const body = row();
+  await withServer(s.service, async (base) => assert.equal((await post(base, body)).status, 202));
+  s.clock.now += (policy.DAY_SECONDS + 1) * 1000;
+  // A new process over the same records.
+  const cli = fakeCli();
+  cli.keysAnswer = () => ({ ok: false, message: 'refused' });
+  const { chain, node } = fakeNode();
+  const service = createService({ config: s.config, store: s.store, runCli: cli.run, node, now: () => s.clock.now });
+  assert.deepEqual(await service.tick(), { action: 'wait', reason: 'governance-keys' });
+  assert.equal(s.store.snapshot()[0].status, 'held');
+  assert.equal(chain.posts.length + cli.calls.length, 0);
+  cli.keysAnswer = registrarKeysAnswer;
+  assert.equal((await service.tick()).action, 'submitted');
+  await withServer(service, async (base) => assert.equal((await getHealth(base)).status, 200));
+  await service.tick();
+  assert.equal(cli.keyCalls.length, 2, 'a pass is kept');
+});
+
+test('the log says why signing failed, and never quotes the row', async (t) => {
+  const logged = [];
+  t.mock.method(console, 'error', (...parts) => logged.push(parts.join(' ')));
+  const body = row();
+  const secrets = [body.station_id, body.owner_address, '37.7', 'test-token-not-real'];
+  for (const [message, expected] of [
+    ['this key is a governance key; the registrar signer never signs with one', 'this key is a governance key'],
+    [`the row is not a registrar row: ${secrets.join(' ')}`, 'another reason'],
+    [`no governance allowlist ${secrets.join(' ')}`, 'no governance allowlist'],
+  ]) {
+    const s = setup();
+    await withServer(s.service, async (base) => assert.equal((await post(base, body)).status, 202));
+    s.clock.now += (policy.DAY_SECONDS + 1) * 1000;
+    const run = s.cli.run;
+    const service = createService({ config: s.config, store: s.store, node: fakeNode().node, now: () => s.clock.now,
+      runCli: async (args) => (args.includes('--out') ? { ok: false, message } : run(args)) });
+    logged.length = 0;
+    assert.equal((await service.tick()).action, 'review');
+    assert.equal(logged.length, 1);
+    assert.ok(logged[0].includes(`signing failed: ${expected}`), logged[0]);
+    for (const secret of secrets) assert.ok(!logged[0].includes(secret), logged[0]);
   }
 });

@@ -73,6 +73,13 @@ function int(value, fallback, min, max) {
   return Number.isSafeInteger(n) && n >= min && n <= max ? n : fallback;
 }
 
+// The governance public keys (hex, comma-separated), lowercase. One entry that
+// is not a key makes the whole list unusable: a mistyped key matches nothing.
+function publicKeyList(value) {
+  const keys = (value || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+  return keys.every((key) => HEX64.test(key)) ? keys : [];
+}
+
 function loadConfig(env = process.env) {
   return {
     enabled: env.STATION_REGISTRAR_ENABLED === 'true',
@@ -82,6 +89,7 @@ function loadConfig(env = process.env) {
     allowMainnet: env.STATION_REGISTRAR_ALLOW_MAINNET === 'true',
     genesisHash: (env.STATION_REGISTRAR_GENESIS_HASH || '').toLowerCase(),
     mainnetBlockOne: (env.STATION_REGISTRAR_MAINNET_BLOCK_ONE || '').trim(),
+    governanceKeys: publicKeyList(env.STATION_REGISTRAR_GOVERNANCE_KEYS),
     cli: env.STATION_REGISTRAR_CLI || 'wrfcoin',
     keyFile: env.STATION_REGISTRAR_KEY_FILE || '',
     hsmModule: (env.STATION_REGISTRAR_PKCS11_MODULE || '').trim(),
@@ -209,6 +217,27 @@ function parseCliOutput(stdout) {
   return { ok: false, message: typeof message === 'string' ? message.slice(0, 300) : 'CLI refused' };
 }
 
+// Why signing failed, for the log. The CLI's own text can quote the row (a
+// station id, an address, a position), so only these fixed phrases are written.
+const SIGN_FAILURES = [
+  'no governance allowlist',
+  'governance allowlist:',
+  'this key is a governance key',
+  'not a station registrar key pinned',
+  'does not match block-one',
+  'pins no station registrar key',
+  'PIN LOGIN FAILED',
+  'PKCS#11',
+  'cannot write artifact',
+  'CLI output unreadable',
+];
+
+function signFailure(result) {
+  if (result.ok) return 'unexpected answer';
+  return SIGN_FAILURES.find((phrase) => String(result.message).includes(phrase))
+    || 'another reason; run the CLI by hand to see it';
+}
+
 function createCliRunner(cli, { timeoutMs = 60000, extraEnv = [] } = {}) {
   return (args) => new Promise((resolve) => {
     execFile(cli, ['--json', ...args], { env: cliEnv(process.env, extraEnv), timeout: timeoutMs, maxBuffer: 512 * 1024 }, (error, stdout) => {
@@ -322,7 +351,54 @@ function createService({
       : Boolean(config.keyFile);
     return Boolean(chainIdAllowed && networkAllowed && HEX64.test(config.genesisHash)
       && signerAllowed && config.stateFile && config.nodeToken && config.ipSalt.length >= 16
-      && config.trustedProxies.length > 0);
+      && config.trustedProxies.length > 0 && config.governanceKeys.length > 0);
+  }
+
+  // The CLI compares this chain's registrar keys with the governance keys: a
+  // registrar key must never be one of them. It reads no private key. Nothing
+  // is accepted or signed until it has passed. Neither side changes while this
+  // process runs, so a pass is kept; after a refusal the release loop asks
+  // again, requests do not.
+  let keyCheck = 'unchecked';
+  let keyCheckRun = null;
+
+  function checkKeys({ retry = false } = {}) {
+    if (keyCheck === 'ok' || (keyCheck === 'refused' && !retry)) return Promise.resolve(keyCheck === 'ok');
+    if (!keyCheckRun) {
+      keyCheckRun = runKeyCheck().finally(() => { keyCheckRun = null; });
+    }
+    return keyCheckRun;
+  }
+
+  async function runKeyCheck() {
+    const args = ['station', 'registrar-keys', '--chain-id', config.chainId, '--network-id', config.networkId,
+      '--genesis-hash', config.genesisHash, ...allowlistArgs()];
+    if (config.networkId === 'mainnet') args.push('--mainnet-block-one', config.mainnetBlockOne);
+    let result;
+    try {
+      result = await runCli(args);
+    } catch (_error) {
+      result = { ok: false, message: 'CLI failed' };
+    }
+    const keys = result.ok ? result.data?.registrar_keys : null;
+    const passed = Array.isArray(keys) && keys.length > 0
+      && keys.every((key) => HEX64.test(key) && !config.governanceKeys.includes(key));
+    keyCheck = passed ? 'ok' : 'refused';
+    if (!passed) {
+      // This command gets no request data, so its text is safe to log.
+      console.error('[station-registrar] key check refused:', result.ok ? 'unexpected answer' : result.message);
+    }
+    return passed;
+  }
+
+  function allowlistArgs() {
+    return ['--allowlist', config.governanceKeys.join(',')];
+  }
+
+  async function assertKeysChecked() {
+    if (!await checkKeys()) {
+      throw new RegistrarError(503, 'REGISTRAR_UNAVAILABLE', 'Station registration is not configured');
+    }
   }
 
   function unavailable(message) {
@@ -552,9 +628,10 @@ function createService({
         '--token-label', config.hsmTokenLabel,
         '--key-label', config.hsmKeyLabel,
         '--pin-env', config.hsmPinEnv,
+        ...allowlistArgs(),
       ];
     }
-    return ['--key-file', config.keyFile];
+    return ['--key-file', config.keyFile, ...allowlistArgs()];
   }
 
   // Keyless: the CLI checks the owner proof and the registrar shape exactly as
@@ -593,6 +670,7 @@ function createService({
   async function request(body, address) {
     if (stopped()) throw new RegistrarError(503, 'REGISTRAR_STOPPED', 'Station registration is paused');
     if (!configured()) throw new RegistrarError(503, 'REGISTRAR_UNAVAILABLE', 'Station registration is not configured');
+    await assertKeysChecked();
     if (!address) throw new RegistrarError(400, 'CLIENT_ADDRESS_UNKNOWN', 'The service could not tell where the request came from');
     const refusal = policy.shapeRefusal(body);
     if (refusal) throw new RegistrarError(422, 'REGISTRATION_REFUSED', refusal);
@@ -641,6 +719,7 @@ function createService({
     if (!given || !crypto.timingSafeEqual(given, expected)) {
       throw new RegistrarError(403, 'REQUEST_NOT_AUTHENTICATED', 'Website requests come from the backend only');
     }
+    await assertKeysChecked();
     if (!address) throw new RegistrarError(400, 'CLIENT_ADDRESS_UNKNOWN', 'The service could not tell where the request came from');
     let body;
     try {
@@ -710,6 +789,7 @@ function createService({
       const transactionId = result.data?.transaction_id;
       if (!result.ok || result.data?.signed !== true || !HEX64.test(transactionId || '')
         || result.data?.station_id !== record.stationId) {
+        console.error('[station-registrar] signing failed:', signFailure(result));
         return { signed: false };
       }
       let artifact;
@@ -780,7 +860,7 @@ function createService({
   function recordTick(at, result) {
     const action = result && typeof result.action === 'string' ? result.action : 'unknown';
     const reason = result && typeof result.reason === 'string' ? result.reason : null;
-    const ok = action !== 'error' && !(action === 'wait' && reason === 'chain');
+    const ok = action !== 'error' && !(action === 'wait' && ['chain', 'governance-keys'].includes(reason));
     lastTick = { at, ok, action, reason };
     if (ok) lastOkTickAt = at;
   }
@@ -805,6 +885,7 @@ function createService({
   }
 
   async function runTick(at) {
+    if (!await checkKeys({ retry: true })) return { action: 'wait', reason: 'governance-keys' };
     await alertDailyTotal(at);
     let head;
     try {
@@ -952,13 +1033,19 @@ function createService({
     const referenceAt = lastOkTickAt !== null ? lastOkTickAt : startedAt;
     const okAgeSeconds = Math.max(0, at - referenceAt);
     const stale = active && okAgeSeconds > maxTickAgeSeconds;
+    // Without a checked list nothing is accepted or signed: never healthy,
+    // unless the service is off or paused on purpose.
+    const governanceKeys = config.governanceKeys.length === 0 ? 'missing-or-invalid' : keyCheck;
+    const keysBad = config.enabled && !isStopped
+      && (config.governanceKeys.length === 0 || (isConfigured && keyCheck !== 'ok'));
     return {
-      status: stale ? 503 : 200,
+      status: stale || keysBad ? 503 : 200,
       body: {
-        ok: !stale,
+        ok: !stale && !keysBad,
         enabled: config.enabled,
         stopped: isStopped,
         configured: isConfigured,
+        governanceKeys,
         webEnabled: config.webEnabled,
         stale,
         maxTickAgeSeconds,
@@ -1106,6 +1193,9 @@ function validateStartupConfig(config) {
     }
     if (!config.mainnetBlockOne) {
       throw new Error('STATION_REGISTRAR_MAINNET_BLOCK_ONE is required on mainnet (chain 111)');
+    }
+    if (config.governanceKeys.length === 0) {
+      throw new Error('STATION_REGISTRAR_GOVERNANCE_KEYS (64 hex, comma-separated) is required on mainnet (chain 111)');
     }
     if (!config.hsmModule || !config.hsmTokenLabel || !config.hsmKeyLabel || !isValidPinEnvName(config.hsmPinEnv)) {
       throw new Error('STATION_REGISTRAR_PKCS11_MODULE, STATION_REGISTRAR_HSM_TOKEN_LABEL, STATION_REGISTRAR_HSM_KEY_LABEL and a valid STATION_REGISTRAR_HSM_PIN_ENV are required on mainnet (chain 111)');

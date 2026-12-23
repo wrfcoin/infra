@@ -36,11 +36,12 @@ LABEL org.opencontainers.image.revision="$WRFCOIN_BUILD_REVISION" \
       org.wrfcoin.cli.sha256="$WRFCOIN_CLI_SHA256"
 
 COPY testnet/services/station-registrar/bin/wrfcoin /usr/local/bin/wrfcoin
-# Fail closed: no pin, a different binary, or a CLI without the registrar signer.
+# Fail closed: no pin, a different binary, or a CLI without the commands server.js calls.
 RUN test -n "$WRFCOIN_CLI_SHA256" || { echo "WRFCOIN_CLI_SHA256 is required"; exit 1; }; \
     echo "$WRFCOIN_CLI_SHA256  /usr/local/bin/wrfcoin" | sha256sum -c - && \
     chmod 0755 /usr/local/bin/wrfcoin && \
-    /usr/local/bin/wrfcoin station registrar-sign --help > /dev/null
+    /usr/local/bin/wrfcoin station registrar-keys --help > /dev/null && \
+    /usr/local/bin/wrfcoin station registrar-sign --help | grep -- --allowlist > /dev/null
 
 COPY --chown=wrfcoin:wrfcoin testnet/services/station-registrar/package.json testnet/services/station-registrar/server.js testnet/services/station-registrar/store.js testnet/services/station-registrar/policy.js ./
 

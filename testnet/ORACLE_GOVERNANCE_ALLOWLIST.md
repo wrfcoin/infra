@@ -79,6 +79,9 @@ to eliminate, reintroduced through `.env`.
 There is also nothing to protect: this is a public key. Rotation is a compose edit and a PR, which
 leaves an auditable trail — better than an untracked `.env` line on two hosts.
 
+Change `STATION_REGISTRAR_GOVERNANCE_KEYS` of `wrfcoin-station-registrar` in the same edit; its compose
+test fails when the two differ.
+
 ---
 
 ## 4. Activation — container RECREATION, not a reload

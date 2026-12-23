@@ -1229,6 +1229,10 @@ services:
       STATION_REGISTRAR_HSM_TOKEN_LABEL: ${STATION_REGISTRAR_HSM_TOKEN_LABEL:-}
       STATION_REGISTRAR_HSM_KEY_LABEL: ${STATION_REGISTRAR_HSM_KEY_LABEL:-}
       STATION_REGISTRAR_HSM_PIN_ENV: ${STATION_REGISTRAR_HSM_PIN_ENV:-}
+      # Required: the governance public keys, the same value the node gets as
+      # WRFCOIN_ORACLE_GOVERNANCE_PUBKEYS above. A registrar key must never be one of them.
+      # Missing or not usable = 503 and an unhealthy container.
+      STATION_REGISTRAR_GOVERNANCE_KEYS: "e7bec166ad446314d26fb7526bfa8cec1b363b438440262fb001f7b04b20bf00"
       STATION_REGISTRAR_NODE_URL: http://wrfcoin-node:8556
       # Node bearer for the station list and the station POST. Empty = 503.
       # It is the scoped WRFCOIN_REGISTRAR_TOKEN (the same value wrfcoin-node gets above).

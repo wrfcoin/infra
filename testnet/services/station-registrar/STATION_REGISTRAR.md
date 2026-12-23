@@ -123,6 +123,10 @@ are deleted after 30 days.
   token or salt.
 - The registrar key must never be added to `WRFCOIN_ORACLE_GOVERNANCE_PUBKEYS`
   or any other env list: that list also trusts upgrade notices.
+  `STATION_REGISTRAR_GOVERNANCE_KEYS` names those governance keys to this
+  service. It accepts and signs nothing until the CLI has confirmed that no
+  registrar key of this chain is among them, and it passes the list on with
+  every sign call.
 - What a stolen online key costs: up to 128 fake phone stations at most one a
   block (about 2.7 h to fill), phone class only, no effect on existing
   stations. The owner deactivates each with the governance key. Retiring the
@@ -131,12 +135,19 @@ are deleted after 30 days.
 
 ## The CLI contract this service calls
 
-`wrfcoin --json station registrar-sign --row-file <file> --chain-id <id>
+First, once per process: `wrfcoin --json station registrar-keys --chain-id
+<id> --network-id testnet --genesis-hash <block-1 hash> --allowlist <keys>`.
+No key read. Answers `{ok: true, data: {registrar_keys, governance_keys}}`, or
+`{ok: false}` when a registrar key is on the list or the build pins none. After
+a refusal every request gets 503 and the release loop asks again.
+
+Then `wrfcoin --json station registrar-sign --row-file <file> --chain-id <id>
 --network-id testnet --genesis-hash <block-1 hash> --expected-nonce 0`, then:
 
 - with `--check`: no key read. Answers `{ok: true, data: {station_id,
   owner_proof: "valid"}}` or `{ok: false, error: {message}}`.
-- with `--submitted-at <unix> --key-file <file> --out <file>`: signs one v2
+- with `--submitted-at <unix> --key-file <file>
+  --allowlist <keys> --out <file>`: signs one v2
   registration as the registrar key, refuses unless that key is pinned for the
   genesis, writes `{chain_id, network_id, submitted_at, transactions: [one]}`
   and answers `{ok: true, data: {signed: true, station_id, transaction_id,
@@ -159,6 +170,7 @@ nothing (fail closed).
 | `WRFCOIN_CHAIN_ID`, `WRFCOIN_NETWORK_ID` | required; network must be `testnet` (or `mainnet` with `STATION_REGISTRAR_ALLOW_MAINNET=true` and chain id `111`) |
 | `STATION_REGISTRAR_GENESIS_HASH` | required, the chain's published block-1 hash (64 hex) |
 | `STATION_REGISTRAR_MAINNET_BLOCK_ONE` | **required on `mainnet` / chain `111`** (path to public full block-one JSON, verified against `STATION_REGISTRAR_GENESIS_HASH`); ignored on `testnet` |
+| `STATION_REGISTRAR_GOVERNANCE_KEYS` | required: the governance public keys (64 hex, comma-separated), the same value as the node's `WRFCOIN_ORACLE_GOVERNANCE_PUBKEYS`. Missing, empty or mistyped answers 503 and `/health` is not green; on `mainnet` the service does not start. Compose sets it |
 | `STATION_REGISTRAR_KEY_FILE` | required on `testnet` (path only; never used on `mainnet`) |
 | `STATION_REGISTRAR_PKCS11_MODULE`, `STATION_REGISTRAR_HSM_TOKEN_LABEL`, `STATION_REGISTRAR_HSM_KEY_LABEL`, `STATION_REGISTRAR_HSM_PIN_ENV` | **required on `mainnet` / chain `111`** for PKCS#11 HSM signing (`--pkcs11-module`, `--token-label`, `--key-label`, `--pin-env`; default PIN env name `WRFCOIN_HSM_PIN`; PIN value is forwarded only via that named env var and never logged); ignored on `testnet` |
 | `STATION_REGISTRAR_STATE_FILE` | required when enabled |
@@ -235,8 +247,8 @@ only, so the service always sees the backend at `10.251.0.20` and can trust its 
    `testnet/services/station-registrar/bin/wrfcoin`; that directory is
    git-ignored.
 2. Build with `STATION_REGISTRAR_CLI_SHA256=<sha256 of that file>`. The build
-   refuses a missing or different hash and checks that the binary has
-   `station registrar-sign`.
+   refuses a missing or different hash, and a binary without `station
+   registrar-keys` or `registrar-sign --allowlist`.
 3. Key: the online seed file `registrar-online.key` (64 hex), owned by uid
    1001, mode 0600, in a host directory named by `STATION_REGISTRAR_KEY_DIR`,
    mounted read-only at `/run/station-registrar`. A missing directory or file
@@ -282,6 +294,11 @@ The container runs read-only, no capabilities, `/tmp` tmpfs only.
 HTTP `503` (`ok: false, stale: true`) once an enabled, configured, unpaused registrar
 goes longer than `maxTickAgeSeconds` without a healthy tick. A stop file (`stopped: true`)
 still answers `200` because it is a chosen pause, not an outage.
+
+`governanceKeys` in the answer is `ok`, `unchecked`, `refused` or
+`missing-or-invalid`. Anything but `ok` is a `503` while the service is on
+(`lastTickReason: "governance-keys"`). Correct the setting and recreate the
+container; the log has the CLI's reason.
 
 - **Do not restart the registrar during a node outage.** When the node is down or
   unreachable, `/health` reports `lastTickOk: false, lastTickReason: "chain"` and flips
