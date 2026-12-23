@@ -62,6 +62,7 @@
 
 import public_onboarding.caddy
 import downloads.caddy
+import archive.caddy
 
 :8444 {
 	# Access log (infra#884), deliberately narrow.
@@ -101,11 +102,13 @@ import downloads.caddy
 	import report_only_csp
 	import sane_limits
 	import public_onboarding_limits
+	import public_archive_limits
 	encode gzip zstd
 
 	route {
 		import public_onboarding_api
 		import public_downloads
+		import public_archive
 		import disabled_wallet_secret_routes
 		handle {
 			reverse_proxy wrfcoin-testnet-frontend:5000 {

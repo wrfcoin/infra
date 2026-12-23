@@ -67,6 +67,7 @@ def edge(config: str, port: str, snippet: str, gate: str | None):
     with tempfile.TemporaryDirectory() as directory:
         target = Path(directory)
         shutil.copy(EDGE / "downloads.caddy", target / "downloads.caddy")
+        shutil.copy(EDGE / "archive.caddy", target / "archive.caddy")
         (target / "Caddyfile").write_text(config)
         (target / "public_onboarding.caddy").write_text(snippet)
         options = ["-e", "ACME_EMAIL=local@example.invalid"]
