@@ -23,7 +23,9 @@ This runbook wraps that end-to-end drill in a single bash entrypoint. It:
    volumes to a timestamped side location
 4. Restores from the fresh backup using the documented procedure
 5. Starts the stack, waits for `/readyz`
-6. Asserts height, tip, and state root match the pre-backup values
+6. Asserts by hash that the chain was restored: the same tip at the same height or, if
+   the node has already synced newer blocks, the old hash still at the old height. The
+   state root is reported, not asserted
 7. On success: prints exactly how to reclaim the side-location disk space
    (a manual step — the script never deletes the safety net)
 8. On failure: leaves the side-location volumes intact and prints the
@@ -128,7 +130,7 @@ The script exits `0` and prints `SUCCESS` only if **all** of these hold:
 [2026-04-04T14:19:50Z] waiting up to 600s for node /readyz...
 [2026-04-04T14:20:35Z] node is ready
 [2026-04-04T14:20:37Z] post-restore: height=1555 tip=0xabcd... state_root=0x1234...
-[2026-04-04T14:20:37Z] tip hash matches exactly
+[2026-04-04T14:20:37Z] restored chain — same: height 1555 and tip hash match
 [2026-04-04T14:20:37Z] === SUCCESS ===
 [2026-04-04T14:20:37Z] restore verification PASSED
 ...

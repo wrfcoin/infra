@@ -16,8 +16,9 @@
 #        --mode panic             docker compose kill    (SIGKILL — simulates
 #                                 a power loss / OOM kill / hard crash)
 #   4. Restart: docker compose up -d, wait for node /readyz
-#   5. Assert chain head is preserved (post height >= pre height; tip matches
-#      exactly when no new blocks were produced during the window)
+#   5. Assert the chain was kept, by hash: at the same height the same tip; if
+#      higher, the block at the old height must still have the old hash. It
+#      reports "same" or "advanced", and not which node produced newer blocks
 #   6. Scan the node log SINCE restart for WAL-replay / corruption / panic
 #      errors and fail if any are found
 #
@@ -42,6 +43,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 TESTNET_DIR="${TESTNET_DIR:-${REPO_ROOT}/testnet}"
+# shellcheck source=../../testnet/scripts/chain-head-compare.sh
+source "${REPO_ROOT}/testnet/scripts/chain-head-compare.sh"
 COMPOSE_FILE="${COMPOSE_FILE:-${TESTNET_DIR}/docker-compose.testnet.yml}"
 
 NODE_API="${NODE_API:-http://127.0.0.1:8556}"
@@ -213,8 +216,9 @@ main() {
   before_height="$(echo "${before_state}" | awk -F'|' '{print $1}')"
   before_tip="$(echo "${before_state}"    | awk -F'|' '{print $2}')"
   log "pre-shutdown: height=${before_height:-<n/a>} tip=${before_tip:-<n/a>}"
-  if [ -z "${before_height}" ]; then
-    err "failed to read chain height from ${NODE_API}/blockchain"
+  # Before anything is stopped: without both, the drill could not prove its result.
+  if [ -z "${before_height}" ] || [ -z "$(normal_hash "${before_tip}")" ]; then
+    err "failed to read chain height and tip hash from ${NODE_API}/blockchain; nothing was stopped"
     exit 1
   fi
 
@@ -254,26 +258,16 @@ main() {
   after_tip="$(echo "${after_state}"    | awk -F'|' '{print $2}')"
   log "post-restart: height=${after_height:-<n/a>} tip=${after_tip:-<n/a>}"
 
-  if [ -z "${after_height}" ]; then
-    err "failed to read chain height after restart — DRILL FAILED"
+  local at_old_height="" verdict
+  if [ "${after_height:-0}" != "${before_height}" ]; then
+    at_old_height="$(block_hash_at "${NODE_API}" "${before_height}")"
+  fi
+  if ! verdict="$(compare_chain_head "${before_height}" "${before_tip}" "${after_height}" "${after_tip}" "${at_old_height}")"; then
+    err "chain not proven kept — ${verdict} — DRILL FAILED"
     exit 1
   fi
-
-  local delta=$(( after_height - before_height ))
-  if [ "${delta}" -lt 0 ]; then
-    err "chain height REGRESSED: ${after_height} < ${before_height} (delta=${delta})"
-    err "this indicates chain-state loss across the restart — DRILL FAILED"
-    exit 1
-  fi
-  if [ "${delta}" -eq 0 ]; then
-    if [ -n "${before_tip}" ] && [ "${after_tip}" != "${before_tip}" ]; then
-      err "tip hash changed with no height change: ${before_tip} -> ${after_tip} — DRILL FAILED"
-      exit 1
-    fi
-    log "chain head preserved exactly (height=${after_height}, tip matches)"
-  else
-    log "chain advanced by ${delta} block(s) after restart — head preserved, node resumed producing"
-  fi
+  log "chain kept — ${verdict}"
+  log "produced by this node: not checked (newer blocks may come from other nodes)"
 
   # 5. WAL replay must be clean
   log "=== Scanning node log for WAL replay / corruption errors ==="
@@ -293,6 +287,7 @@ main() {
   log "  Mode:           ${MODE}"
   log "  Pre height/tip: ${before_height} / ${before_tip:-<n/a>}"
   log "  Post height/tip:${after_height} / ${after_tip:-<n/a>}"
+  log "  Chain:          ${verdict}"
   log "  WAL replay:     clean"
   log "  Full log:       ${LOG}"
   exit 0
