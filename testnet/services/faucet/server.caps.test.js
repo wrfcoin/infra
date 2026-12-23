@@ -275,8 +275,12 @@ async function boot() {
       body: JSON.stringify({ walletAddress: wallet }),
     });
     const text = await response.text();
+    const now = new Date();
     return {
       status: response.status,
+      // The wait to the next UTC day when this answer came: a slow machine
+      // must not turn the time until the assertion into a failure.
+      calendarWait: Math.max(1, Math.ceil((Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1) - now) / 1000)),
       retryAfter: response.headers.get('retry-after'),
       code: response.status === 200 ? 'OK' : JSON.parse(text).error.code,
       text,
@@ -331,11 +335,7 @@ function runScenario(body, extraEnv = {}) {
 
 const W = (n) => '0x' + String(n).repeat(40).slice(0, 40);
 // Seconds to the next 00:00:00Z from the calendar (minimum 1), as the faucet computes it.
-const untilUtcMidnight = () => {
-  const now = new Date();
-  return Math.max(1, Math.ceil((Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1) - now.getTime()) / 1000));
-};
-const nearCalendar = (value) => Math.abs(Number(value) - untilUtcMidnight()) <= 5;
+const nearCalendar = (answer) => Math.abs(Number(answer.retryAfter) - answer.calendarWait) <= 5;
 
 test('device and wallet daily caps hold independently; the cooldown expires; 429s carry Retry-After', () => {
   const out = runScenario(`
@@ -359,12 +359,12 @@ test('device and wallet daily caps hold independently; the cooldown expires; 429
   // a fresh wallet (the device cap is independent of the wallet cap).
   assert.equal(out.deviceCap.status, 429, out.deviceCap.text);
   assert.equal(out.deviceCap.code, 'DAILY_LIMIT_REACHED');
-  assert.ok(nearCalendar(out.deviceCap.retryAfter), out.deviceCap.retryAfter);
+  assert.ok(nearCalendar(out.deviceCap), out.deviceCap.retryAfter);
 
   // A fresh device cannot draw a wallet that is at its daily cap.
   assert.equal(out.walletCap.status, 429, out.walletCap.text);
   assert.equal(out.walletCap.code, 'DAILY_LIMIT_REACHED');
-  assert.ok(nearCalendar(out.walletCap.retryAfter), out.walletCap.retryAfter);
+  assert.ok(nearCalendar(out.walletCap), out.walletCap.retryAfter);
 
   // The two refusals are byte-identical bodies: nothing says which cap, and
   // nothing names another wallet or a spend figure.
@@ -476,7 +476,7 @@ for (const [mode, reason] of [
     assert.deepEqual(out.end.global, [amount]);
     // Retry-After: the calendar wait to the next UTC day, or the retained
     // cooldown if that is longer (here the 2 s test cooldown is shorter).
-    assert.ok(nearCalendar(retryAfter), `${retryAfter} vs ${untilUtcMidnight()}`);
+    assert.ok(nearCalendar(out.first), `${out.first.retryAfter} vs ${out.first.calendarWait}`);
   });
 }
 
