@@ -1,0 +1,12 @@
+[Unit]
+Description=Bring the WRFCoin second copies up to date once a day, as user %i
+
+[Timer]
+# After the first archive run of the day (03:30 UTC, at most 2 h 30 min). A missed day is made up for at the next start.
+OnCalendar=*-*-* 07:00:00 UTC
+Persistent=true
+RandomizedDelaySec=15min
+Unit=wrfcoin-second-copies@%i.service
+
+[Install]
+WantedBy=timers.target

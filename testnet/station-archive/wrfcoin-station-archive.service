@@ -7,7 +7,7 @@ Wants=network-online.target
 Type=oneshot
 # root, because it asks Docker for the private list.
 User=root
-ExecStart=/usr/bin/python3 -I /opt/wrfcoin-station-archive/4e54120de040b1718c8013723c4031c056c6a912/archive_daily.py /etc/wrfcoin-station-archive/settings.json
+ExecStart=/usr/bin/python3 -I /opt/wrfcoin-station-archive/1df5770a677bb6ac358189decdfb6103e3ca0db1/archive_daily.py /etc/wrfcoin-station-archive/settings.json
 # At most 1,200 reads at 10 a minute take two hours. The limit is hard; a cut-off day is thrown away.
 TimeoutStartSec=150min
 TimeoutStopSec=60

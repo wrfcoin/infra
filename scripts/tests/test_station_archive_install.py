@@ -23,8 +23,9 @@ SECRET = "do-not-show-this"
 
 class Host:
     def __init__(self, tmp):
-        self.kit, self.repo, self.root, self.log = tmp / "kit", tmp / "repo", tmp / "host", tmp / "calls"
+        self.kit, self.repo, self.root, self.log = tmp / "infra/kit", tmp / "repo", tmp / "host", tmp / "calls"
         shutil.copytree(SOURCE, self.kit, ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copy(SOURCE.parent / "timer_install.py", self.kit.parent)
         self.scripts = self.repo / "scripts"
         self.scripts.mkdir(parents=True)
         for name in SCRIPTS:

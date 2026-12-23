@@ -984,6 +984,41 @@ groups:
           summary: "The station archive rehearsal has not worked for 26+ hours"
           description: "Publishing is off and nothing is archived, so nothing is lost. See journalctl -u wrfcoin-station-archive.service before switching it on."
 
+  # Our second copies on another machine (testnet/second-copies/). That machine reports once a day, so silence is the
+  # alarm: a machine that is off, a job that is gone and a copy that is not good all look the same here. A copy that was
+  # never switched on has no series.
+  - name: second_copies
+    rules:
+      - alert: SecondCopyArchiveStale
+        expr: time() - wrfcoin_second_copy_last_good_timestamp_seconds{copy="archive"} > 172800
+        for: 15m
+        labels:
+          severity: critical
+          service: second-copy
+        annotations:
+          summary: "The second copy of the station archive has not been confirmed for 2 days"
+          description: "The machine that keeps it is off, its daily job stopped, or the copy is not good. There, see journalctl for wrfcoin-second-copies. If it says that a day changed, read testnet/second-copies/README.md before allowing it."
+
+      - alert: SecondCopyDatabaseStale
+        expr: time() - wrfcoin_second_copy_last_good_timestamp_seconds{copy="database"} > 172800
+        for: 15m
+        labels:
+          severity: critical
+          service: second-copy
+        annotations:
+          summary: "The second copy of the database has not been confirmed for 2 days"
+          description: "The machine that keeps it is off, its daily job stopped, or the newest copy is damaged or too old. There, see journalctl for wrfcoin-second-copies; here, check that a new locked copy is made every night (testnet/second-copy/README.md)."
+
+      - alert: SecondCopySignMissing
+        expr: present_over_time(wrfcoin_second_copies_sign_timestamp_seconds[7d]) unless wrfcoin_second_copies_sign_timestamp_seconds
+        for: 1h
+        labels:
+          severity: critical
+          service: second-copy
+        annotations:
+          summary: "The report about the second copies has disappeared"
+          description: "wrfcoin_second_copies.prom was deleted or cannot be read by node-exporter, so the two alerts about the second copies are blind. This stops by itself 7 days after the job was removed on purpose."
+
   # Container DNS canary (testnet/scripts/dns-canary.sh --textfile, from host cron every
   # 15 minutes, via node-exporter's textfile collector). A container whose Docker DNS
   # upstream died keeps resolving compose names but not outside ones. Two failed runs
