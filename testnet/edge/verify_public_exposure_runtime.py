@@ -1059,7 +1059,7 @@ def prove_frontend_csp_served(label: str, conf_text: str) -> None:
             path.chmod(0o644)
         try:
             run(
-                "docker", "run", "--pull", "never", "--rm", "-d", "--name", name, "--network", "bridge",
+                "docker", "run", "--rm", "-d", "--name", name, "--network", "bridge",
                 "--add-host", "wrfcoin-backend:127.0.0.1",
                 "-p", "127.0.0.1::5000",
                 "-v", f"{root / 'default.conf'}:/etc/nginx/conf.d/default.conf:ro",
