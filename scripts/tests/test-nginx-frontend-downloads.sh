@@ -18,6 +18,8 @@
 #   /no-such-route            200 SPA fallback (unchanged)
 #   /assets/missing.js        404 (a missing asset is not the SPA)
 #   no Location header names :5000
+#   every HTML page           Cache-Control: no-cache, once
+#   /assets/<file> on disk    a year, immutable; other files get no such header
 #
 # usage: test-nginx-frontend-downloads.sh [CONF]   (default: testnet/nginx-frontend.conf)
 set -uo pipefail
@@ -87,6 +89,20 @@ probe downloads_spa_deep_link /downloads/no-extension 200 spa-index
 probe spa_fallback /no-such-route 200 spa-index
 probe missing_asset /assets/missing.js 404
 probe real_asset /assets/app.js 200 'console.log'
+probe start_page / 200 spa-index
+probe index_file /index.html 200 spa-index
+
+# cache_is NAME WANT: every Cache-Control line the probe NAME got, joined with "|".
+cache_is() {
+  local got
+  got="$(tr -d '\r' < "$TMP/$1.hdr" | sed -n -E 's/^cache-control: *//Ip' | paste -sd'|')"
+  if [[ "$got" == "$2" ]]; then echo "  ok    $1 Cache-Control: ${got:-none}"; else fail "$1_cache" "$1 has Cache-Control '$got', expected '$2'"; fi
+}
+for html in start_page index_file downloads_bare downloads_slash downloads_spa_deep_link spa_fallback; do cache_is "$html" no-cache; done
+cache_is real_asset 'max-age=31536000|public, immutable'
+cache_is missing_asset ''
+cache_is downloads_manifest ''
+grep -qi '^content-security-policy:' "$TMP/start_page.hdr" || fail start_page_csp "the start page lost its Content-Security-Policy"
 
 if [[ ${#FAILED[@]} -gt 0 ]]; then
   echo "NGINX_DOWNLOADS=FAIL cases: ${FAILED[*]}" >&2
