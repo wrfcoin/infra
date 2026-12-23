@@ -1862,6 +1862,23 @@ PASSKEY_NOTIFICATION_CASES = (
     ("POST", f"{_NP}/x/../challenge", _JSON, 400),
 )
 
+# Official weather warnings: one decimal per coordinate and nothing finer, JSON writes, no login, no query.
+_AW = "/api/area-warnings"
+AREA_WARNING_CASES = (
+    ("GET", f"{_AW}/10.0,-140.1", (), 502),
+    ("POST", f"{_AW}/subscriptions", _JSON, 502),
+    ("POST", f"{_AW}/unsubscribe", _JSON, 502),
+    ("GET", f"{_AW}/10.04,-140.1", (), 404),
+    ("GET", f"{_AW}/10,-140", (), 404),
+    ("GET", f"{_AW}/10.0,-140.1?x=1", (), 404),
+    ("GET", f"{_AW}/subscriptions", (), 404),
+    ("POST", f"{_AW}/10.0,-140.1", _JSON, 404),
+    ("POST", f"{_AW}/subscriptions", (), 404),
+    ("POST", f"{_AW}/unsubscribe?x=1", _JSON, 404),
+    ("DELETE", f"{_AW}/subscriptions", _JSON, 404),
+    ("GET", f"{_AW}", (), 404),
+)
+
 # Account protections (core4 security_key_spend + send_allowlist; frontend#55): own-wallet reads and
 # owner-signed actions, wallet Bearer, lowercase address, exact paths, no query, JSON writes. The two
 # action POSTs are also counted by wallet_protection_actions (5/min), so these run 5 to an edge.
@@ -1961,9 +1978,9 @@ def prove_parity_reads(
     print(f"PASS [{label}] {switch}={gate_value!r}: {len(cases)} cases in {len(chunks)} edge(s)")
 
 
-def prove_weather_noaa_zone(label: str, config_text: str, container_port: str) -> None:
-    """S2b: the weather_noaa zone admits 10 reads per client per minute and then 429s, and spends
-    none of public_read's budget (a wallet read still answers afterwards)."""
+def prove_read_zone(label: str, config_text: str, container_port: str, zone: str, path: str, same: str, others: tuple[tuple[str, str, tuple[str, ...]], ...]) -> None:
+    """`zone` admits 10 reads of `path` per client per minute and then 429s, counts `same` with them, and
+    spends no other zone's budget: every request in `others` is still proxied afterwards."""
     name = f"wrf-edge-wz-{uuid.uuid4().hex[:10]}"
     with tempfile.TemporaryDirectory() as directory:
         caddy_dir = Path(directory)
@@ -1991,16 +2008,17 @@ def prove_weather_noaa_zone(label: str, config_text: str, container_port: str) -
                 time.sleep(0.2)
             else:
                 raise AssertionError(f"[{label}] edge did not come up")
-            codes = [status(mapped, f"{_C}/47.6,-122.3") for _ in range(11)]
+            codes = [status(mapped, path) for _ in range(11)]
             if codes[:10] != [502] * 10 or codes[10] != 429:
-                raise AssertionError(f"[{label}] weather_noaa must admit 10 then 429, got {codes}")
-            forecast = status(mapped, f"{_F}/47.6,-122.3?days=14")
-            if forecast != 429:
-                raise AssertionError(f"[{label}] current and forecast must share one budget, forecast got {forecast}")
-            other = status(mapped, "/api/governance/treasury")
-            if other != 502:
-                raise AssertionError(f"[{label}] weather_noaa must not spend public_read budget, got {other}")
-            print(f"PASS [{label}] weather_noaa admits 10 per minute then 429s: {codes}")
+                raise AssertionError(f"[{label}] {zone} must admit 10 then 429, got {codes}")
+            shared = status(mapped, same)
+            if shared != 429:
+                raise AssertionError(f"[{label}] {same} must share the {zone} budget, got {shared}")
+            for method, other, headers in others:
+                got = status(mapped, other, method, headers)
+                if got != 502:
+                    raise AssertionError(f"[{label}] {zone} must not spend the budget of {method} {other}, got {got}")
+            print(f"PASS [{label}] {zone} admits 10 per minute then 429s: {codes}")
         finally:
             subprocess.run(("docker", "rm", "-f", name), capture_output=True)
 
@@ -2121,7 +2139,14 @@ def main() -> None:
         prove_parity_reads(f"{label}-governance", text, port, "on", PARITY_GOVERNANCE_CASES, 24)
         prove_parity_reads(f"{label}-weather-gate", text, port, None, PARITY_WEATHER_CASES[:6], 8)
         prove_parity_reads(f"{label}-weather", text, port, "on", PARITY_WEATHER_CASES, 8)
-        prove_weather_noaa_zone(f"{label}-weather-zone", text, port)
+        prove_read_zone(
+            f"{label}-weather-zone", text, port, "weather_noaa", f"{_C}/47.6,-122.3", f"{_F}/47.6,-122.3?days=14",
+            (("GET", "/api/governance/treasury", ()),),
+        )
+        prove_read_zone(
+            f"{label}-area-warnings-zone", text, port, "area_warnings_read", f"{_AW}/10.0,-140.1", f"{_AW}/11.0,-140.1",
+            (("POST", "/api/notifications/unsubscribe", _JSON), ("POST", f"{_AW}/unsubscribe", _JSON), ("GET", f"{_C}/47.6,-122.3", ())),
+        )
         prove_parity_reads(f"{label}-forecasters-gate", text, port, None, FORECASTER_EXPLORER_CASES[:5], 24)
         prove_parity_reads(f"{label}-forecasters", text, port, "on", FORECASTER_EXPLORER_CASES, 24)
         prove_parity_reads(f"{label}-proof-card-gate", text, port, None, PROOF_CARD_CASES[:4], 16)
@@ -2141,6 +2166,8 @@ def main() -> None:
         prove_parity_reads(f"{label}-notifications", text, port, "on", NOTIFICATION_CASES, 8)
         prove_parity_reads(f"{label}-passkey-notifications-gate", text, port, None, PASSKEY_NOTIFICATION_CASES[:4], 8)
         prove_parity_reads(f"{label}-passkey-notifications", text, port, "on", PASSKEY_NOTIFICATION_CASES, 8)
+        prove_parity_reads(f"{label}-area-warnings-gate", text, port, None, AREA_WARNING_CASES[:3], 8)
+        prove_parity_reads(f"{label}-area-warnings", text, port, "on", AREA_WARNING_CASES, 8)
         prove_parity_reads(f"{label}-wallet-protections-gate", text, port, None, WALLET_PROTECTION_CASES[:4], 5)
         prove_parity_reads(f"{label}-wallet-protections", text, port, "on", WALLET_PROTECTION_CASES, 5)
         prove_parity_reads(f"{label}-calibration-gate", text, port, None, CALIBRATION_CASES[:2], 16)
