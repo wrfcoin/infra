@@ -182,6 +182,13 @@ for matcher in matchers:
                     + "notification subscription for a browser push endpoint or an ntfy topic, never an email or URL; "
                     "rate zone notify_write 10 per minute per IP"
                 )
+            # Official weather warnings: no login; the square is 0.1 degree, never finer.
+            if matcher["name"].startswith("public_area_warnings"):
+                auth = (
+                    "none; official weather warnings for a 0.1 degree square; "
+                    + ("a browser push endpoint (an ntfy topic only if the operator runs a server for it), never an email or URL; body at most 4 KiB; rate zone notify_write" if matcher["name"] != "public_area_warnings" else "rate zone area_warnings_read")
+                    + " 10 per minute per IP; backend 503 until AREA_WARNINGS_ENABLED=true"
+                )
             # Account protections & post-quantum key upgrades (core4 security_key_spend, send_allowlist, pq_hybrid_sig_v1).
             if matcher["name"] in (
                 "public_wallet_security_key_actions",

@@ -164,6 +164,13 @@ services:
       the body). The backend verifies the assertion itself (address derived from the P-256
       key, single-use nonce, UV flag, low-s ECDSA) and answers 503 until
       PAYOUT_NOTIFY_ENABLED=true. Same PUBLIC_READONLY_API=on gate.
+      Official weather warnings (backend area-warning-routes.ts) add GET
+      /api/area-warnings/<lat,lon, exactly one decimal each> and two JSON POSTs of at most 4 KiB,
+      /api/area-warnings/subscriptions and /api/area-warnings/unsubscribe, no query and no login:
+      a square plus a push endpoint or ntfy topic, never a finer position, email or URL. The GET
+      has its own area_warnings_read zone (10 per minute per IP), the POSTs are counted by
+      notify_write; the backend answers 503 until AREA_WARNINGS_ENABLED=true. Same
+      PUBLIC_READONLY_API=on gate.
       The station page's calibration badge adds GET
       /api/calibration-certificates/station/st_<12 lowercase hex> (public alias only, no query);
       the backend re-verifies the trust-root-signed certificate on every read and answers 404

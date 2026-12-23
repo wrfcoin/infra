@@ -389,6 +389,10 @@ EXPECTED = {
     "public_notifications_passkey_challenge": ("POST", "path /api/notifications/passkey/challenge", ("request_body {", "max_size 1024", "}", *BACKEND)),
     "public_notifications_passkey_subscribe": ("POST", "path /api/notifications/passkey/subscriptions", ("request_body {", "max_size 4096", "}", *BACKEND)),
     "public_notifications_passkey_unsubscribe": ("POST", "path /api/notifications/passkey/unsubscribe", ("request_body {", "max_size 4096", "}", *BACKEND)),
+    # Official weather warnings: a 0.1 degree square and nothing finer, no login, off in the backend by default.
+    "public_area_warnings": ("GET", r"path_regexp ^/api/area-warnings/-?[0-9]{1,2}\.[0-9],-?[0-9]{1,3}\.[0-9]$", BACKEND),
+    "public_area_warnings_subscribe": ("POST", "path /api/area-warnings/subscriptions", ("request_body {", "max_size 4096", "}", *BACKEND)),
+    "public_area_warnings_unsubscribe": ("POST", "path /api/area-warnings/unsubscribe", ("request_body {", "max_size 4096", "}", *BACKEND)),
     # Account protections (core4 security_key_spend + send_allowlist; frontend#55): own-wallet reads and
     # owner-signed actions, wallet Bearer, lowercase address, no query, JSON writes (32 KiB for up to two
     # WebAuthn assertions, 16 KiB for an allowlist action), wallet_protection_actions zone. Kept LAST.
@@ -489,6 +493,9 @@ GATED = frozenset({
     "public_notifications_passkey_challenge",
     "public_notifications_passkey_subscribe",
     "public_notifications_passkey_unsubscribe",
+    "public_area_warnings",
+    "public_area_warnings_subscribe",
+    "public_area_warnings_unsubscribe",
     "public_readonly_calibration_certificate",
     "public_readonly_station_ownership",
     "public_readonly_wallet_info",
@@ -547,6 +554,7 @@ BEARER_LOCK = {
 # JSON-body writes: the matcher also pins Content-Type (last directive).
 JSON_BODY = frozenset({"public_wallet_send", "public_wallet_send_passkey", "wolfram_reading_check", "public_notifications_subscribe", "public_forecast_check_submit", "public_challenges_write", "public_duels_write", "public_duel_record", "public_forecasts_draft", "public_forecasts_submit", "public_bucket_forecast", "public_bond_admission", "public_node_address_publish", "public_station_registrar_request", "public_notifications_unsubscribe",
     "public_notifications_passkey_challenge", "public_notifications_passkey_subscribe", "public_notifications_passkey_unsubscribe",
+    "public_area_warnings_subscribe", "public_area_warnings_unsubscribe",
     "public_wallet_security_key_actions", "public_wallet_send_allowlist_actions", "public_wallet_tagged_key_upgrade",
     "public_governance_advisory_actions", "station_owner_archive_consent_answer",
 })
@@ -651,6 +659,9 @@ READONLY_QUERY_LOCK = {
     "public_notifications_passkey_challenge": 'expression `{query} == ""`',
     "public_notifications_passkey_subscribe": 'expression `{query} == ""`',
     "public_notifications_passkey_unsubscribe": 'expression `{query} == ""`',
+    "public_area_warnings": 'expression `{query} == ""`',
+    "public_area_warnings_subscribe": 'expression `{query} == ""`',
+    "public_area_warnings_unsubscribe": 'expression `{query} == ""`',
     "public_readonly_calibration_certificate": 'expression `{query} == ""`',
     "public_readonly_station_ownership": 'expression `{query} == ""`',
     "public_readonly_wallet_info": 'expression `{query} == ""`',
@@ -914,7 +925,7 @@ def verify(root: Path = ROOT) -> None:
     # protection, not widening one. Note this pin fixes only the zone NAME set;
     # zone bodies are unpinned, so a change to those events/window/key values
     # would not fail this gate.
-    if zone_names != {"onboarding", "faucet_claim", "join_snapshot", "public_read", "station_owner_actions", "weather_noaa", "wallet_send", "wolfram_reading_check", "notify_write", "wallet_protection_actions", "forecast_write", "bond_admission", "node_address_write", "station_registrar_write", "governance_advisory_write", "station_archive_consent"}:
+    if zone_names != {"onboarding", "faucet_claim", "join_snapshot", "public_read", "station_owner_actions", "weather_noaa", "wallet_send", "wolfram_reading_check", "notify_write", "area_warnings_read", "wallet_protection_actions", "forecast_write", "bond_admission", "node_address_write", "station_registrar_write", "governance_advisory_write", "station_archive_consent"}:
         raise AssertionError(f"rate-limit zone set drifted: {sorted(zone_names)}")
     expected_zones = {
         "wallet_send": ["match {", "method POST", "path /api/wallet/send", "}", "key {client_ip}", "events 5", "window 1m"],
@@ -959,7 +970,17 @@ def verify(root: Path = ROOT) -> None:
         # backend#389: payout-notification writes, 10/min per client; plus the passkey-wallet routes.
         "notify_write": [
             "match {",
-            "path /api/notifications/subscriptions /api/notifications/subscriptions/* /api/notifications/unsubscribe /api/notifications/passkey/*",
+            "path /api/notifications/subscriptions /api/notifications/subscriptions/* /api/notifications/unsubscribe /api/notifications/passkey/* /api/area-warnings/subscriptions /api/area-warnings/unsubscribe",
+            "}",
+            "key {client_ip}",
+            "events 10",
+            "window 1m",
+        ],
+        # Official warnings for a forecast look-up: its own budget, never notify_write's.
+        "area_warnings_read": [
+            "match {",
+            "method GET",
+            "path /api/area-warnings/*",
             "}",
             "key {client_ip}",
             "events 10",
@@ -1840,7 +1861,11 @@ def self_test() -> None:
         ),
         "passkey notification routes dropped from notify_write": (
             "testnet/edge/public_onboarding.caddy",
-            lambda s: s.replace(" /api/notifications/unsubscribe /api/notifications/passkey/*\n", " /api/notifications/unsubscribe\n"),
+            lambda s: s.replace(" /api/notifications/unsubscribe /api/notifications/passkey/* /api/area-warnings/subscriptions /api/area-warnings/unsubscribe\n", " /api/notifications/unsubscribe /api/area-warnings/subscriptions /api/area-warnings/unsubscribe\n"),
+        ),
+        "area warning reads counted with notification writes": (
+            "testnet/edge/public_onboarding.caddy",
+            lambda s: s.replace("/api/area-warnings/subscriptions /api/area-warnings/unsubscribe\n", "/api/area-warnings/*\n"),
         ),
         "calibration certificate widened to any segment": (
             "testnet/edge/public_onboarding.caddy",
