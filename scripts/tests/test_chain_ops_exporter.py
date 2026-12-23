@@ -369,7 +369,7 @@ class ProducerReportsTest(unittest.TestCase):
 
     def test_fork_at_the_same_height(self):
         out = self.run_check(self.both(chain="b", root="e" * 64))
-        self.assertEqual((self.pair(out, "block"), self.pair(out, "state")), (1, 1))
+        self.assertEqual((self.pair(out, "block"), self.pair(out, "state")), (1, None))   # another block has another state: one verdict
 
     def test_two_other_producers_are_compared_at_a_height_this_node_lacks(self):
         out = self.run_check([self.line(PEER_WS, 202, 5, root="e" * 64), self.line(PEER_MANGO, 202, 5)])
@@ -443,6 +443,45 @@ class ProducerReportsTest(unittest.TestCase):
     def test_an_own_state_that_differs_from_both_is_named(self):
         out = self.run_check(self.both() + [self.own_line(200, root="e" * 64)], own_lines=False)
         self.assertEqual((self.pair(out, "state"), self.pair(out, "state", "n5", "mango"), self.pair(out, "state", "ws", "mango")), (1, 1, 0))
+
+    def age(self, out, alias="ws"):
+        return out[f'wrfcoin_producer_state_compared_age_seconds{{producer="{alias}"}}']
+
+    def test_without_own_roots_agreeing_producers_show_a_growing_gap(self):
+        out = self.run_check(self.both(), own_lines=False)
+        for alias in ("ws", "mango"):
+            self.assertEqual(out[f'wrfcoin_producer_report_comparable{{producer="{alias}"}}'], 1)
+            self.assertEqual(self.age(out, alias), exp.REPORT_WINDOW_SECS)
+        self.assertEqual(self.age(self.run_check(self.both())), 30)   # the older of the two lines counts
+
+    def test_roots_at_heights_that_never_meet_are_a_gap_until_they_do(self):
+        lines = [self.line(p, 200, 10) for p in (PEER_WS, PEER_MANGO)] + [self.own_line(199, ago=90)]
+        self.assertEqual(self.age(self.run_check(lines, own_lines=False)), exp.REPORT_WINDOW_SECS)
+        out = self.run_check(lines + [self.line(PEER_WS, 199, 88)], own_lines=False)
+        self.assertEqual((self.age(out), self.age(out, "mango")), (90, exp.REPORT_WINDOW_SECS))
+
+    def test_a_settled_fork_is_forgotten_even_if_the_next_own_root_is_unknown(self):
+        # at 199 ws was on another block; at 200, which this node made itself, it agrees again
+        lines = [self.line(PEER_WS, 199, 100, chain="b", root="e" * 64), self.line(PEER_WS, 200, 10),
+                 self.line(PEER_MANGO, 199, 100), self.line(PEER_MANGO, 200, 10), self.own_line(199, ago=100)]
+        for later in (0, 60, 120, 240):
+            out = self.run_check([[str(int(stamp) - int(later * 1e9)), text] for stamp, text in lines], own_lines=False)
+            self.assertEqual(self.pair(out, "block"), 0)
+            self.assertNotEqual(self.pair(out, "state"), 1, f"{later} s later")
+            self.assertEqual(self.pair(out, "state", "n5", "mango"), 0)
+
+    def test_the_same_block_with_another_root_still_counts_when_the_next_root_is_unknown(self):
+        lines = [self.line(PEER_WS, 199, 100, root="e" * 64), self.line(PEER_WS, 200, 10), self.own_line(199, ago=100)]
+        out = self.run_check(lines, own_lines=False)
+        self.assertEqual((self.pair(out, "block"), self.pair(out, "state")), (0, 1))
+        self.assertEqual(out['wrfcoin_producer_report_state_height{producer="n5",other="ws"}'], 199)
+
+    def test_an_old_root_is_no_verdict(self):
+        old = exp.ROOT_FRESH_SECS + 5
+        lines = [self.line(PEER_WS, 180, old, root="e" * 64), self.line(PEER_WS, 200, 10), self.own_line(180, ago=old)]
+        out = self.run_check(lines, own_lines=False)
+        self.assertIsNone(self.pair(out, "state"))
+        self.assertEqual(self.age(out), old)
 
     def test_a_truncated_own_line_is_ignored(self):
         cut = self.own_line(200, root="e" * 64); cut[1] = cut[1][:-3]
@@ -531,6 +570,44 @@ class LivenessTest(unittest.TestCase):
     def run_live(self, routes, e=None):
         e = e or exp.Exporter([], get=Fake(routes), roster=self.roster, watch_accounts=self.stations)
         return e, values("\n".join(e.collect_liveness("t")))
+
+    def chain(self, tip, forked_from=None, seen=None):
+        """A linked chain; from `forked_from` on every block is another one."""
+        block_id = lambda h: f"{h + (1 << 200 if forked_from and h >= forked_from else 0):064x}"
+
+        def get(url, token=None):
+            if url.endswith("/blockchain"):
+                return 200, {"data": {"height": tip}}
+            h = int(url.rsplit("/", 1)[1])
+            if seen is not None:
+                seen.append(h)
+            return 200, {"data": {"hash": block_id(h), "prev_block_hash": block_id(h - 1), "timestamp": 1000 + h, "producer_pubkey": PK_A}}
+        return get, block_id
+
+    def test_replaced_blocks_below_the_tip_are_read_again(self):
+        get, _ = self.chain(100)
+        e = exp.Exporter([], get=get); e.collect_liveness("t")
+        seen = []
+        e.get, new_id = self.chain(101, forked_from=97, seen=seen)
+        out = values("\n".join(e.collect_liveness("t")))
+        self.assertEqual({h: e.live_blocks[h][0] for h in range(95, 102)}, {h: new_id(h) for h in range(95, 102)})
+        self.assertEqual(sorted(seen), [97, 98, 99, 100, 101])
+        self.assertEqual(out["wrfcoin_chain_liveness_window_complete"], 1)
+        seen.clear(); e.collect_liveness("t")
+        self.assertEqual(seen, [101])       # a linked chain costs no extra read
+
+    def test_a_long_replacement_stays_inside_the_read_budget(self):
+        get, _ = self.chain(100)
+        e = exp.Exporter([], get=get); e.collect_liveness("t")
+        exp.MAX_LIVE_READS = 10
+        seen = []
+        e.get, new_id = self.chain(100, forked_from=80, seen=seen)
+        out = values("\n".join(e.collect_liveness("t")))
+        self.assertEqual((len(seen), out["wrfcoin_chain_liveness_window_complete"]), (10, 0))
+        for _ in range(3):
+            out = values("\n".join(e.collect_liveness("t")))
+        self.assertEqual(out["wrfcoin_chain_liveness_window_complete"], 1)
+        self.assertTrue(all(v[0] == new_id(h) for h, v in e.live_blocks.items()))
 
     def test_tip_timestamp_and_window(self):
         for form in ("iso", "secs", "ms"):

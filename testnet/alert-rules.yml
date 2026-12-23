@@ -716,6 +716,23 @@ groups:
           summary: "Cannot see producer {{ $labels.producer }}: its chain is not being checked"
           description: "This node has no usable chain status from it, so a state disagreement would go unnoticed. Check that host and its P2P connection."
 
+      # Visible and on the same blocks, but no recent block had a state root from both
+      # sides (this node logs none for the blocks it makes itself; that gap is minutes).
+      # A producer that is not comparable at all is ProducerNotVisible above.
+      - alert: ProducerStateNotCompared
+        expr: |
+          (wrfcoin_producer_state_compared_age_seconds > 900
+           and on (job, instance, chain, producer) wrfcoin_producer_report_comparable == 1)
+          unless on (job, instance, chain) max by (job, instance, chain) (
+            {__name__=~"wrfcoin_producer_report_(state|block)_mismatch"}) == 1
+        for: 10m
+        labels:
+          severity: critical
+          service: producer
+        annotations:
+          summary: "The chain state of {{ $labels.producer }} is not being compared with this node"
+          description: "It reports in and has the same blocks, but for 25+ minutes no block had a state root from both sides, so a different state would go unnoticed. Check the node's log lines 'Accepted P2P block' in Loki."
+
       # A roster or peer list that was there and is gone means the producer alerts
       # were switched off by accident (a recreate that lost a setting). Never fires
       # where the lists were never set.
