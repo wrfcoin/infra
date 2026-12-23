@@ -154,7 +154,7 @@ class RealCliActivation(unittest.TestCase):
             [CLI, 'station', 'build-registration', '--station-id', station, '--owner-address', address,
              '--owner-key', str(path), '--governance-key', str(cls.keys['gov'][0]), '--chain-id', mod.CHAIN_ID,
              '--network-id', 'testnet', '--latitude', '46.7', '--longitude', '-92.1',
-             '--elevation-meters', '10', '--hardware-model', 'phone-barometer',
+             '--hardware-model', 'phone-barometer',
              '--data-quality-tier', 'unverified', '--submitted-at', '1900000000', '--out', str(out)],
             env=env, capture_output=True, text=True, timeout=120)
         assert run.returncode == 0, run.stdout + run.stderr

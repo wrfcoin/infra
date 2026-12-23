@@ -122,7 +122,7 @@ class RealCliSmoke(unittest.TestCase):
             'station', 'build-registration', '--station-id', STATION,
             '--owner-address', self.owner_address, '--owner-key', str(self.keys['owner'][0]),
             '--governance-key', str(self.keys['gov'][0]), '--chain-id', CHAIN,
-            '--latitude', '46.7', '--longitude', '-92.1', '--elevation-meters', '10',
+            '--latitude', '46.7', '--longitude', '-92.1',
             '--submitted-at', SUBMITTED_AT, *extra, '--out', name)
         self.assertTrue(data['self_verified'])
         return self.artifact(name)
