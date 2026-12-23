@@ -1,0 +1,82 @@
+# promtool test rules alert-rules-producer-reports.test.yml
+rule_files: [alert-rules.yml]
+evaluation_interval: 30s
+tests:
+  # A lasting state-root mismatch pages after 3 minutes; a one-block race does not.
+  - interval: 1m
+    input_series:
+      - {series: 'wrfcoin_producer_report_state_mismatch{job="e",instance="i",producer="n5",other="ws"}', values: '0x4 1x10 0x10'}
+      - {series: 'wrfcoin_producer_report_block_mismatch{job="e",instance="i",producer="n5",other="ws"}', values: '0x25'}
+      - {series: 'wrfcoin_producer_report_state_mismatch{job="e",instance="i",producer="n5",other="mango"}', values: '0x4 1x1 0x20'}
+      - {series: 'wrfcoin_producer_report_block_mismatch{job="e",instance="i",producer="n5",other="mango"}', values: '0x4 1x1 0x20'}
+    alert_rule_test:
+      - {eval_time: 7m, alertname: ProducerStateDisagreement, exp_alerts: []}
+      - eval_time: 9m
+        alertname: ProducerStateDisagreement
+        exp_alerts:
+          - exp_labels: {severity: critical, service: producer, job: e, instance: i, producer: n5, other: ws}
+            exp_annotations:
+              summary: "n5 and ws report different chains at the same height"
+              description: "Their block hash or state root has differed at the newest height both reported for 3+ minutes. Compare both nodes before any release or restart."
+      - {eval_time: 18m, alertname: ProducerStateDisagreement, exp_alerts: []}
+  # Block hash alone differs while the state root matches: still a disagreement.
+  - interval: 1m
+    input_series:
+      - {series: 'wrfcoin_producer_report_state_mismatch{job="e",instance="i",producer="ws",other="mango"}', values: '0x10'}
+      - {series: 'wrfcoin_producer_report_block_mismatch{job="e",instance="i",producer="ws",other="mango"}', values: '1x10'}
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: ProducerStateDisagreement
+        exp_alerts:
+          - exp_labels: {severity: critical, service: producer, job: e, instance: i, producer: ws, other: mango}
+            exp_annotations:
+              summary: "ws and mango report different chains at the same height"
+              description: "Their block hash or state root has differed at the newest height both reported for 3+ minutes. Compare both nodes before any release or restart."
+  # Blind in two ways: silent (ws) and reporting without a usable state root (mango).
+  # A producer that ProducerMissedTurns already pages for is not paged twice.
+  - interval: 1m
+    input_series:
+      - {series: 'wrfcoin_producer_report_age_seconds{job="e",instance="i",producer="ws"}', values: '0+60x40'}
+      - {series: 'wrfcoin_producer_report_comparable{job="e",instance="i",producer="ws"}', values: '1x6 0x40'}
+      - {series: 'wrfcoin_producer_report_age_seconds{job="e",instance="i",producer="mango"}', values: '20x40'}
+      - {series: 'wrfcoin_producer_report_comparable{job="e",instance="i",producer="mango"}', values: '0x40'}
+      - {series: 'wrfcoin_chain_tip_timestamp_seconds{job="e",instance="i"}', values: '0+60x40'}
+      - {series: 'wrfcoin_chain_producer_missed_turns{job="e",instance="i",producer="ws"}', values: '3x40'}
+    alert_rule_test:
+      - {eval_time: 9m, alertname: ProducerNotVisible, exp_alerts: []}
+      - eval_time: 25m
+        alertname: ProducerNotVisible
+        exp_alerts:
+          - exp_labels: {severity: critical, service: producer, job: e, instance: i, producer: mango}
+            exp_annotations:
+              summary: "Cannot see producer mango: its chain is not being checked"
+              description: "This node has no usable chain status from it, so a state disagreement would go unnoticed. Check that host and its P2P connection."
+  # Behind.
+  - interval: 1m
+    input_series:
+      - {series: 'wrfcoin_producer_report_behind_blocks{job="e",instance="i",producer="ws"}', values: '9x15 12x15'}
+    alert_rule_test:
+      - {eval_time: 25m, alertname: ProducerBehind, exp_alerts: []}
+      - eval_time: 27m
+        alertname: ProducerBehind
+        exp_alerts:
+          - exp_labels: {severity: critical, service: producer, job: e, instance: i, producer: ws}
+            exp_annotations:
+              summary: "Producer ws is 12 blocks behind"
+              description: "It still reports in, but has been 10+ blocks behind this node for 10 minutes."
+  # The lists disappear while the exporter is up: pages. A restart gap does not,
+  # and an exporter that never had them never pages.
+  - interval: 1m
+    input_series:
+      - {series: 'up{job="e",instance="i"}', values: '1x90'}
+      - {series: 'wrfcoin_chain_producer_roster_size{job="e",instance="i"}', values: '3x10 _x8 3x10 _x60'}
+      - {series: 'up{job="never",instance="i"}', values: '1x90'}
+    alert_rule_test:
+      - {eval_time: 20m, alertname: ProducerWatchSwitchedOff, exp_alerts: []}
+      - eval_time: 65m
+        alertname: ProducerWatchSwitchedOff
+        exp_alerts:
+          - exp_labels: {severity: critical, service: chain-ops, job: e, instance: i}
+            exp_annotations:
+              summary: "Producer alerts have stopped watching"
+              description: "chain-ops-exporter is up but no longer reports on the producers. Check PRODUCER_ROSTER, PRODUCER_PEERS, EXPORTER_CHECKS and its log."

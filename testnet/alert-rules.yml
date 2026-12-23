@@ -675,6 +675,63 @@ groups:
           summary: "Chain 111 is missing raw finality telemetry"
           description: "Check the node scrape and finality metrics. Keep settlement on hold until raw BFT can be confirmed."
 
+  # What each producer reports about itself over P2P, as this node received it
+  # (chain-ops-exporter, producer_reports). If this node is down nothing here can
+  # fire: ServiceDown and the outside heartbeat cover that. Every rule pages: a
+  # warning goes to the log only, and a blind check must not look healthy.
+  - name: producer_reports
+    rules:
+      - alert: ProducerStateDisagreement
+        expr: |
+          max by (job, instance, chain, producer, other) (
+            {__name__=~"wrfcoin_producer_report_(state|block)_mismatch"}) == 1
+        for: 3m
+        labels:
+          severity: critical
+          service: producer
+        annotations:
+          summary: "{{ $labels.producer }} and {{ $labels.other }} report different chains at the same height"
+          description: "Their block hash or state root has differed at the newest height both reported for 3+ minutes. Compare both nodes before any release or restart."
+
+      - alert: ProducerBehind
+        expr: wrfcoin_producer_report_behind_blocks >= 10
+        for: 10m
+        labels:
+          severity: critical
+          service: producer
+        annotations:
+          summary: "Producer {{ $labels.producer }} is {{ $value }} blocks behind"
+          description: "It still reports in, but has been 10+ blocks behind this node for 10 minutes."
+
+      # Held back while ProducerMissedTurns already pages for the same host.
+      - alert: ProducerNotVisible
+        expr: |
+          (wrfcoin_producer_report_age_seconds > 900 or wrfcoin_producer_report_comparable == 0)
+          unless on (chain, producer) ALERTS{alertname="ProducerMissedTurns", alertstate="firing"}
+        for: 10m
+        labels:
+          severity: critical
+          service: producer
+        annotations:
+          summary: "Cannot see producer {{ $labels.producer }}: its chain is not being checked"
+          description: "This node has no usable chain status from it, so a state disagreement would go unnoticed. Check that host and its P2P connection."
+
+      # A roster or peer list that was there and is gone means the producer alerts
+      # were switched off by accident (a recreate that lost a setting). Never fires
+      # where the lists were never set.
+      - alert: ProducerWatchSwitchedOff
+        expr: |
+          (last_over_time(wrfcoin_chain_producer_roster_size[7d]) unless on (job, instance, chain) last_over_time(wrfcoin_chain_producer_roster_size[15m])
+           or last_over_time(wrfcoin_producer_report_expected[7d]) unless on (job, instance, chain) last_over_time(wrfcoin_producer_report_expected[30m]))
+          and on (job, instance, chain) up == 1
+        for: 10m
+        labels:
+          severity: critical
+          service: chain-ops
+        annotations:
+          summary: "Producer alerts have stopped watching"
+          description: "chain-ops-exporter is up but no longer reports on the producers. Check PRODUCER_ROSTER, PRODUCER_PEERS, EXPORTER_CHECKS and its log."
+
   - name: optional_probes
     rules:
       # The website as a visitor reaches it (wrfcoin-public-web blackbox job).

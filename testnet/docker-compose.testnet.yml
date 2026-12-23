@@ -3089,6 +3089,10 @@ services:
       STATION_WATCH: ${STATION_WATCH:-}
       LIVENESS_LOOKBACK_BLOCKS: ${LIVENESS_LOOKBACK_BLOCKS:-96}
       LIVENESS_MAX_READS_PER_POLL: ${LIVENESS_MAX_READS_PER_POLL:-20}
+      # producer_reports (opt-in, with liveness): PRODUCER_PEERS is alias=<peer id>,...
+      # for the other producers, PRODUCER_LOCAL this node's own alias.
+      PRODUCER_PEERS: ${PRODUCER_PEERS:-}
+      PRODUCER_LOCAL: ${PRODUCER_LOCAL:-}
     volumes:
       - ./services/chain-ops-exporter/chain_ops_exporter.py:/app/chain_ops_exporter.py:ro
       - ./prometheus-bearer-token:/run/secrets/node_reader_token:ro
