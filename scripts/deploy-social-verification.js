@@ -193,7 +193,7 @@ async function main() {
   // Future enhancements
   console.log('\n🚀 Future Enhancements:');
   console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
-  console.log('• Additional platforms (Discord, Telegram, Medium)');
+  console.log('• Additional platforms');
   console.log('• AI-powered behavioral analysis for fraud detection');
   console.log('• Cross-platform verification correlation');
   console.log('• Automated renewal before expiration');

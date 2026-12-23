@@ -13,7 +13,7 @@ const CORE4_API_URL =
 const REDIS_URL = process.env.REDIS_URL || '';
 const DISCORD_OAUTH_URL = process.env.DISCORD_OAUTH_URL || '';
 const DISCORD_CLIENT_ID = process.env.DISCORD_CLIENT_ID || '';
-const DISCORD_INVITE_URL = process.env.DISCORD_INVITE_URL || 'https://discord.gg/wrfcoin-testnet';
+const DISCORD_INVITE_URL = process.env.DISCORD_INVITE_URL || '';
 const EXPLORER_URL = process.env.EXPLORER_URL || 'http://localhost:8081';
 const FAUCET_LABEL = process.env.FAUCET_LABEL || 'WRFCoin Faucet';
 

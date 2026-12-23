@@ -781,8 +781,7 @@ generate_completion_report() {
             ;;
     esac
     echo
-    echo "3. Join the community:"
-    echo "   💬 Discord: https://discord.gg/wrfcoin-${ROLE}"
+    echo "3. Find us on GitHub:"
     echo "   📝 GitHub: https://github.com/wrfcoin/platform"
     echo
     echo "4. Make your first contribution:"
@@ -791,7 +790,7 @@ generate_completion_report() {
     echo
     echo -e "${YELLOW}Troubleshooting:${NC}"
     echo "• If you encounter issues: docs/troubleshooting/README.md"
-    echo "• For help: #onboarding channel on Discord"
+    echo "• For help: https://github.com/wrfcoin/testnet-support/issues"
     echo "• Log file: $ONBOARDING_LOG"
     echo "• Progress file: $PROGRESS_FILE"
     echo
