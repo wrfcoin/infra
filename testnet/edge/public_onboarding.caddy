@@ -984,6 +984,19 @@
 		reverse_proxy wrfcoin-testnet-backend:4001
 	}
 
+	# Was the station calibrated when a reading was taken? GET /api/calibration-certificates/station/<alias>/at/
+	# <the reading's own time, 10 digits of Unix seconds>, no query. Read-only, no node call, same backend switch
+	# and the same default-OFF gate and public_read limiter as the status above.
+	@public_readonly_calibration_at {
+		method GET
+		path_regexp ^/api/calibration-certificates/station/st_[0-9a-f]{12}/at/[0-9]{10}$
+		vars {env.PUBLIC_READONLY_API} on
+		expression `{query} == ""`
+	}
+	handle @public_readonly_calibration_at {
+		reverse_proxy wrfcoin-testnet-backend:4001
+	}
+
 	# Station ownership state (backend GET /api/stations/:alias/ownership): owner nonce,
 	# frozen / deactivated, pending recovery with its notice window. Same gate as the other
 	# station reads (OFF unless PUBLIC_READONLY_API=on exactly), GET only, EXACT alias path

@@ -266,6 +266,10 @@ EXPECTED = {
     "public_readonly_calibration_certificate": (
         "GET", "path_regexp ^/api/calibration-certificates/station/st_[0-9a-f]{12}$", BACKEND,
     ),
+    # The same for the moment one reading was taken: alias and 10 digits of Unix seconds, no query.
+    "public_readonly_calibration_at": (
+        "GET", "path_regexp ^/api/calibration-certificates/station/st_[0-9a-f]{12}/at/[0-9]{10}$", BACKEND,
+    ),
     # Demo item 7 forecast check: two reads and the self-proving record hand-in (no bearer, 8 KiB, JSON).
     "public_readonly_forecast_check_summary": ("GET", "path /api/forecast-verification/summary", BACKEND),
     "public_readonly_forecast_check_record": ("GET", "path_regexp ^/api/forecast-verification/forecasts/[0-9a-f]{64}$", BACKEND),
@@ -497,6 +501,7 @@ GATED = frozenset({
     "public_area_warnings_subscribe",
     "public_area_warnings_unsubscribe",
     "public_readonly_calibration_certificate",
+    "public_readonly_calibration_at",
     "public_readonly_station_ownership",
     "public_readonly_wallet_info",
     "public_readonly_wallet_transactions",
@@ -663,6 +668,7 @@ READONLY_QUERY_LOCK = {
     "public_area_warnings_subscribe": 'expression `{query} == ""`',
     "public_area_warnings_unsubscribe": 'expression `{query} == ""`',
     "public_readonly_calibration_certificate": 'expression `{query} == ""`',
+    "public_readonly_calibration_at": 'expression `{query} == ""`',
     "public_readonly_station_ownership": 'expression `{query} == ""`',
     "public_readonly_wallet_info": 'expression `{query} == ""`',
     # mobile walletTransactions shape: limit then offset (edge admits 1..50; backend clamps 1..100), then
@@ -1893,6 +1899,25 @@ def self_test() -> None:
             lambda s: s.replace(
                 "path_regexp ^/api/calibration-certificates/station/st_[0-9a-f]{12}$\n\t\tvars {env.PUBLIC_READONLY_API} on\n\t\texpression `{query} == \"\"`",
                 "path_regexp ^/api/calibration-certificates/station/st_[0-9a-f]{12}$\n\t\tvars {env.PUBLIC_READONLY_API} on",
+            ),
+        ),
+        "calibration at a moment widened to any segment": (
+            "testnet/edge/public_onboarding.caddy",
+            lambda s: s.replace("/at/[0-9]{10}$", "/at/[^/]+$"),
+        ),
+        "calibration at a moment widened beyond GET": (
+            "testnet/edge/public_onboarding.caddy",
+            lambda s: s.replace("@public_readonly_calibration_at {\n\t\tmethod GET", "@public_readonly_calibration_at {\n\t\tmethod GET POST"),
+        ),
+        "calibration at a moment ungated": (
+            "testnet/edge/public_onboarding.caddy",
+            lambda s: s.replace("/at/[0-9]{10}$\n\t\tvars {env.PUBLIC_READONLY_API} on\n", "/at/[0-9]{10}$\n"),
+        ),
+        "calibration at a moment query unlocked": (
+            "testnet/edge/public_onboarding.caddy",
+            lambda s: s.replace(
+                "/at/[0-9]{10}$\n\t\tvars {env.PUBLIC_READONLY_API} on\n\t\texpression `{query} == \"\"`",
+                "/at/[0-9]{10}$\n\t\tvars {env.PUBLIC_READONLY_API} on",
             ),
         ),
         "proof card widened to any segment": (
