@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The drills' proof that a restart or a restore kept the chain (testnet/scripts/chain-head-compare.sh).
-# Fixtures only: no drill is run, `curl` is a function here, and nothing is stopped or read from a node.
+# Fixtures only: nothing is stopped or read from a node. The start of each drill runs once per bad answer
+# with a PATH that holds stand-ins for docker, curl and sleep and no real docker.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -54,6 +55,42 @@ for drill in scripts/drills/clean-shutdown-drill.sh testnet/scripts/backup-resto
   check "${drill}: needs the tip before it stops anything" "$([ -n "${tip_line}" ] && [ "${tip_line}" -lt "${stop_line}" ] && echo yes)" yes
   check "${drill}: claims no authorship" "$(grep -ciE 'resumed producing|tip divergence is expected' <<<"${code}")" 0
 done
+
+# A bad answer from the node: each drill must refuse before it backs up, stops or moves anything.
+WORK="$(mktemp -d)"; trap 'rm -rf "${WORK}"' EXIT
+mkdir "${WORK}/bin"; : > "${WORK}/compose.yml"
+for tool in awk basename bash cat comm cut date dirname env grep head jq ls mkdir mktemp printf rm sed sort tail tee tr; do
+  path="$(type -P "${tool}")" && ln -s "${path}" "${WORK}/bin/${tool}"
+done
+cat > "${WORK}/bin/docker" <<'SHIM'
+#!/usr/bin/env bash
+case " $* " in *" ps --format json "*) exit 0 ;; esac
+echo "docker $*" >> "${CALLS}"; exit 1
+SHIM
+cat > "${WORK}/bin/curl" <<'SHIM'
+#!/usr/bin/env bash
+case "$*" in *http_code*) printf 200 ;; */blockchain) printf '%s' "${ANSWER}" ;; *) exit 22 ;; esac
+SHIM
+printf '#!/usr/bin/env bash\n' > "${WORK}/bin/sleep"
+printf '#!/usr/bin/env bash\necho backup >> "${CALLS}"; exit 1\n' > "${WORK}/backup.sh"
+chmod +x "${WORK}/bin/docker" "${WORK}/bin/curl" "${WORK}/bin/sleep" "${WORK}/backup.sh"
+
+start_drill() { # DRILL HEIGHT_AS_JSON TIP; prints what it did, then its refusal if it gave one
+  : > "${WORK}/calls"
+  env -i PATH="${WORK}/bin" HOME="${WORK}" CALLS="${WORK}/calls" ANSWER="{\"height\":$2,\"tip\":\"$3\"}" \
+    COMPOSE_FILE="${WORK}/compose.yml" BACKUP_SCRIPT="${WORK}/backup.sh" BACKUP_DIR="${WORK}/backups" LOG_DIR="${WORK}/log" \
+    NODE_API=http://node bash "${ROOT}/$1" --i-understand > "${WORK}/out" 2>&1
+  echo "exit $?, did: $(tr '\n' ';' < "${WORK}/calls")$(grep -o 'nothing was [a-z]*' "${WORK}/out" | head -1)"
+}
+for drill in scripts/drills/clean-shutdown-drill.sh:stopped testnet/scripts/backup-restore-verification.sh:changed; do
+  for height in '"unknown"' '""' null -5 1.5 '"0x64"'; do
+    check "${drill%:*}: height ${height} is refused first" "$(start_drill "${drill%:*}" "${height}" "$A")" "exit 1, did: nothing was ${drill#*:}"
+  done
+  check "${drill%:*}: a bad tip is refused first" "$(start_drill "${drill%:*}" 100 unknown)" "exit 1, did: nothing was ${drill#*:}"
+done
+# With a good answer both go on, so the stand-ins do see the next step.
+check 'restart drill goes on with a good answer' "$(start_drill scripts/drills/clean-shutdown-drill.sh 100 "$A" | grep -c 'did: docker .* down;')" 1
+check 'restore drill goes on with a good answer' "$(start_drill testnet/scripts/backup-restore-verification.sh 100 "$A" | grep -c 'did: backup;')" 1
 
 echo "cases=${cases} failed=${fails}"
 [ "${fails}" -eq 0 ]

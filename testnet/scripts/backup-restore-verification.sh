@@ -201,8 +201,8 @@ main() {
   log "pre-backup: height=${before_height} tip=${before_tip} state_root=${before_root:-<n/a>}"
 
   # Before anything is stopped or moved: without both, the drill proves nothing.
-  if [ -z "${before_height}" ] || [ -z "$(normal_hash "${before_tip}")" ]; then
-    err "failed to read chain height and tip hash from ${NODE_API}/blockchain; nothing was changed"
+  if ! valid_height "${before_height}" || [ -z "$(normal_hash "${before_tip}")" ]; then
+    err "no valid chain height and tip hash from ${NODE_API}/blockchain; nothing was changed"
     exit 1
   fi
 
