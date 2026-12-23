@@ -549,6 +549,36 @@
 		reverse_proxy wrfcoin-testnet-backend:4001
 	}
 
+	# The station owner's yes or no to the public weather archive (backend station-archive-consent-routes.ts).
+	# OFF by default behind its OWN switch ARCHIVE_CONSENT_PUBLIC=on, so PUBLIC_READONLY_API does not open it.
+	# Alias only, exact path, no query. GET: the notice and the owner's answer, wallet Bearer, answered only to
+	# the wallet that owns the station. POST: one signed answer, JSON, 2 KiB. It needs no Bearer: the signature is
+	# the authorization, so an owner can always stop. Both count in the zone station_archive_consent below.
+	# The backend answers 404 until STATION_ARCHIVE_CONSENT_ENABLED=true.
+	@station_owner_archive_consent {
+		method GET
+		path_regexp ^/api/station-archive-consent/st_[0-9a-f]{12}$
+		vars {env.ARCHIVE_CONSENT_PUBLIC} on
+		expression `{query} == ""`
+		header Authorization "Bearer *"
+	}
+	handle @station_owner_archive_consent {
+		reverse_proxy wrfcoin-testnet-backend:4001
+	}
+	@station_owner_archive_consent_answer {
+		method POST
+		path_regexp ^/api/station-archive-consent/st_[0-9a-f]{12}$
+		vars {env.ARCHIVE_CONSENT_PUBLIC} on
+		expression `{query} == ""`
+		header Content-Type application/json
+	}
+	handle @station_owner_archive_consent_answer {
+		request_body {
+			max_size 2048
+		}
+		reverse_proxy wrfcoin-testnet-backend:4001
+	}
+
 	# Public block page (/explore/block/:height, owner approval 2026-11-08). One block by height:
 	# backend blockchain-routes.js GET /blocks/:height with the backend#65 allowlist projection
 	# (header, an allowlisted transaction list without senders, and block-level metadata
@@ -1939,6 +1969,15 @@
 			match {
 				method POST
 				path /api/forecasts/draft /api/forecasts/submit
+			}
+			key {client_ip}
+			events 10
+			window 1m
+		}
+		# Archive answers: one visit is about four requests (read, read again before signing, send, read).
+		zone station_archive_consent {
+			match {
+				path /api/station-archive-consent/*
 			}
 			key {client_ip}
 			events 10

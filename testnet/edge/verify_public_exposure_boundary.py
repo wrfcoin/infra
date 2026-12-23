@@ -229,6 +229,18 @@ EXPECTED = {
         "path_regexp ^/api/stations/st_[0-9a-f]{12}/reading-check$",
         BACKEND,
     ),
+    # The station owner's archive answer. Its OWN switch (OWN_GATE below). GET: wallet Bearer. POST: the owner's
+    # signature is the authorization, so no Bearer; JSON, 2 KiB.
+    "station_owner_archive_consent": (
+        "GET",
+        "path_regexp ^/api/station-archive-consent/st_[0-9a-f]{12}$",
+        BACKEND,
+    ),
+    "station_owner_archive_consent_answer": (
+        "POST",
+        "path_regexp ^/api/station-archive-consent/st_[0-9a-f]{12}$",
+        ("request_body {", "max_size 2048", "}", *BACKEND),
+    ),
     # Owner ruling 2026-10-06 (backend#1456, frontend#535): the weather leaderboard is
     # public read-only, behind the same gate and with an exact-grammar query lock.
     "public_readonly_weather_leaderboard": ("GET", "path_regexp ^/api/weather/leaderboard$", BACKEND),
@@ -400,8 +412,13 @@ READONLY_GATE = "vars {env.PUBLIC_READONLY_API} on"
 # gate line and query lock, and the compose line that must ship it off on the funnel edge.
 OWN_GATE = {
     "public_attester_settings": ("vars {env.ATTESTER_SETTINGS_PUBLIC} on", 'expression `{query} == ""`'),
+    "station_owner_archive_consent": ("vars {env.ARCHIVE_CONSENT_PUBLIC} on", 'expression `{query} == ""`'),
+    "station_owner_archive_consent_answer": ("vars {env.ARCHIVE_CONSENT_PUBLIC} on", 'expression `{query} == ""`'),
 }
-OWN_GATE_COMPOSE_LINES = {"ATTESTER_SETTINGS_PUBLIC": "ATTESTER_SETTINGS_PUBLIC: ${ATTESTER_SETTINGS_PUBLIC:-off}"}
+OWN_GATE_COMPOSE_LINES = {
+    "ATTESTER_SETTINGS_PUBLIC": "ATTESTER_SETTINGS_PUBLIC: ${ATTESTER_SETTINGS_PUBLIC:-off}",
+    "ARCHIVE_CONSENT_PUBLIC": "ARCHIVE_CONSENT_PUBLIC: ${ARCHIVE_CONSENT_PUBLIC:-off}",
+}
 GATED = frozenset({
     "public_wallet_send",
     "public_wallet_send_nonce",
@@ -521,6 +538,7 @@ BEARER_LOCK = {
     "station_owner_compare_history": 'header Authorization "Bearer *"',
     "station_owner_site_check": 'header Authorization "Bearer *"',
     "station_owner_reading_check": 'header Authorization "Bearer *"',
+    "station_owner_archive_consent": 'header Authorization "Bearer *"',
     "public_forecasts_draft": 'header Authorization "Bearer *"',
     "public_forecasts_submit": 'header Authorization "Bearer *"',
     "public_bucket_mine": 'header Authorization "Bearer *"',
@@ -530,7 +548,7 @@ BEARER_LOCK = {
 JSON_BODY = frozenset({"public_wallet_send", "public_wallet_send_passkey", "wolfram_reading_check", "public_notifications_subscribe", "public_forecast_check_submit", "public_challenges_write", "public_duels_write", "public_duel_record", "public_forecasts_draft", "public_forecasts_submit", "public_bucket_forecast", "public_bond_admission", "public_node_address_publish", "public_station_registrar_request", "public_notifications_unsubscribe",
     "public_notifications_passkey_challenge", "public_notifications_passkey_subscribe", "public_notifications_passkey_unsubscribe",
     "public_wallet_security_key_actions", "public_wallet_send_allowlist_actions", "public_wallet_tagged_key_upgrade",
-    "public_governance_advisory_actions",
+    "public_governance_advisory_actions", "station_owner_archive_consent_answer",
 })
 # The ONLY query the frontend sends (useWeatherLeaderboard / GlobalLeaderboard): metric, period, limit,
 # in that order, no geo (the backend 400s earnings+geo and anonymous geo is never admitted), limit 1..30.
@@ -685,6 +703,13 @@ SANE_LIMITS = [
     "max_size 2MB",
     "}",
 ]
+# The two archive-answer matchers, as the loosening checks in the self-test edit them.
+_ARCHIVE = (
+    "\t\tpath_regexp ^/api/station-archive-consent/st_[0-9a-f]{12}$\n"
+    "\t\tvars {env.ARCHIVE_CONSENT_PUBLIC} on\n\t\texpression `{query} == \"\"`\n"
+)
+ARCHIVE_GET = "\t\tmethod GET\n" + _ARCHIVE + '\t\theader Authorization "Bearer *"\n'
+ARCHIVE_POST = "\t\tmethod POST\n" + _ARCHIVE + "\t\theader Content-Type application/json\n"
 # Both edge overlays must pass the toggle with an `off` default; a missing
 # line would also be off (unset), but a default of `on` would turn the reads
 # on at the next recreate without anyone choosing to.
@@ -889,7 +914,7 @@ def verify(root: Path = ROOT) -> None:
     # protection, not widening one. Note this pin fixes only the zone NAME set;
     # zone bodies are unpinned, so a change to those events/window/key values
     # would not fail this gate.
-    if zone_names != {"onboarding", "faucet_claim", "join_snapshot", "public_read", "station_owner_actions", "weather_noaa", "wallet_send", "wolfram_reading_check", "notify_write", "wallet_protection_actions", "forecast_write", "bond_admission", "node_address_write", "station_registrar_write", "governance_advisory_write"}:
+    if zone_names != {"onboarding", "faucet_claim", "join_snapshot", "public_read", "station_owner_actions", "weather_noaa", "wallet_send", "wolfram_reading_check", "notify_write", "wallet_protection_actions", "forecast_write", "bond_admission", "node_address_write", "station_registrar_write", "governance_advisory_write", "station_archive_consent"}:
         raise AssertionError(f"rate-limit zone set drifted: {sorted(zone_names)}")
     expected_zones = {
         "wallet_send": ["match {", "method POST", "path /api/wallet/send", "}", "key {client_ip}", "events 5", "window 1m"],
@@ -998,6 +1023,15 @@ def verify(root: Path = ROOT) -> None:
             "}",
             "key {client_ip}",
             "events 5",
+            "window 1m",
+        ],
+        # Station owners' archive answers, GET and POST together.
+        "station_archive_consent": [
+            "match {",
+            "path /api/station-archive-consent/*",
+            "}",
+            "key {client_ip}",
+            "events 10",
             "window 1m",
         ],
         # infra#1095: the owner-action relay's own tight per-IP zone.
@@ -1900,6 +1934,29 @@ def self_test() -> None:
             "testnet/docker-compose.funnel-edge.yml",
             lambda s: s.replace("ATTESTER_SETTINGS_PUBLIC: ${ATTESTER_SETTINGS_PUBLIC:-off}", "ATTESTER_SETTINGS_PUBLIC: ${ATTESTER_SETTINGS_PUBLIC:-on}"),
         ),
+        **{
+            f"archive answers: {what}": ("testnet/edge/public_onboarding.caddy", lambda s, a=a, b=b: s.replace(a, b))
+            for what, a, b in (
+                ("read ungated", ARCHIVE_GET, ARCHIVE_GET.replace("\t\tvars {env.ARCHIVE_CONSENT_PUBLIC} on\n", "")),
+                ("on the shared readonly gate", "vars {env.ARCHIVE_CONSENT_PUBLIC} on", "vars {env.PUBLIC_READONLY_API} on"),
+                ("read without a wallet bearer", ARCHIVE_GET, ARCHIVE_GET.replace('\t\theader Authorization "Bearer *"\n', "")),
+                ("read takes any query", ARCHIVE_GET, ARCHIVE_GET.replace('\t\texpression `{query} == ""`\n', "")),
+                ("answer ungated", ARCHIVE_POST, ARCHIVE_POST.replace("\t\tvars {env.ARCHIVE_CONSENT_PUBLIC} on\n", "")),
+                ("answer without JSON", ARCHIVE_POST, ARCHIVE_POST.replace("\t\theader Content-Type application/json\n", "")),
+                ("answer takes any query", ARCHIVE_POST, ARCHIVE_POST.replace('\t\texpression `{query} == ""`\n', "")),
+                ("answer admits PUT", ARCHIVE_POST, ARCHIVE_POST.replace("method POST", "method POST PUT")),
+                ("raw station ids", "station-archive-consent/st_[0-9a-f]{12}$", "station-archive-consent/[A-Za-z0-9_-]{1,64}$"),
+                ("regex unanchored", "station-archive-consent/st_[0-9a-f]{12}$", "station-archive-consent/st_[0-9a-f]{12}"),
+                ("body cap raised", "\t\t\tmax_size 2048\n\t\t}\n\t\treverse_proxy wrfcoin-testnet-backend:4001\n\t}\n\n\t# Public block page", "\t\t\tmax_size 65536\n\t\t}\n\t\treverse_proxy wrfcoin-testnet-backend:4001\n\t}\n\n\t# Public block page"),
+                ("rate zone loosened", "path /api/station-archive-consent/*\n\t\t\t}\n\t\t\tkey {client_ip}\n\t\t\tevents 10", "path /api/station-archive-consent/*\n\t\t\t}\n\t\t\tkey {client_ip}\n\t\t\tevents 1000"),
+            )
+        },
+        **{
+            f"archive answers default on in {name}": (
+                f"testnet/{name}", lambda s: s.replace("${ARCHIVE_CONSENT_PUBLIC:-off}", "${ARCHIVE_CONSENT_PUBLIC:-on}"),
+            )
+            for name in ("docker-compose.funnel-edge.yml", "docker-compose.edge.yml")
+        },
         "station registrar request ungated": (
             "testnet/edge/public_onboarding.caddy",
             lambda s: s.replace("path /api/station-registrar/requests\n\t\tvars {env.PUBLIC_READONLY_API} on\n", "path /api/station-registrar/requests\n"),

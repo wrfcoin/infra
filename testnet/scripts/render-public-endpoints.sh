@@ -151,6 +151,18 @@ for matcher in matchers:
                     "wallet JWT (the wallet that owns the station only); read-only; the edge proxies it only when "
                     "the request carries an `Authorization: Bearer` header"
                 )
+            # Public archive: backend station-archive-consent-routes.ts.
+            if matcher["name"] == "station_owner_archive_consent":
+                auth = (
+                    "wallet JWT (the wallet that owns the station only); read-only; the edge proxies it only when "
+                    "the request carries an `Authorization: Bearer` header; "
+                    "rate zone station_archive_consent 10 per minute per IP"
+                )
+            if matcher["name"] == "station_owner_archive_consent_answer":
+                auth = (
+                    "signature only (one yes or no signed by the wallet that owns the station); body at most 2 KiB; "
+                    "rate zone station_archive_consent 10 per minute per IP"
+                )
             # backend#389 payout notifications: wallet-login writes, no email or user URL, own rate zone.
             if matcher["name"].startswith("public_notifications_") and matcher["name"] != "public_notifications_config":
                 auth = (

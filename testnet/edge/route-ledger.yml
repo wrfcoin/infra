@@ -233,6 +233,13 @@ services:
       backend answers only the wallet that owns the station (a 30-day comparison with the
       nearest NWS station, a private hint that the station looks moved, and
       private advice when its readings look like a sensor problem).
+      (public archive, station owner only) GET and POST /api/station-archive-consent/st_<12 hex>
+      are OFF by default behind their own edge switch ARCHIVE_CONSENT_PUBLIC=on, not
+      PUBLIC_READONLY_API: alias only, exact path, no query string. The GET needs an Authorization
+      Bearer header, and the backend answers only the wallet that owns the station. The POST is one
+      signed answer (application/json, 2KiB body cap, no bearer: the owner's signature is the
+      authorization, so an owner can always stop). Own zone station_archive_consent,
+      10/minute/client IP. The backend answers 404 until STATION_ARCHIVE_CONSENT_ENABLED=true.
       (backend#1456, owner ruling 2026-10-06) GET /api/weather/leaderboard is admitted
       read-only behind the same PUBLIC_READONLY_API gate and public-read limiter, with
       the query locked to exactly

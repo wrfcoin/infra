@@ -61,6 +61,8 @@ services:
       # (backend#1222) is deployed; see @public_readonly_* in
       # edge/public_onboarding.caddy. Flipping it is an owner deploy-window call.
       PUBLIC_READONLY_API: ${PUBLIC_READONLY_API:-off}
+      # Station owners' answers about the public archive: its own switch, OFF unless exactly `on`.
+      ARCHIVE_CONSENT_PUBLIC: ${ARCHIVE_CONSENT_PUBLIC:-off}
     volumes:
       - ./edge/downloads.caddy:/etc/caddy/downloads.caddy:ro
       - ${WRFCOIN_DOWNLOADS_DIR:-/var/lib/wrfcoin-downloads}:/srv/wrfcoin-downloads:ro

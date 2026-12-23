@@ -54,6 +54,8 @@ services:
       # (backend#1222) is deployed; see @public_readonly_* in
       # edge/public_onboarding.caddy. Flipping it is an owner deploy-window call.
       PUBLIC_READONLY_API: ${PUBLIC_READONLY_API:-off}
+      # Station owners' answers about the public archive: its own switch, OFF unless exactly `on`.
+      ARCHIVE_CONSENT_PUBLIC: ${ARCHIVE_CONSENT_PUBLIC:-off}
       # Public attester settings (attester/README.md): its own switch, OFF unless exactly `on`.
       ATTESTER_SETTINGS_PUBLIC: ${ATTESTER_SETTINGS_PUBLIC:-off}
     # Loopback ONLY — reachable solely from CT101 itself; the tailscale

@@ -1771,6 +1771,30 @@ STATION_OWNER_INSIGHT_CASES = (
     ("PUT", f"{_SO}/reading-check", PARITY_BEARER, 404),
 )
 
+# The station owner's archive answer (backend station-archive-consent-routes.ts), behind its own switch.
+_AC = "/api/station-archive-consent/st_0123456789ab"
+ARCHIVE_CONSENT_CASES = (
+    ("GET", _AC, PARITY_BEARER, 502),
+    ("POST", _AC, _JSON, 502),  # no bearer: the owner's signature is the authorization
+    ("GET", _AC, (), 404),  # a visitor's request stops at the edge
+    ("GET", _AC, ("Authorization: Bearer",), 404),
+    ("POST", _AC, (), 404),  # JSON only
+    ("POST", _AC, ("Content-Type: text/plain",), 404),
+    ("GET", f"{_AC}?x=1", PARITY_BEARER, 404),
+    ("POST", f"{_AC}?x=1", _JSON, 404),
+    ("GET", "/api/station-archive-consent/pws-0123456789abcdef", PARITY_BEARER, 404),  # raw ids are never admitted
+    ("POST", "/api/station-archive-consent/pws-0123456789abcdef", _JSON, 404),
+    ("GET", "/api/station-archive-consent/st_0123456789AB", PARITY_BEARER, 404),
+    ("GET", f"{_AC}/", PARITY_BEARER, 404),
+    ("GET", f"{_AC}/x", PARITY_BEARER, 404),
+    ("GET", "/api/station-archive-consent", PARITY_BEARER, 404),
+    ("PUT", _AC, _JSON, 404),
+    ("DELETE", _AC, PARITY_BEARER, 404),
+    ("GET", "/api/station-archive-consent/x/../st_0123456789ab", PARITY_BEARER, 400),
+)
+# One client's 11th request in a minute, reads and answers counted together.
+ARCHIVE_CONSENT_RATE_CASES = (("GET", _AC, PARITY_BEARER, 502), ("POST", _AC, _JSON, 502)) * 5 + (("POST", _AC, _JSON, 429),)
+
 # Epic 6 self-serve bonding (backend bond-admission-routes.ts): JSON packet POST with no bearer; the
 # recent list is a public read. Exact paths, no query.
 _BA = "/api/bond-admission"
@@ -1884,7 +1908,7 @@ WALLET_PROTECTION_CASES = (
 
 def prove_parity_reads(
     label: str, config_text: str, container_port: str, gate_value: str | None, cases: tuple, budget: int,
-    snippet_text: str | None = None,
+    snippet_text: str | None = None, switch: str = "PUBLIC_READONLY_API", extra_env: tuple[str, ...] = (),
 ) -> None:
     """S1 + S2: every case answers exactly its expected status, in as many throwaway edges as the
     per-client rate budget needs (rate-limit matching counts refused requests too). With the gate
@@ -1892,7 +1916,8 @@ def prove_parity_reads(
     chunks = [cases[i:i + budget] for i in range(0, len(cases), budget)]
     for index, chunk in enumerate(chunks):
         name = f"wrf-edge-parity-{uuid.uuid4().hex[:10]}"
-        env_args = [] if gate_value is None else ["-e", f"PUBLIC_READONLY_API={gate_value}"]
+        env_args = [] if gate_value is None else ["-e", f"{switch}={gate_value}"]
+        env_args += [arg for setting in extra_env for arg in ("-e", setting)]
         with tempfile.TemporaryDirectory() as directory:
             caddy_dir = Path(directory)
             shutil.copy(EDGE / "downloads.caddy", caddy_dir / "downloads.caddy")
@@ -1928,12 +1953,12 @@ def prove_parity_reads(
                     got = status(mapped, path, method, headers)
                     if got != want:
                         raise AssertionError(
-                            f"[{label}] PUBLIC_READONLY_API={gate_value!r}: {method} {path} "
+                            f"[{label}] {switch}={gate_value!r}: {method} {path} "
                             f"headers={list(headers)} expected {want}, got {got}"
                         )
             finally:
                 subprocess.run(("docker", "rm", "-f", name), capture_output=True)
-    print(f"PASS [{label}] PUBLIC_READONLY_API={gate_value!r}: {len(cases)} cases in {len(chunks)} edge(s)")
+    print(f"PASS [{label}] {switch}={gate_value!r}: {len(cases)} cases in {len(chunks)} edge(s)")
 
 
 def prove_weather_noaa_zone(label: str, config_text: str, container_port: str) -> None:
@@ -2136,6 +2161,11 @@ def main() -> None:
         prove_parity_reads(f"{label}-station-registrar", text, port, "on", STATION_REGISTRAR_CASES, 3)
         prove_parity_reads(f"{label}-station-owner-insights-gate", text, port, None, STATION_OWNER_INSIGHT_CASES[:6], 12)
         prove_parity_reads(f"{label}-station-owner-insights", text, port, "on", STATION_OWNER_INSIGHT_CASES, 13)
+        for off in (None, "off", "ON", "true"):
+            prove_parity_reads(f"{label}-archive-consent-gate", text, port, off, ARCHIVE_CONSENT_CASES[:2], 10,
+                               switch="ARCHIVE_CONSENT_PUBLIC", extra_env=("PUBLIC_READONLY_API=on",))
+        prove_parity_reads(f"{label}-archive-consent", text, port, "on", ARCHIVE_CONSENT_CASES, 9, switch="ARCHIVE_CONSENT_PUBLIC")
+        prove_parity_reads(f"{label}-archive-consent-rate", text, port, "on", ARCHIVE_CONSENT_RATE_CASES, 11, switch="ARCHIVE_CONSENT_PUBLIC")
 
     # S1 + S2 RED controls: each loosening MUST fail the parity proof; if it passes, the cases are vacuous.
     caddy_src = (EDGE / "public_onboarding.caddy").read_text(encoding="utf-8")
