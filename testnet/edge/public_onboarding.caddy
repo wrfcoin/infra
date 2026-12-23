@@ -1411,6 +1411,20 @@
 		reverse_proxy wrfcoin-testnet-backend:4001
 	}
 
+	# World forecast for a place outside the United States (backend world-forecast-routes.ts, NOAA GFS): the
+	# same 0.1-degree cell, no query. The backend reads local files only and answers 404 unless
+	# WORLD_FORECAST_ENABLED=true. The page asks for it right after the forecast reads above, so it is
+	# counted in the same `weather_noaa` zone.
+	@public_readonly_weather_world {
+		method GET
+		path_regexp ^/api/weather/world/-?[0-9]{1,2}\.[0-9],-?[0-9]{1,3}\.[0-9]$
+		vars {env.PUBLIC_READONLY_API} on
+		expression `{query} == ""`
+	}
+	handle @public_readonly_weather_world {
+		reverse_proxy wrfcoin-testnet-backend:4001
+	}
+
 	# Public build-freshness probe (infra#968 / infra#992). EXACT paths, GET
 	# only, no prefix: /api/builds, /api/build/x and every other method fall
 	# through to the /api/* 404 below. Backend capabilities-routes.ts audited
@@ -1952,7 +1966,7 @@
 		# own tight per-client zone (and are not in public_read).
 		zone weather_noaa {
 			match {
-				path /api/weather/current/* /api/weather/forecast/*
+				path /api/weather/current/* /api/weather/forecast/* /api/weather/world/*
 			}
 			key {client_ip}
 			events 10

@@ -274,7 +274,7 @@ if command -v docker >/dev/null 2>&1 && docker image inspect "${CADDY_IMG}" >/de
     for v in "GET /api/wallet/${wallet_addr}" "GET /api/wallet/${wallet_addr}/transactions?limit=20&offset=0" \
              'GET /api/governance/proposals' 'GET /api/governance/proposals/prop-002' 'GET /api/governance/treasury' \
              'GET /api/weather/current/47.6,-122.3' 'GET /api/weather/forecast/47.6,-122.3?days=14' \
-             'GET /api/weather/forecast/47.6,-122.3?type=hourly&days=1'; do
+             'GET /api/weather/forecast/47.6,-122.3?type=hourly&days=1' 'GET /api/weather/world/35.7,139.7'; do
       # shellcheck disable=SC2086
       check "S1/S2 parity read gated off still 404s: ${v}" edge_404 $v
     done

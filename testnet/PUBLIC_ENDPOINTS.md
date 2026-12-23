@@ -101,6 +101,7 @@ The node's checked first-tranche route contract is supplied by core4 draft PR #3
 | `GET` | `/api/governance/treasury` | none/read-only; **OFF unless the edge env has `PUBLIC_READONLY_API=on`** (compose default off); query string must be exactly none (anything else 404s) |
 | `GET` | `regex: ^/api/weather/current/-?[0-9]{1,2}\.[0-9],-?[0-9]{1,3}\.[0-9]$` | none/read-only; **OFF unless the edge env has `PUBLIC_READONLY_API=on`** (compose default off); query string must be exactly none (anything else 404s) |
 | `GET` | `regex: ^/api/weather/forecast/-?[0-9]{1,2}\.[0-9],-?[0-9]{1,3}\.[0-9]$` | none/read-only; **OFF unless the edge env has `PUBLIC_READONLY_API=on`** (compose default off); query string must be exactly `type=hourly&days=1` or `days=14` (anything else 404s) |
+| `GET` | `regex: ^/api/weather/world/-?[0-9]{1,2}\.[0-9],-?[0-9]{1,3}\.[0-9]$` | none/read-only; **OFF unless the edge env has `PUBLIC_READONLY_API=on`** (compose default off); query string must be exactly none (anything else 404s) |
 | `GET` | `/api/build` | none/read-only |
 | `GET` | `/api/capabilities` | none/read-only |
 | `GET` | `/join/manifest.json` | none/read-only |

@@ -52,9 +52,10 @@ gated_rows=$(grep -cF 'OFF unless the edge env has `PUBLIC_READONLY_API=on`' "${
 # Epic 21 adds the public station uptime read (backend#138, alias only, no query).
 # Listing-site supply reads add GET /api/public/supply/(total|circulating) (no query).
 # The station owner's reading-check adds one read (alias only, wallet Bearer, no query).
+# The world forecast adds GET /api/weather/world/<lat,lon> (no query).
 # The private page counts add one write (one word in the body, no query).
-if [[ "$gated_rows" != 88 ]]; then
-  echo "FAIL: expected 88 gated rows in PUBLIC_ENDPOINTS.md, found ${gated_rows}" >&2
+if [[ "$gated_rows" != 89 ]]; then
+  echo "FAIL: expected 89 gated rows in PUBLIC_ENDPOINTS.md, found ${gated_rows}" >&2
   exit 1
 fi
 sed '/vars {env.PUBLIC_READONLY_API} on/d' "${ROOT}/testnet/edge/public_onboarding.caddy" >"$tmp/ungated.caddy"
