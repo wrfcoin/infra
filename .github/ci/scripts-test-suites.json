@@ -423,6 +423,10 @@
         "reason": "Portable source/fixture regression; no owner credentials or live host required."
       },
       {
+        "path": "scripts/tests/test-recovery-comparison.sh",
+        "reason": "Portable source/fixture regression; no owner credentials or live host required."
+      },
+      {
         "path": "scripts/tests/test-render-release-manifest.sh",
         "reason": "Portable source/fixture regression; no owner credentials or live host required."
       },

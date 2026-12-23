@@ -10,8 +10,9 @@
 #      timestamped side location — they are kept as a safety net
 #   5. Run the documented restore procedure against the backup directory
 #   6. Start the stack and wait for /readyz
-#   7. Assert that height/tip/state-root match pre-backup values (within
-#      a documented tolerance window)
+#   7. Assert the chain was restored, by hash: at the same height the same tip;
+#      if higher, the block at the old height must still have the old hash.
+#      The state root is only reported
 #   8. On success: leave side-location volumes intact, print how to reclaim
 #      disk. On failure: print the emergency rollback command and exit 1
 #      WITHOUT touching the side location.
@@ -36,6 +37,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TESTNET_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+# shellcheck source=chain-head-compare.sh
+source "${SCRIPT_DIR}/chain-head-compare.sh"
 COMPOSE_FILE="${COMPOSE_FILE:-${TESTNET_DIR}/docker-compose.testnet.yml}"
 P2P_GUARD="${TESTNET_DIR}/check-p2p-external-addr.sh"
 BACKUP_SCRIPT="${BACKUP_SCRIPT:-${TESTNET_DIR}/backup.sh}"
@@ -197,8 +200,9 @@ main() {
   before_root="$(echo "${before_state}"   | awk -F'|' '{print $3}')"
   log "pre-backup: height=${before_height} tip=${before_tip} state_root=${before_root:-<n/a>}"
 
-  if [ -z "${before_height}" ]; then
-    err "failed to read current chain height from ${NODE_API}/blockchain"
+  # Before anything is stopped or moved: without both, the drill proves nothing.
+  if [ -z "${before_height}" ] || [ -z "$(normal_hash "${before_tip}")" ]; then
+    err "failed to read chain height and tip hash from ${NODE_API}/blockchain; nothing was changed"
     exit 1
   fi
 
@@ -392,30 +396,19 @@ main() {
   after_root="$(echo "${after_state}"   | awk -F'|' '{print $3}')"
   log "post-restore: height=${after_height} tip=${after_tip} state_root=${after_root:-<n/a>}"
 
-  # Acceptable window: the backup is a point-in-time snapshot. The restored
-  # height should equal the pre-backup height. If the node has reconnected
-  # and advanced the chain (shouldn't happen quickly on testnet), delta may
-  # be slightly positive. Any NEGATIVE delta is a failure.
-  local delta=$((after_height - before_height))
-  if [ "${delta}" -lt 0 ]; then
-    err "restored height ${after_height} is BELOW pre-backup ${before_height} (delta=${delta})"
+  # The restored node may already have synced newer blocks. Then the block at
+  # the old height must still have the old hash; a higher chain alone proves
+  # nothing about the backup.
+  local at_old_height="" verdict
+  if [ "${after_height:-0}" != "${before_height}" ]; then
+    at_old_height="$(block_hash_at "${NODE_API}" "${before_height}")"
+  fi
+  if ! verdict="$(compare_chain_head "${before_height}" "${before_tip}" "${after_height}" "${after_tip}" "${at_old_height}")"; then
+    err "restored chain not proven — ${verdict}"
     err "FAIL — rollback from ${side_root}"
     exit 1
   fi
-
-  # Tip hash must match pre-backup value *if* delta is 0. If delta > 0 the
-  # node has mined or synced past the backup point and the tip will differ —
-  # that's still an acceptable restore so long as the chain is consistent.
-  if [ "${delta}" -eq 0 ]; then
-    if [ "${after_tip}" != "${before_tip}" ]; then
-      err "restored tip hash ${after_tip} does not match pre-backup ${before_tip}"
-      err "FAIL — rollback from ${side_root}"
-      exit 1
-    fi
-    log "tip hash matches exactly"
-  else
-    log "chain has advanced by ${delta} blocks since backup — tip divergence is expected"
-  fi
+  log "restored chain — ${verdict}"
 
   # -------------------------------------------------------------------------
   # 7. Success
@@ -436,6 +429,7 @@ main() {
   log "  Restore time: see timestamps in ${LOG}"
   log "  Pre-backup height:  ${before_height}"
   log "  Post-restore height: ${after_height}"
+  log "  Chain: ${verdict}"
   log "  State root match:   $([ -n "${before_root}" ] && [ "${before_root}" = "${after_root}" ] && echo yes || echo "n/a or drift")"
   exit 0
 }
