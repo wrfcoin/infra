@@ -26,7 +26,8 @@ A command prints `OK: ...` and ends with 0, or prints `PROBLEM: ...` and ends wi
 Never in a copy: any other password, the chain data, Redis, and producer or signing keys.
 
 The packed data goes straight into `age`, so `make`, `fetch` and `check` never write anything readable to a disk. `restore` and
-`extract` do, by their nature. `restore` deletes its throwaway database afterwards, `extract` leaves its folder to you.
+`extract` do, by their nature. `restore` needs Docker with the image
+`postgres:15-alpine` already there (it fetches nothing itself) and deletes its throwaway database afterwards; `extract` leaves its folder to you.
 
 ## Keys
 

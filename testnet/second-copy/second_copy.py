@@ -592,10 +592,10 @@ def restore(args):
 
     def load(inside, settings, stream):
         image = os.environ.get("SECOND_COPY_PG_IMAGE", f"postgres:{int(inside['postgres_major'])}-alpine")
-        start = subprocess.run(["docker", "run", "-d", "--rm", "--name", name, "--network", "none", "-e", "POSTGRES_USER=wrfcoin", "-e", "POSTGRES_DB=wrfcoin",
+        start = subprocess.run(["docker", "run", "-d", "--rm", "--pull", "never", "--name", name, "--network", "none", "-e", "POSTGRES_USER=wrfcoin", "-e", "POSTGRES_DB=wrfcoin",
                                 "-e", "POSTGRES_HOST_AUTH_METHOD=trust", image], capture_output=True, text=True)
         if start.returncode != 0:
-            raise Refused(f"the throwaway database did not start ({image})")
+            raise Refused(f"the throwaway database did not start. If the image is missing, get it first: docker pull {image}")
         for _ in range(60):  # the image starts a first server for its setup; only the second one listens on TCP
             if subprocess.run(["docker", "exec", name, "pg_isready", "-q", "-h", "127.0.0.1", "-U", "wrfcoin"], capture_output=True).returncode == 0:
                 break
