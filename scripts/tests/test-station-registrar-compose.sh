@@ -51,6 +51,9 @@ assert.equal(s.environment.STATION_REGISTRAR_WEB_HOLD_SECONDS, '86400');
 for (const k of ['STATION_REGISTRAR_GENESIS_HASH', 'STATION_REGISTRAR_NODE_TOKEN', 'STATION_REGISTRAR_IP_SALT']) {
   assert.equal(s.environment[k], '', `${k} empty by default (fail closed)`);
 }
+const nodeKeys = read('on')['wrfcoin-node'].environment.WRFCOIN_ORACLE_GOVERNANCE_PUBKEYS;
+assert.match(nodeKeys, /^[0-9a-f]{64}$/);
+assert.equal(s.environment.STATION_REGISTRAR_GOVERNANCE_KEYS, nodeKeys, 'the same governance keys as the node');
 assert.equal(s.environment.STATION_REGISTRAR_KEY_FILE, '/run/station-registrar/registrar-online.key');
 assert.equal(s.ports, undefined, 'no host port');
 assert.equal(s.read_only, true);
@@ -92,7 +95,8 @@ dockerfile="$repo/testnet/services/station-registrar/Dockerfile"
 # shellcheck disable=SC2016 # the literal Dockerfile text, not an expansion
 grep -q 'test -n "$WRFCOIN_CLI_SHA256"' "$dockerfile"
 grep -q 'sha256sum -c -' "$dockerfile"
-grep -q 'wrfcoin station registrar-sign --help' "$dockerfile"
+grep -q 'wrfcoin station registrar-keys --help' "$dockerfile"
+grep -q 'wrfcoin station registrar-sign --help | grep -- --allowlist' "$dockerfile"
 grep -q '^USER wrfcoin$' "$dockerfile"
 if grep -nEi 'key-file|\.key\b|seed' "$dockerfile" | grep -v '^[0-9]*:#'; then
     echo "Dockerfile must not reference a key" >&2; exit 1
