@@ -225,8 +225,9 @@ function hasAcceptanceEvidence(value, depth = 0) {
 // helpers.rs envelope_error at core4 65134a64:
 // {ok:false, data:null, error:{code, message, correlation_id?},
 //  meta:{request_id, timestamp, api_version:"v1"}}) and carries no acceptance
-// evidence. REPLAY_REJECTED is never definitive: on a fresh nonce it means the
-// nonce was already admitted. Every other answer, including an unrecognised or
+// evidence. A 409 is never definitive, whatever its code: the node already holds or
+// has seen a transfer with this nonce, perhaps this one. The same goes for a 400
+// with the two texts an older node uses for that. Every other answer, including an unrecognised or
 // contradictory body, is UNKNOWN.
 const ENVELOPE_KEYS = new Set(['ok', 'data', 'error', 'meta']);
 function isDefinitiveRejection(status, body) {
@@ -242,7 +243,8 @@ function isDefinitiveRejection(status, body) {
   if ('correlation_id' in error && typeof error.correlation_id !== 'string') return false;
   if (typeof error.code !== 'string' || !/^[A-Z][A-Z0-9_]*$/.test(error.code)) return false;
   if (typeof error.message !== 'string') return false;
-  if (error.code === 'REPLAY_REJECTED') return false;
+  if (status === 409 || error.code === 'REPLAY_REJECTED') return false;
+  if (/replay detected|already in mempool/i.test(error.message)) return false;
   // meta is exactly core4's LawBookEnvelopeMeta: request_id, timestamp
   // (both strings) and api_version "v1", nothing else.
   const meta = body.meta;
