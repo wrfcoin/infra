@@ -229,6 +229,8 @@ services:
         VITE_ENABLE_ADVISORY_VOTING: ${VITE_ENABLE_ADVISORY_VOTING:-}
         # Network status page /status (backend NETWORK_STATUS_READ_ENABLED). Public switch: empty = off, or exactly `true`.
         VITE_ENABLE_STATUS_PAGE: ${VITE_ENABLE_STATUS_PAGE:-}
+        # "Try the API in your browser" /try-the-api. Public switch: empty = off, or exactly `true`.
+        VITE_ENABLE_API_TRY: ${VITE_ENABLE_API_TRY:-}
 
   # ---------------------------------------------------------------------------
   # DB Migrate — override base image with local build (#238)
