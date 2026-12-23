@@ -132,6 +132,7 @@ LOKI_URL = os.environ.get("LOKI_URL", "http://loki:3100").rstrip("/")
 REPORT_WINDOW_SECS = 1800   # log read per poll; a producer unheard for this long reads as "at least" this old
 REPORT_MAX_LINES = 1000
 REPORT_FRESH_SECS = 360     # a status is sent on every block and at least every 300 s
+ROOT_FRESH_SECS = 900       # a state comparison older than this is no verdict (this node logs no root for its own blocks)
 _STATION_ID = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 
 
@@ -446,6 +447,7 @@ class Exporter:
         self.live_blocks: dict[int, tuple[str, float, str | None, frozenset[str]]] = {}
         # producer_reports: height -> state root committed by this node's block, None if it has none
         self.live_roots: dict[int, str | None] = {}
+        self.live_prev: dict[int, str | None] = {}   # height -> the parent hash that block names
         self.producer_peers = list(producer_peers or [])
         self.producer_local = producer_local
         self.get = get or (producer_http_get if self.producer_nodes else http_get)
@@ -759,6 +761,7 @@ class Exporter:
         producer = bytes32_hex(data.get("producer_pubkey"))
         metadata = data.get("metadata")
         self.live_roots[height] = nonzero_block_id(metadata.get("state_root")) if isinstance(metadata, dict) else None
+        self.live_prev[height] = nonzero_block_id(data.get("prev_block_hash"))
         return str(data.get("hash", "")), ts, producer, senders
 
     def collect_liveness(self, token: str) -> list[str]:
@@ -770,13 +773,18 @@ class Exporter:
         start = max(1, tip - LOOKBACK + 1)
         self.live_blocks = {h: v for h, v in self.live_blocks.items() if start <= h <= tip}
         self.live_roots = {h: v for h, v in self.live_roots.items() if start <= h <= tip}
+        self.live_prev = {h: v for h, v in self.live_prev.items() if start <= h <= tip}
         # The tip is re-read every poll: it is the block most likely to be replaced by a peer's.
         self.live_blocks[tip] = self._read_block(tip, token)
         reads = 1
         for height in range(tip - 1, start - 1, -1):  # newest first: the freshest facts land first
-            if reads >= MAX_LIVE_READS:
-                break
+            # A kept block that the block above it does not name as its parent was replaced: read it again.
+            parent = self.live_prev.get(height + 1)
+            if parent and height in self.live_blocks and nonzero_block_id(self.live_blocks[height][0]) != parent:
+                del self.live_blocks[height]
             if height not in self.live_blocks:
+                if reads >= MAX_LIVE_READS:
+                    break
                 self.live_blocks[height] = self._read_block(height, token)
                 reads += 1
         window = sorted(self.live_blocks)
@@ -888,10 +896,11 @@ class Exporter:
             block_hash = block[0].removeprefix("0x").lower()
             logged = own_log.get(h)
             root = self.live_roots.get(h) or (logged[2] if logged and logged[1] == block_hash else "0" * 64)
-            own[h] = (now, block_hash, root)
+            own[h] = (logged[0] if logged and not self.live_roots.get(h) else now, block_hash, root)
         known = lambda view, h: int(view[h][2], 16) != 0
         views = {self.producer_local: own, **fresh}
         names = list(views)
+        compared_at: dict[str, float] = {}
         for i, a in enumerate(names):
             for b in names[i + 1:]:
                 common = [h for h in views[a] if h in views[b]]
@@ -902,16 +911,27 @@ class Exporter:
                 pair = {"producer": a, "other": b}
                 newest = max(common)
                 out.append(metric("wrfcoin_producer_report_block_mismatch", int(views[a][newest][1] != views[b][newest][1]), pair))
-                # The same for the state, at the newest shared height where both roots are known. None: no verdict.
-                rooted = max((h for h in common if known(views[a], h) and known(views[b], h)), default=None)
-                if rooted is not None:
+                # The state is compared on the same block only: another block has another state, and that is the block
+                # verdict above, which a later agreement settles. Newest such height with both roots, if fresh enough.
+                rooted = max((h for h in common if known(views[a], h) and known(views[b], h) and views[a][h][1] == views[b][h][1]), default=None)
+                if rooted is None:
+                    continue
+                at = min(views[a][rooted][0], views[b][rooted][0])
+                if a == self.producer_local:
+                    compared_at[b] = at
+                if now - at <= ROOT_FRESH_SECS:
                     out.append(metric("wrfcoin_producer_report_state_mismatch", int(views[a][rooted][2] != views[b][rooted][2]), pair))
+                    out.append(metric("wrfcoin_producer_report_state_height", rooted, pair))
         # Comparable depends on that producer and this node alone, never on another producer being up: at the newest
         # height whose block this node also has, it sent a state root.
         compared = {}
         for alias, _ in self.producer_peers:
             shared = max((h for h in fresh.get(alias, {}) if h in own), default=None)
             compared[alias] = int(shared is not None and known(fresh[alias], shared))
+        # How long ago this node's own state was last compared with each producer; the log window when never in it.
+        for alias, _ in self.producer_peers:
+            age = now - compared_at.get(alias, 0.0)
+            out.append(metric("wrfcoin_producer_state_compared_age_seconds", min(max(0.0, age), REPORT_WINDOW_SECS), {"producer": alias}))
         out.append(metric("wrfcoin_producer_report_own_roots", sum(known(own, h) for h in own)))
         out.extend(metric("wrfcoin_producer_report_comparable", ok, {"producer": alias}) for alias, ok in compared.items())
         return out

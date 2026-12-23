@@ -51,6 +51,30 @@ tests:
             exp_annotations:
               summary: "Cannot see producer mango: its chain is not being checked"
               description: "This node has no usable chain status from it, so a state disagreement would go unnoticed. Check that host and its P2P connection."
+  # Both producers are visible and agree, but this node has no root of its own to compare: pages after about 25 minutes.
+  # A gap as long as a few own blocks does not, it clears once compared again, a producer that is not comparable is
+  # ProducerNotVisible's, and an open disagreement is not paged twice.
+  - interval: 1m
+    input_series:
+      - {series: 'wrfcoin_producer_state_compared_age_seconds{job="e",instance="i",producer="ws"}', values: '30+60x39 30x20'}
+      - {series: 'wrfcoin_producer_report_comparable{job="e",instance="i",producer="ws"}', values: '1x60'}
+      - {series: 'wrfcoin_producer_state_compared_age_seconds{job="e",instance="i",producer="mango"}', values: '30+60x12 30+60x12 30+60x12 30x20'}
+      - {series: 'wrfcoin_producer_report_comparable{job="e",instance="i",producer="mango"}', values: '1x60'}
+      - {series: 'wrfcoin_producer_state_compared_age_seconds{job="e",instance="i",producer="gone"}', values: '1800x60'}
+      - {series: 'wrfcoin_producer_report_comparable{job="e",instance="i",producer="gone"}', values: '0x60'}
+      - {series: 'wrfcoin_producer_state_compared_age_seconds{job="forked",instance="i",producer="ws"}', values: '1800x60'}
+      - {series: 'wrfcoin_producer_report_comparable{job="forked",instance="i",producer="ws"}', values: '1x60'}
+      - {series: 'wrfcoin_producer_report_block_mismatch{job="forked",instance="i",producer="n5",other="ws"}', values: '1x60'}
+    alert_rule_test:
+      - {eval_time: 24m, alertname: ProducerStateNotCompared, exp_alerts: []}
+      - eval_time: 27m
+        alertname: ProducerStateNotCompared
+        exp_alerts:
+          - exp_labels: {severity: critical, service: producer, job: e, instance: i, producer: ws}
+            exp_annotations:
+              summary: "The chain state of ws is not being compared with this node"
+              description: "It reports in and has the same blocks, but for 25+ minutes no block had a state root from both sides, so a different state would go unnoticed. Check the node's log lines 'Accepted P2P block' in Loki."
+      - {eval_time: 45m, alertname: ProducerStateNotCompared, exp_alerts: []}
   # Behind.
   - interval: 1m
     input_series:
