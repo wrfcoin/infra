@@ -13,6 +13,7 @@ services:
       WRFCOIN_EXPECTED_DB_MIGRATION: "0051_weather_daily_release_cursor"
   weather-daily-release:
     image: wrfcoin/backend:testnet-local
+    pull_policy: never
     profiles: ["weather-daily-release"]
     command: ["node", "dist/weather_daily_release.cjs"]
     user: "1001:1001"

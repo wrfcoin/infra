@@ -8,3 +8,4 @@
 services:
   wrfcoin-node:
     image: wrfcoin/native-chain:testnet-rollback
+    pull_policy: never

@@ -21,46 +21,55 @@ services:
       context: ${WRFCOIN_ROOT:?Set WRFCOIN_ROOT to the parent of the source checkouts}
   db-migrate:
     image: wrfcoin/backend:testnet-local
+    pull_policy: never
   wrfcoin-governance:
     image: wrfcoin/backend:testnet-local
+    pull_policy: never
     tmpfs:
       - /tmp:noexec,nosuid,size=50m
       - /app/backend/logs:noexec,nosuid,size=50m
       - /run:noexec,nosuid,size=10m
   wrfcoin-iot:
     image: wrfcoin/backend:testnet-local
+    pull_policy: never
     tmpfs:
       - /tmp:noexec,nosuid,size=50m
       - /app/backend/logs:noexec,nosuid,size=50m
       - /run:noexec,nosuid,size=10m
   wrfcoin-weather-earnings:
     image: wrfcoin/backend:testnet-local
+    pull_policy: never
     tmpfs:
       - /tmp:noexec,nosuid,size=50m
       - /app/backend/logs:noexec,nosuid,size=50m
       - /run:noexec,nosuid,size=10m
   wrfcoin-faucet:
     image: wrfcoin/faucet:testnet-local
+    pull_policy: never
     build:
       context: ${WRFCOIN_ROOT:?Set WRFCOIN_ROOT to the parent of the source checkouts}/infra
       dockerfile: testnet/services/faucet/Dockerfile
   wrfcoin-cross-chain:
     image: wrfcoin/backend:testnet-local
+    pull_policy: never
     build:
       context: ${WRFCOIN_ROOT:?Set WRFCOIN_ROOT to the parent of the source checkouts}
       dockerfile: infra/infra/docker/Dockerfile.backend
   wrfcoin-compute:
     image: wrfcoin/backend:testnet-local
+    pull_policy: never
     build:
       context: ${WRFCOIN_ROOT:?Set WRFCOIN_ROOT to the parent of the source checkouts}
       dockerfile: infra/infra/docker/Dockerfile.backend
   wrfcoin-ml:
     image: wrfcoin/backend:testnet-local
+    pull_policy: never
     build:
       context: ${WRFCOIN_ROOT:?Set WRFCOIN_ROOT to the parent of the source checkouts}
       dockerfile: infra/infra/docker/Dockerfile.backend
   wrfcoin-node-discovery:
     image: wrfcoin/backend:testnet-local
+    pull_policy: never
     build:
       context: ${WRFCOIN_ROOT:?Set WRFCOIN_ROOT to the parent of the source checkouts}
       dockerfile: infra/infra/docker/Dockerfile.backend

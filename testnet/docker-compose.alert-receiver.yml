@@ -28,6 +28,7 @@
 services:
   alert-receiver:
     image: wrfcoin/alert-receiver:testnet-local
+    pull_policy: never
     build:
       context: .
       dockerfile: services/alert-receiver/Dockerfile

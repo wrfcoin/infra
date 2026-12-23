@@ -7,6 +7,7 @@
 services:
   oracle-softhsm-init:
     image: ${WRFCOIN_TESTNET_ATTESTER_IMAGE:-wrfcoin/oracle-attester:testnet-local}
+    pull_policy: never
     build:
       context: ${WRFCOIN_ROOT:-${WRFCOIN_DEPLOY_ROOT:-/path/to/wrfcoin-deploy}}
       dockerfile: infra/infra/docker/Dockerfile.core
@@ -118,6 +119,7 @@ services:
 
   oracle-attester:
     image: ${WRFCOIN_TESTNET_ATTESTER_IMAGE:-wrfcoin/oracle-attester:testnet-local}
+    pull_policy: never
     build:
       context: ${WRFCOIN_ROOT:-${WRFCOIN_DEPLOY_ROOT:-/path/to/wrfcoin-deploy}}
       dockerfile: infra/infra/docker/Dockerfile.core

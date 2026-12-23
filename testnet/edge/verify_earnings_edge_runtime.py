@@ -74,10 +74,10 @@ def edge(config: str, port: str, snippet: str, gate: str | None):
             options += ["-e", f"PUBLIC_READONLY_API={gate}"]
         mount = ["-v", f"{target}:/etc/caddy:ro"]
         # Validate the real config, including rate_limit, before serving it.
-        run("docker", "run", "--rm", *options, *mount, IMAGE,
+        run("docker", "run", "--pull", "never", "--rm", *options, *mount, IMAGE,
             "caddy", "validate", "--config", "/etc/caddy/Caddyfile")
         try:
-            run("docker", "run", "--rm", "-d", "--name", name, "--network", "bridge",
+            run("docker", "run", "--pull", "never", "--rm", "-d", "--name", name, "--network", "bridge",
                 "--add-host", "wrfcoin-testnet-backend:127.0.0.1",
                 "--add-host", "wrfcoin-testnet-frontend:127.0.0.1",
                 "-p", f"127.0.0.1::{port}", *options, *mount, IMAGE,

@@ -213,6 +213,7 @@ spec:
         container:
           name: verification
           image: wrfcoin/test-runner:latest
+          imagePullPolicy: Never
           command: ['/bin/bash']
           args: ['-c', 'npm run test:disaster-recovery']
 

@@ -83,6 +83,7 @@ spec:
       containers:
         - name: wrfcoin-api
           image: wrfcoin/api:{{.Values.image.tag}}
+          imagePullPolicy: Never
           ports:
             - containerPort: 8080
               name: http

@@ -5,3 +5,4 @@
 services:
   wrfcoin-node:
     image: wrfcoin/native-chain:testnet-local
+    pull_policy: never

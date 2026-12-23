@@ -157,7 +157,7 @@ adapt_json=""
 if command -v caddy >/dev/null 2>&1; then
   adapt_json="$(cd "${REPO}/testnet/edge" && caddy adapt --config Caddyfile.funnel --adapter caddyfile 2>/dev/null)"
 elif command -v docker >/dev/null 2>&1 && docker image inspect "${CADDY_IMG}" >/dev/null 2>&1; then
-  adapt_json="$(cd "${REPO}/testnet/edge" && docker run --rm \
+  adapt_json="$(cd "${REPO}/testnet/edge" && docker run --pull never --rm \
     -v "$PWD/Caddyfile.funnel:/etc/caddy/Caddyfile:ro" \
     -v "$PWD/public_onboarding.caddy:/etc/caddy/public_onboarding.caddy:ro" \
     -v "$PWD/downloads.caddy:/etc/caddy/downloads.caddy:ro" \
@@ -192,7 +192,7 @@ echo "== runtime path matrix against the real edge (skipped without the edge ima
 # %-encoded variants follow their canonical path.
 if command -v docker >/dev/null 2>&1 && docker image inspect "${CADDY_IMG}" >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then
   probe_name="edge-onboarding-test-$$"
-  if docker run -d --rm --name "${probe_name}" -p 127.0.0.1::8444 \
+  if docker run --pull never -d --rm --name "${probe_name}" -p 127.0.0.1::8444 \
       -v "${REPO}/testnet/edge/Caddyfile.funnel:/etc/caddy/Caddyfile:ro" \
       -v "${REPO}/testnet/edge/public_onboarding.caddy:/etc/caddy/public_onboarding.caddy:ro" \
       -v "${REPO}/testnet/edge/downloads.caddy:/etc/caddy/downloads.caddy:ro" \
@@ -299,7 +299,7 @@ if command -v docker >/dev/null 2>&1 && docker image inspect "${CADDY_IMG}" >/de
     # (30 per minute per client IP) with the checks above, so on the same edge they would answer 429.
     docker stop "${probe_name}" >/dev/null 2>&1
     probe_name="edge-onboarding-phone-test-$$"
-    if docker run -d --rm --name "${probe_name}" -p 127.0.0.1::8444 \
+    if docker run --pull never -d --rm --name "${probe_name}" -p 127.0.0.1::8444 \
         -v "${REPO}/testnet/edge/Caddyfile.funnel:/etc/caddy/Caddyfile:ro" \
         -v "${REPO}/testnet/edge/public_onboarding.caddy:/etc/caddy/public_onboarding.caddy:ro" \
         -v "${REPO}/testnet/edge/downloads.caddy:/etc/caddy/downloads.caddy:ro" \

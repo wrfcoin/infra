@@ -407,7 +407,7 @@ def prove_edge(label: str, config_text: str, container_port: str, snippet_text: 
             (caddy_dir / "public_onboarding.caddy").write_text(snippet_text, encoding="utf-8")
         try:
             run(
-                "docker", "run", "--rm", "-d", "--name", name, "--network", "bridge",
+                "docker", "run", "--pull", "never", "--rm", "-d", "--name", name, "--network", "bridge",
                 "--add-host", "wrfcoin-testnet-backend:127.0.0.1",
                 "--add-host", "wrfcoin-testnet-frontend:127.0.0.1",
                 "-p", f"127.0.0.1::{container_port}", "-e", "ACME_EMAIL=local@example.invalid",
@@ -489,7 +489,7 @@ def prove_noncanonical_refused(label: str, config_text: str, container_port: str
                 (caddy_dir / "public_onboarding.caddy").write_text(snippet_text, encoding="utf-8")
             try:
                 run(
-                    "docker", "run", "--rm", "-d", "--name", name, "--network", "bridge",
+                    "docker", "run", "--pull", "never", "--rm", "-d", "--name", name, "--network", "bridge",
                     "--add-host", "wrfcoin-testnet-backend:127.0.0.1",
                     "--add-host", "wrfcoin-testnet-frontend:127.0.0.1",
                     "-p", f"127.0.0.1::{container_port}", "-e", "ACME_EMAIL=local@example.invalid",
@@ -559,7 +559,7 @@ def prove_xff_cannot_reset_the_limit(
         shutil.copy(EDGE / "public_onboarding.caddy", caddy_dir / "public_onboarding.caddy")
         try:
             run(
-                "docker", "run", "--rm", "-d", "--name", name, "--network", "bridge",
+                "docker", "run", "--pull", "never", "--rm", "-d", "--name", name, "--network", "bridge",
                 "--add-host", "wrfcoin-testnet-backend:127.0.0.1",
                 "--add-host", "wrfcoin-testnet-frontend:127.0.0.1",
                 "-p", f"127.0.0.1::{container_port}", "-e", "ACME_EMAIL=local@example.invalid",
@@ -631,7 +631,7 @@ def prove_inbound_xff_is_logged_and_client_ip_is_the_peer(config_text: str, cont
         shutil.copy(EDGE / "public_onboarding.caddy", caddy_dir / "public_onboarding.caddy")
         try:
             run(
-                "docker", "run", "--rm", "-d", "--name", name, "--network", "bridge",
+                "docker", "run", "--pull", "never", "--rm", "-d", "--name", name, "--network", "bridge",
                 "--add-host", "wrfcoin-testnet-backend:127.0.0.1",
                 "--add-host", "wrfcoin-testnet-frontend:127.0.0.1",
                 "-p", f"127.0.0.1::{container_port}", "-e", "ACME_EMAIL=local@example.invalid",
@@ -731,7 +731,7 @@ def prove_readonly_gate(
             (caddy_dir / "public_onboarding.caddy").write_text(snippet_text, encoding="utf-8")
         try:
             run(
-                "docker", "run", "--rm", "-d", "--name", name, "--network", "bridge",
+                "docker", "run", "--pull", "never", "--rm", "-d", "--name", name, "--network", "bridge",
                 "--add-host", "wrfcoin-testnet-backend:127.0.0.1",
                 "--add-host", "wrfcoin-testnet-frontend:127.0.0.1",
                 "-p", f"127.0.0.1::{container_port}", "-e", "ACME_EMAIL=local@example.invalid",
@@ -816,7 +816,7 @@ def prove_readonly_query_lock(
             (caddy_dir / "public_onboarding.caddy").write_text(snippet_text, encoding="utf-8")
         try:
             run(
-                "docker", "run", "--rm", "-d", "--name", name, "--network", "bridge",
+                "docker", "run", "--pull", "never", "--rm", "-d", "--name", name, "--network", "bridge",
                 "--add-host", "wrfcoin-testnet-backend:127.0.0.1",
                 "--add-host", "wrfcoin-testnet-frontend:127.0.0.1",
                 "-p", f"127.0.0.1::{container_port}", "-e", "ACME_EMAIL=local@example.invalid",
@@ -933,7 +933,7 @@ def prove_station_owner_routes(
         (caddy_dir / "public_onboarding.caddy").write_text(snippet, encoding="utf-8")
         try:
             run(
-                "docker", "run", "--rm", "-d", "--name", name, "--network", "bridge",
+                "docker", "run", "--pull", "never", "--rm", "-d", "--name", name, "--network", "bridge",
                 "--add-host", "wrfcoin-testnet-backend:" + (upstream_server.host if upstream_server else "127.0.0.1"),
                 "--add-host", "wrfcoin-testnet-frontend:127.0.0.1",
                 "-p", f"127.0.0.1::{container_port}", "-e", "ACME_EMAIL=local@example.invalid",
@@ -1058,8 +1058,9 @@ def prove_frontend_csp_served(label: str, conf_text: str) -> None:
         for path in (root / "default.conf", root / "html" / "index.html", root / "html" / "assets" / "app.js"):
             path.chmod(0o644)
         try:
+            run("docker", "pull", "--quiet", frontend_nginx_image())  # public, digest-pinned
             run(
-                "docker", "run", "--rm", "-d", "--name", name, "--network", "bridge",
+                "docker", "run", "--pull", "never", "--rm", "-d", "--name", name, "--network", "bridge",
                 "--add-host", "wrfcoin-backend:127.0.0.1",
                 "-p", "127.0.0.1::5000",
                 "-v", f"{root / 'default.conf'}:/etc/nginx/conf.d/default.conf:ro",
@@ -1153,11 +1154,11 @@ def prove_tunnel_address_gives_per_visitor_buckets(config_text: str, container_p
                     f"(is a wrfcoin-ingress network already up on this host?): {created.stderr.strip()}"
                 )
             run(
-                "docker", "run", "--rm", "-d", "--name", stub, "--network", network, "--ip", stub_ip,
+                "docker", "run", "--pull", "never", "--rm", "-d", "--name", stub, "--network", network, "--ip", stub_ip,
                 "-v", f"{stub_dir}:/etc/caddy:ro", IMAGE, "caddy", "run", "--config", "/etc/caddy/Caddyfile",
             )
             run(
-                "docker", "run", "--rm", "-d", "--name", edge, "--network", network, "--ip", edge_ip,
+                "docker", "run", "--pull", "never", "--rm", "-d", "--name", edge, "--network", network, "--ip", edge_ip,
                 "--add-host", f"wrfcoin-testnet-backend:{stub_ip}",
                 "--add-host", f"wrfcoin-testnet-frontend:{stub_ip}",
                 "-p", f"127.0.0.1::{container_port}", "-e", "ACME_EMAIL=local@example.invalid",
@@ -1165,7 +1166,7 @@ def prove_tunnel_address_gives_per_visitor_buckets(config_text: str, container_p
                 "caddy", "run", "--config", "/etc/caddy/Caddyfile",
             )
             for peer, ip in ((tunnel, tunnel_ip), (other, other_ip)):
-                run("docker", "run", "--rm", "-d", "--name", peer, "--network", network, "--ip", ip,
+                run("docker", "run", "--pull", "never", "--rm", "-d", "--name", peer, "--network", network, "--ip", ip,
                     IMAGE, "sleep", "300")
             for _ in range(30):
                 mapped = run("docker", "port", edge, f"{container_port}/tcp", check=False)
@@ -1902,7 +1903,7 @@ def prove_parity_reads(
                 (caddy_dir / "public_onboarding.caddy").write_text(snippet_text, encoding="utf-8")
             try:
                 run(
-                    "docker", "run", "--rm", "-d", "--name", name, "--network", "bridge",
+                    "docker", "run", "--pull", "never", "--rm", "-d", "--name", name, "--network", "bridge",
                     "--add-host", "wrfcoin-testnet-backend:127.0.0.1",
                     "--add-host", "wrfcoin-testnet-frontend:127.0.0.1",
                     "-p", f"127.0.0.1::{container_port}", "-e", "ACME_EMAIL=local@example.invalid",
@@ -1946,7 +1947,7 @@ def prove_weather_noaa_zone(label: str, config_text: str, container_port: str) -
         shutil.copy(EDGE / "public_onboarding.caddy", caddy_dir / "public_onboarding.caddy")
         try:
             run(
-                "docker", "run", "--rm", "-d", "--name", name, "--network", "bridge",
+                "docker", "run", "--pull", "never", "--rm", "-d", "--name", name, "--network", "bridge",
                 "--add-host", "wrfcoin-testnet-backend:127.0.0.1",
                 "--add-host", "wrfcoin-testnet-frontend:127.0.0.1",
                 "-p", f"127.0.0.1::{container_port}", "-e", "ACME_EMAIL=local@example.invalid",

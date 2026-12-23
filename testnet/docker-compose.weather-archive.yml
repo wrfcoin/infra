@@ -6,6 +6,7 @@ services:
       WRFCOIN_EXPECTED_DB_MIGRATION: "0028_weather_archive_day_index"
   weather-ipfs-archive:
     image: wrfcoin/backend:testnet-local
+    pull_policy: never
     profiles: ["weather-archive"]
     command: ["node", "dist/weather_ipfs_archive.cjs"]
     user: "1001:1001"

@@ -20,9 +20,8 @@ variable "namespace" {
 }
 
 variable "image" {
-  description = "Container image for the compute-agent"
+  description = "Container image for the compute-agent, in a registry the cluster can read. There is no default: no image is published."
   type        = string
-  default     = "wrfcoin/compute-agent:latest"
 }
 
 variable "replicas" {

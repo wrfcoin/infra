@@ -156,6 +156,7 @@ services:
 
   softhsm-init:
     image: wrfcoin/native-chain:testnet-local
+    pull_policy: never
     container_name: wrfcoin-testnet-softhsm-init
     restart: unless-stopped
     user: "1001:1001"
@@ -298,6 +299,7 @@ services:
 
   softhsm-seed-init:
     image: wrfcoin/native-chain:testnet-local
+    pull_policy: never
     container_name: wrfcoin-testnet-seed-softhsm-init
     restart: unless-stopped
     profiles: ["seed"]
@@ -424,6 +426,7 @@ services:
 
   db-migrate:
     image: wrfcoin/backend:testnet
+    pull_policy: never
     container_name: wrfcoin-testnet-db-migrate
     # Drizzle migrations are baked into the backend image via infra/docker/Dockerfile.backend.
     # Keep db-migrate self-contained so fresh clones do not need host ../backend bind mounts.
@@ -473,6 +476,7 @@ services:
 
   wrfcoin-node:
     image: wrfcoin/native-chain:testnet-local
+    pull_policy: never
     # 777 adds no environment entries; 888 requires all public bootstrap inputs.
     env_file: bootstrap.${WRFCOIN_CHAIN_ID:-777}.env
     container_name: wrfcoin-testnet-node
@@ -706,6 +710,7 @@ services:
 
   wrfcoin-seed:
     image: wrfcoin/native-chain:testnet-local
+    pull_policy: never
     env_file: bootstrap.${WRFCOIN_CHAIN_ID:-777}.env
     container_name: wrfcoin-testnet-seed
     restart: unless-stopped
@@ -915,6 +920,7 @@ services:
 
   wrfcoin-faucet:
     image: wrfcoin/faucet:testnet
+    pull_policy: never
     build:
       context: ..
       dockerfile: testnet/services/faucet/Dockerfile
@@ -1046,6 +1052,7 @@ services:
 
   wrfcoin-bond-admission:
     image: wrfcoin/bond-admission:testnet
+    pull_policy: never
     build:
       context: ..
       dockerfile: testnet/services/bond-admission/Dockerfile
@@ -1120,6 +1127,7 @@ services:
 
   wrfcoin-claim-mailbox:
     image: wrfcoin/claim-mailbox:testnet
+    pull_policy: never
     build:
       context: ..
       dockerfile: testnet/services/claim-mailbox/Dockerfile
@@ -1196,6 +1204,7 @@ services:
 
   wrfcoin-station-registrar:
     image: wrfcoin/station-registrar:testnet
+    pull_policy: never
     build:
       context: ..
       dockerfile: testnet/services/station-registrar/Dockerfile
@@ -1300,6 +1309,7 @@ services:
 
   wrfcoin-backend:
     image: wrfcoin/backend:testnet
+    pull_policy: never
     container_name: wrfcoin-testnet-backend
     restart: unless-stopped
     ports:
@@ -1578,6 +1588,7 @@ services:
 
   wrfcoin-governance:
     image: wrfcoin/backend:testnet
+    pull_policy: never
     container_name: wrfcoin-testnet-governance
     restart: unless-stopped
     command: ["node", "dist/governance_server.cjs"]
@@ -1673,6 +1684,7 @@ services:
 
   wrfcoin-iot:
     image: wrfcoin/backend:testnet
+    pull_policy: never
     container_name: wrfcoin-testnet-iot
     restart: unless-stopped
     command: ["node", "dist/iot_sensor.cjs"]
@@ -1751,6 +1763,7 @@ services:
 
   wrfcoin-weather-earnings:
     image: wrfcoin/backend:testnet
+    pull_policy: never
     container_name: wrfcoin-testnet-weather-earnings
     restart: unless-stopped
     command: ["node", "dist/weather_earnings.cjs"]
@@ -1829,6 +1842,7 @@ services:
 
   wrfcoin-cross-chain:
     image: wrfcoin/backend:testnet
+    pull_policy: never
     container_name: wrfcoin-testnet-cross-chain
     restart: unless-stopped
     profiles: ["full"]
@@ -1900,6 +1914,7 @@ services:
 
   wrfcoin-compute:
     image: wrfcoin/backend:testnet
+    pull_policy: never
     container_name: wrfcoin-testnet-compute
     restart: unless-stopped
     profiles: ["full"]
@@ -1925,6 +1940,9 @@ services:
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set}
       OAUTH_STATE_SECRET: ${OAUTH_STATE_SECRET:?OAUTH_STATE_SECRET must be set}
       WRFCOIN_OPERATOR_TOKEN: ${WRFCOIN_OPERATOR_TOKEN:?WRFCOIN_OPERATOR_TOKEN must be set}
+      # Forecast jobs answer 503 until both images are named.
+      WRF_CONTAINER_IMAGE: ${WRF_CONTAINER_IMAGE:-}
+      WRF_WPS_CONTAINER_IMAGE: ${WRF_WPS_CONTAINER_IMAGE:-}
       CORS_ORIGIN: ${CORS_ORIGIN:-}
       LOG_LEVEL: ${LOG_LEVEL:-info}
       PAYMASTER_CHAIN_ID: "${WRFCOIN_CHAIN_ID:-777}"
@@ -1973,6 +1991,7 @@ services:
 
   wrfcoin-ml:
     image: wrfcoin/backend:testnet
+    pull_policy: never
     container_name: wrfcoin-testnet-ml
     restart: unless-stopped
     profiles: ["full"]
@@ -2084,6 +2103,7 @@ services:
 
   storage-node:
     image: wrfcoin/storage-node:testnet-local
+    pull_policy: never
     profiles: ["ipfs-storage"]
     build:
       context: ${WRFCOIN_ROOT:-../..}
@@ -2120,6 +2140,7 @@ services:
 
   wrfcoin-node-discovery:
     image: wrfcoin/backend:testnet
+    pull_policy: never
     container_name: wrfcoin-testnet-node-discovery
     restart: unless-stopped
     profiles: ["full"]
@@ -2199,6 +2220,7 @@ services:
 
   wrfcoin-explorer:
     image: wrfcoin/explorer:testnet-local
+    pull_policy: never
     container_name: wrfcoin-testnet-explorer
     restart: unless-stopped
     command: ["node", "server.js"]
@@ -2451,6 +2473,7 @@ services:
       dockerfile: testnet/services/sdr-ingest/Dockerfile
       labels: *infra-build-labels
     image: wrfcoin/sdr-ingest:experimental
+    pull_policy: never
     container_name: wrfcoin-testnet-sdr-ingest
     restart: unless-stopped
     profiles: ["experimental"]
@@ -2505,6 +2528,7 @@ services:
 
   wrfcoin-frontend:
     image: wrfcoin/frontend:testnet
+    pull_policy: never
     container_name: wrfcoin-testnet-frontend
     restart: unless-stopped
     ports:
@@ -3161,6 +3185,7 @@ services:
       # No infra provenance labels: this image is built from the separate
       # oracle-reference repository, and it is not a gated release image.
     image: wrfcoin/oracle-reference:testnet-local
+    pull_policy: never
     container_name: wrfcoin-testnet-oracle-reference
     restart: unless-stopped
     security_opt:

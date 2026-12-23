@@ -42,11 +42,11 @@ jobs:
 
       - name: Run health check
         run: |
-          docker run --rm wrfcoin/wrf-nano:ci -c "/usr/local/bin/healthcheck-wrf.sh --wrf"
+          docker run --rm --pull never wrfcoin/wrf-nano:ci -c "/usr/local/bin/healthcheck-wrf.sh --wrf"
 
       - name: Verify WRF executables
         run: |
-          docker run --rm wrfcoin/wrf-nano:ci -c "ls -la /wrf/main/wrf.exe /wrf/main/real.exe"
+          docker run --rm --pull never wrfcoin/wrf-nano:ci -c "ls -la /wrf/main/wrf.exe /wrf/main/real.exe"
 
       # Rotate cache to prevent unbounded growth
       - name: Move cache
