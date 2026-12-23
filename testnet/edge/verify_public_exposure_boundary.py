@@ -397,6 +397,8 @@ EXPECTED = {
     "public_area_warnings": ("GET", r"path_regexp ^/api/area-warnings/-?[0-9]{1,2}\.[0-9],-?[0-9]{1,3}\.[0-9]$", BACKEND),
     "public_area_warnings_subscribe": ("POST", "path /api/area-warnings/subscriptions", ("request_body {", "max_size 4096", "}", *BACKEND)),
     "public_area_warnings_unsubscribe": ("POST", "path /api/area-warnings/unsubscribe", ("request_body {", "max_size 4096", "}", *BACKEND)),
+    # Private page counts: one word as plain text, 64 bytes, no login, off in the backend by default.
+    "public_page_counts": ("POST", "path /api/page-counts", ("request_body {", "max_size 64", "}", *BACKEND)),
     # Account protections (core4 security_key_spend + send_allowlist; frontend#55): own-wallet reads and
     # owner-signed actions, wallet Bearer, lowercase address, no query, JSON writes (32 KiB for up to two
     # WebAuthn assertions, 16 KiB for an allowlist action), wallet_protection_actions zone. Kept LAST.
@@ -500,6 +502,7 @@ GATED = frozenset({
     "public_area_warnings",
     "public_area_warnings_subscribe",
     "public_area_warnings_unsubscribe",
+    "public_page_counts",
     "public_readonly_calibration_certificate",
     "public_readonly_calibration_at",
     "public_readonly_station_ownership",
@@ -667,6 +670,7 @@ READONLY_QUERY_LOCK = {
     "public_area_warnings": 'expression `{query} == ""`',
     "public_area_warnings_subscribe": 'expression `{query} == ""`',
     "public_area_warnings_unsubscribe": 'expression `{query} == ""`',
+    "public_page_counts": 'expression `{query} == ""`',
     "public_readonly_calibration_certificate": 'expression `{query} == ""`',
     "public_readonly_calibration_at": 'expression `{query} == ""`',
     "public_readonly_station_ownership": 'expression `{query} == ""`',
@@ -847,6 +851,8 @@ def verify(root: Path = ROOT) -> None:
         ) + (list(OWN_GATE[name]) if name in OWN_GATE else []) + ([QUERY_LOCK[name]] if name in QUERY_LOCK else []) + ([BEARER_LOCK[name]] if name in BEARER_LOCK else [])
         if name in JSON_BODY:
             approved += ['header Content-Type application/json']
+        if name == "public_page_counts":
+            approved += ['header Content-Type text/plain*']
         if name in MULTIPART_BODY:
             approved += [MULTIPART_BODY[name]]
         if directives(block(policy, f"@{name}")) != approved:
@@ -931,7 +937,7 @@ def verify(root: Path = ROOT) -> None:
     # protection, not widening one. Note this pin fixes only the zone NAME set;
     # zone bodies are unpinned, so a change to those events/window/key values
     # would not fail this gate.
-    if zone_names != {"onboarding", "faucet_claim", "join_snapshot", "public_read", "station_owner_actions", "weather_noaa", "wallet_send", "wolfram_reading_check", "notify_write", "area_warnings_read", "wallet_protection_actions", "forecast_write", "bond_admission", "node_address_write", "station_registrar_write", "governance_advisory_write", "station_archive_consent"}:
+    if zone_names != {"onboarding", "faucet_claim", "join_snapshot", "public_read", "station_owner_actions", "weather_noaa", "wallet_send", "wolfram_reading_check", "notify_write", "area_warnings_read", "page_counts", "wallet_protection_actions", "forecast_write", "bond_admission", "node_address_write", "station_registrar_write", "governance_advisory_write", "station_archive_consent"}:
         raise AssertionError(f"rate-limit zone set drifted: {sorted(zone_names)}")
     expected_zones = {
         "wallet_send": ["match {", "method POST", "path /api/wallet/send", "}", "key {client_ip}", "events 5", "window 1m"],
@@ -983,6 +989,15 @@ def verify(root: Path = ROOT) -> None:
             "window 1m",
         ],
         # Official warnings for a forecast look-up: its own budget, never notify_write's.
+        # Private page counts: one small write per page opened, its own budget.
+        "page_counts": [
+            "match {",
+            "path /api/page-counts",
+            "}",
+            "key {client_ip}",
+            "events 20",
+            "window 1m",
+        ],
         "area_warnings_read": [
             "match {",
             "method GET",
@@ -1868,6 +1883,18 @@ def self_test() -> None:
         "passkey notification routes dropped from notify_write": (
             "testnet/edge/public_onboarding.caddy",
             lambda s: s.replace(" /api/notifications/unsubscribe /api/notifications/passkey/* /api/area-warnings/subscriptions /api/area-warnings/unsubscribe\n", " /api/notifications/unsubscribe /api/area-warnings/subscriptions /api/area-warnings/unsubscribe\n"),
+        ),
+        "page count body cap widened": (
+            "testnet/edge/public_onboarding.caddy",
+            lambda s: s.replace("handle @public_page_counts {\n\t\trequest_body {\n\t\t\tmax_size 64", "handle @public_page_counts {\n\t\trequest_body {\n\t\t\tmax_size 4096"),
+        ),
+        "page count path widened": (
+            "testnet/edge/public_onboarding.caddy",
+            lambda s: s.replace("path /api/page-counts\n\t\tvars", "path /api/page-counts*\n\t\tvars"),
+        ),
+        "page count limit removed": (
+            "testnet/edge/public_onboarding.caddy",
+            lambda s: re.sub(r"\t\tzone page_counts \{.*?\n\t\t\}\n", "", s, count=1, flags=re.S),
         ),
         "area warning reads counted with notification writes": (
             "testnet/edge/public_onboarding.caddy",
