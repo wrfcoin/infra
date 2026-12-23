@@ -1367,45 +1367,59 @@ async function recordPendingClaim(record) {
   });
 }
 
+// Everything here is sent to visitors. Operator facts (node address, wallet, redis, caps, floor) are on /health and /metrics.
 function buildPageConfig({
   walletConfigured = Boolean(FAUCET_WALLET_PRIVKEY && FAUCET_WALLET_ADDRESS),
   apiTokenConfigured = Boolean(FAUCET_API_TOKEN),
   captcha = captchaReadiness({ walletConfigured }),
 } = {}) {
-  const dispense = faucetDispenseReadiness({
-    walletConfigured,
-    apiTokenConfigured,
-    captcha,
-  });
+  const { directClaimsEnabled } = faucetDispenseReadiness({ walletConfigured, apiTokenConfigured, captcha });
   return {
-    appName: 'WRFCoin Faucet',
-    amount: FAUCET_AMOUNT,
-    denomination: FAUCET_DENOMINATION,
     captchaProvider: CAPTCHA_PROVIDER,
-    hcaptchaSitekey: HCAPTCHA_SITEKEY,
-    recaptchaSitekey: RECAPTCHA_SITEKEY,
-    explorerUrl: EXPLORER_URL,
+    explorerUrl: publicUrl(EXPLORER_URL),
     discordInviteUrl: DISCORD_INVITE_URL,
-    hasDiscordWebhook: Boolean(DISCORD_WEBHOOK_URL),
-    rateLimitHours: Math.max(1, Math.round(FAUCET_RATE_LIMIT_SECONDS / 3600)),
-    walletDailyCap: FAUCET_WALLET_DAILY_CAP,
-    globalDailyCap: FAUCET_GLOBAL_DAILY_CAP,
-    walletBalanceFloor: FAUCET_WALLET_BALANCE_FLOOR,
-    trustProxy: TRUST_PROXY_SETTING,
-    nodeUrl: FAUCET_NODE_URL,
-    submitPath: FAUCET_SUBMIT_PATH,
-    walletConfigured: walletConfigured && apiTokenConfigured,
-    ...dispense,
+    directClaimsEnabled,
   };
 }
 
-function renderPage(overrides = {}) {
+// The address when anyone can open it, else ''. A single name, an IP address or a private suffix is an internal host.
+function publicUrl(value) {
+  try {
+    const url = new URL(value);
+    const isPublic = /^https?:$/.test(url.protocol)
+      && /^[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z][a-z0-9-]*[a-z0-9]$/.test(url.hostname)
+      && !/\.(local|localhost|internal|lan|home|arpa|test|invalid)$/.test(url.hostname);
+    return isPublic ? value : '';
+  } catch (_error) {
+    return '';
+  }
+}
+
+// Can the faucet pay a claim now, as far as it knows itself: redis is connected and the last balance read allows a payout.
+let balanceAllowsPayout = false;
+function payoutReady() {
+  return Boolean(redisClient?.isReady) && balanceAllowsPayout;
+}
+
+function pageStatus({ directClaimsEnabled, dispenseMode }, ready) {
+  if (dispenseMode === 'unconfigured' || !ready) {
+    return { kind: 'error', text: 'Not giving out coins right now. Please try again later.' };
+  }
+  return { kind: 'ok', text: directClaimsEnabled ? 'Working now.' : 'Working now, in the WRFCoin app.' };
+}
+
+function renderPage({ payoutReady: ready = payoutReady(), ...overrides } = {}) {
   const configObject = buildPageConfig(overrides);
   const pageConfig = JSON.stringify(configObject);
+  const status = pageStatus(faucetDispenseReadiness(overrides), ready);
   const claimDisabled = configObject.directClaimsEnabled ? '' : ' disabled';
+  const formHidden = configObject.directClaimsEnabled ? '' : ' hidden';
+  const captchaHidden = configObject.captchaProvider === 'off' ? ' hidden' : '';
+  const hours = Math.max(1, Math.round(FAUCET_RATE_LIMIT_SECONDS / 3600));
+  const amount = escapeHtml(`${FAUCET_AMOUNT} ${FAUCET_DENOMINATION}`);
   const disabledNotice = configObject.directClaimsEnabled
     ? ''
-    : `<div id="direct-claims-notice" class="status error">Direct claims are disabled on this faucet. Use the onboarding flow in the WRFCoin app.</div>`;
+    : '<div id="direct-claims-notice" class="status">This page does not take requests. Get test coins in the WRFCoin app.</div>';
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -1478,7 +1492,7 @@ function renderPage(overrides = {}) {
       gap: 10px;
     }
     .pill-row { margin-top: 26px; }
-    .pill, .ops-pill {
+    .pill {
       border-radius: 999px;
       padding: 8px 12px;
       background: rgba(146, 169, 199, 0.1);
@@ -1494,13 +1508,8 @@ function renderPage(overrides = {}) {
       background: rgba(3, 9, 18, 0.5);
     }
     .info-card p { margin: 6px 0 0; color: var(--muted); line-height: 1.55; }
-    .info-grid {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 10px;
-      margin-top: 14px;
-    }
-    .info-grid .ops-pill { justify-self: start; }
+    .info-card .state.ok { color: var(--accent-2); }
+    .info-card .state.error { color: #ffb4b4; }
     .section-head, .receipt-head {
       display: flex;
       justify-content: space-between;
@@ -1628,7 +1637,7 @@ function renderPage(overrides = {}) {
     }
     @media (max-width: 640px) {
       .hero, .panel { padding: 24px; border-radius: 22px; }
-      .receipt-grid, .info-grid { grid-template-columns: 1fr; }
+      .receipt-grid { grid-template-columns: 1fr; }
       h1 { max-width: none; }
     }
   </style>
@@ -1636,36 +1645,27 @@ function renderPage(overrides = {}) {
 <body>
   <main class="shell">
     <section class="hero">
-      <div class="eyebrow">Testnet onboarding</div>
-      <h1>Claim WRF, join the seed, and keep moving.</h1>
+      <div class="eyebrow">WRFCoin testnet</div>
+      <h1>Get free test coins.</h1>
       <p class="lede">
-        The faucet keeps the token drip simple: verify a captcha, pass the Redis-backed IP cooldown,
-        and submit a transparent WRF transfer through the node's REST transaction API.
+        The faucet sends test coins to your WRFCoin wallet, so you can try the testnet. Test coins have no value.
       </p>
       <div class="pill-row">
-        <span class="pill">Captcha: <span id="captcha-provider"></span></span>
-        <span class="pill">Peer IP, wallet, and global caps</span>
-        <span class="pill">Discord alerts optional</span>
+        <span class="pill">${amount} per request</span>
+        <span class="pill">One request every ${hours} ${hours === 1 ? 'hour' : 'hours'}</span>
       </div>
 
       <div class="info-card">
-        <strong>Operator wiring</strong>
-        <p id="operator-copy"></p>
-        <div class="info-grid">
-          <span id="rpc-pill" class="ops-pill">RPC</span>
-          <span id="redis-pill" class="ops-pill">Redis</span>
-          <span id="wallet-pill" class="ops-pill">Wallet key</span>
-          <span id="discord-pill" class="ops-pill">Discord</span>
-        </div>
+        <strong>Is it working?</strong>
+        <p id="faucet-state" class="state ${status.kind}">${status.text}</p>
       </div>
 
       <div class="info-card">
-        <strong>Support</strong>
+        <strong>Need help?</strong>
         <p><a href="https://github.com/wrfcoin/testnet-support/issues" rel="noreferrer">Report a problem</a></p>
-        <p id="discord-copy"></p>
         <div class="field-row" style="margin-top: 12px;">
           <a id="discord-link" class="primary link" href="#" rel="noreferrer" hidden>Open Discord</a>
-          <a id="explorer-link" class="ghost link" href="#" rel="noreferrer">Open explorer</a>
+          <a id="explorer-link" class="ghost link" href="#" rel="noreferrer" hidden>Open explorer</a>
         </div>
       </div>
     </section>
@@ -1673,17 +1673,16 @@ function renderPage(overrides = {}) {
     <section class="panel">
       <div class="section-head">
         <span class="section-title">Faucet request</span>
-        <span class="hint">${escapeHtml(RATE_LIMIT_LABEL)} per peer IP</span>
       </div>
 
       ${disabledNotice}
-      <form id="faucet-form" aria-disabled="${String(!configObject.directClaimsEnabled)}">
+      <form id="faucet-form" aria-disabled="${String(!configObject.directClaimsEnabled)}"${formHidden}>
         <label>
           Wallet address
           <input id="wallet-address" autocomplete="off" spellcheck="false" placeholder="0x..." required${claimDisabled} />
         </label>
 
-        <label>
+        <label${captchaHidden}>
           Captcha token
           <div class="captcha-box">
             <strong id="captcha-title"></strong>
@@ -1695,11 +1694,10 @@ function renderPage(overrides = {}) {
 
         <div class="actions">
           <button id="request-button" class="primary" type="submit"${claimDisabled}>Request WRF</button>
-          <button id="refresh-button" class="ghost" type="button">Refresh config</button>
         </div>
       </form>
 
-      <div id="status" class="status">Waiting for the first request.</div>
+      <div id="status" class="status"${formHidden}></div>
 
       <article id="receipt" class="receipt hidden">
         <div class="receipt-head">
@@ -1742,19 +1740,10 @@ function renderPage(overrides = {}) {
     const captchaInput = document.getElementById('captcha-token');
     const captchaTitle = document.getElementById('captcha-title');
     const captchaHint = document.getElementById('captcha-hint');
-    const captchaWidget = document.getElementById('captcha-widget');
-    const captchaProviderEl = document.getElementById('captcha-provider');
-    const operatorCopy = document.getElementById('operator-copy');
-    const rpcPill = document.getElementById('rpc-pill');
-    const redisPill = document.getElementById('redis-pill');
-    const walletPill = document.getElementById('wallet-pill');
-    const discordPill = document.getElementById('discord-pill');
-    const discordCopy = document.getElementById('discord-copy');
     const discordLink = document.getElementById('discord-link');
     const explorerLink = document.getElementById('explorer-link');
     const receiptExplorer = document.getElementById('receipt-explorer');
     const requestButton = document.getElementById('request-button');
-    const refreshButton = document.getElementById('refresh-button');
     const statusEl = document.getElementById('status');
     const receiptEl = document.getElementById('receipt');
     const receiptHash = document.getElementById('receipt-hash');
@@ -1778,7 +1767,8 @@ function renderPage(overrides = {}) {
       receiptReset.textContent = receipt.rateLimitResetsAt || '-';
       receiptFingerprint.textContent = receipt.ipFingerprint || '-';
       receiptState.textContent = receipt.state || 'approved';
-      receiptExplorer.href = receipt.explorerUrl || config.explorerUrl || '#';
+      receiptExplorer.hidden = !config.explorerUrl;
+      receiptExplorer.href = (config.explorerUrl && receipt.explorerUrl) || config.explorerUrl || '#';
       receiptEl.classList.remove('hidden');
     }
 
@@ -1787,35 +1777,16 @@ function renderPage(overrides = {}) {
       walletInput.disabled = !directClaimsEnabled;
       captchaInput.disabled = !directClaimsEnabled;
       requestButton.disabled = !directClaimsEnabled;
-      captchaProviderEl.textContent = config.captchaProvider || 'off';
-      rpcPill.textContent = 'Node API: ' + (config.nodeUrl || 'unset') + (config.submitPath || '');
-      redisPill.textContent = 'Redis: ' + (config.rateLimitHours || 24) + 'h cooldown';
-      walletPill.textContent = 'Wallet + token: ' + (config.walletConfigured ? 'configured' : 'missing');
-      discordPill.textContent = 'Discord: ' + (config.hasDiscordWebhook ? 'webhook enabled' : 'no webhook');
-      operatorCopy.textContent = 'This faucet submits a transparent transfer to ' + (config.nodeUrl || 'the local node') + (config.submitPath || '') + ' using the ' + (config.walletConfigured ? 'configured wallet + node API token' : 'wallet/token placeholders (not yet configured)') + ', enforces peer IP, wallet, and global daily caps, keeps a ' + (config.walletBalanceFloor || '-') + ' ' + (config.denomination || 'WRF') + ' wallet balance floor, and publishes claims to Prometheus.';
-      discordCopy.textContent = config.hasDiscordWebhook
-        ? 'Discord webhook alerts are active for claim monitoring.'
-        : 'Discord alerts are not configured; the faucet will still work, but no webhook notifications will be sent.';
       if (config.discordInviteUrl) {
         discordLink.href = config.discordInviteUrl;
         discordLink.hidden = false;
       }
-      explorerLink.href = config.explorerUrl || '#';
-      const provider = (config.captchaProvider || 'off').toLowerCase();
-      if (provider === 'hcaptcha') {
-        captchaTitle.textContent = 'hCaptcha';
-        captchaHint.textContent = config.hcaptchaSitekey
-          ? 'Enter the token from hCaptcha. If you embed the widget, post its token into this field.'
-          : 'hCaptcha is enabled but no sitekey was provided.';
-      } else if (provider === 'recaptcha-v3') {
-        captchaTitle.textContent = 'reCAPTCHA v3';
-        captchaHint.textContent = config.recaptchaSitekey
-          ? 'Enter the v3 token generated for the current action.'
-          : 'reCAPTCHA v3 is enabled but no sitekey was provided.';
-      } else {
-        captchaTitle.textContent = 'Captcha disabled for local dev';
-        captchaHint.textContent = 'Set CAPTCHA_PROVIDER to hcaptcha or recaptcha-v3 in .env to require a token.';
+      if (config.explorerUrl) {
+        explorerLink.href = config.explorerUrl;
+        explorerLink.hidden = false;
       }
+      captchaTitle.textContent = config.captchaProvider === 'recaptcha-v3' ? 'reCAPTCHA v3' : 'hCaptcha';
+      captchaHint.textContent = 'Solve the captcha and enter its token here.';
     }
 
     async function copyText(text) {
@@ -1827,7 +1798,7 @@ function renderPage(overrides = {}) {
       receiptEl.classList.add('hidden');
 
       if (config.directClaimsEnabled !== true) {
-        setStatus('error', 'Direct claims are disabled on this faucet. Use the onboarding flow in the WRFCoin app.');
+        setStatus('error', 'This page does not take requests. Get test coins in the WRFCoin app.');
         return;
       }
 
@@ -1871,11 +1842,6 @@ function renderPage(overrides = {}) {
       }
     });
 
-    refreshButton.addEventListener('click', () => {
-      renderConfig();
-      setStatus('', 'Config refreshed.');
-    });
-
     copyReceiptButton.addEventListener('click', async () => {
       if (!lastReceipt) {
         return;
@@ -1898,12 +1864,7 @@ function renderPage(overrides = {}) {
     });
 
     renderConfig();
-    setStatus(
-      config.directClaimsEnabled === true ? '' : 'error',
-      config.directClaimsEnabled === true
-        ? 'Ready. Submit a wallet address and captcha token.'
-        : 'Direct claims are disabled. Use the onboarding flow in the WRFCoin app.',
-    );
+    setStatus('', config.captchaProvider === 'off' ? 'Enter your wallet address.' : 'Enter your wallet address and the captcha token.');
   </script>
 </body>
 </html>`;
@@ -2791,7 +2752,9 @@ async function refreshWalletBalanceGauge() {
     const balance = await getFaucetWalletBalance();
     walletBalanceGauge.set(Number(balance));
     walletBalanceScrapeSuccess.set(1);
+    balanceAllowsPayout = balance - toBaseUnits(FAUCET_AMOUNT) >= toBaseUnits(FAUCET_WALLET_BALANCE_FLOOR);
   } catch (error) {
+    balanceAllowsPayout = false;
     walletBalanceScrapeSuccess.set(0);
     console.error(
       '[faucet] wallet balance gauge refresh failed:',
@@ -2884,6 +2847,8 @@ module.exports = {
   evaluateDailyPayoutCaps,
   buildPageConfig,
   renderPage,
+  payoutReady,
+  publicUrl,
   checkBearerToken,
   resolveRequestIdentity,
   assertFaucetConfiguredForPayout,

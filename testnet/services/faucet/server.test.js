@@ -9,6 +9,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { once } = require('node:events');
+const vm = require('node:vm');
 const { execFileSync } = require('node:child_process');
 
 const {
@@ -30,6 +31,8 @@ const {
   buildDailyPayoutKeys,
   evaluateDailyPayoutCaps,
   renderPage,
+  payoutReady,
+  publicUrl,
   checkBearerToken,
   parseRequiredBaseUnits,
   validateHighWaterConfig,
@@ -337,7 +340,80 @@ test('faucet page does not advertise Discord as a payout gate', () => {
 
   assert.equal(page.includes('Discord gate'), false);
   assert.equal(page.includes('Discord support'), false);
-  assert.equal(page.includes('Discord alerts optional'), true);
+});
+
+/** The page as a browser would run it: the text of each element with an id after the page's own scripts ran. */
+function runPage(page) {
+  const elements = {};
+  const element = () => ({ classList: { add() {}, remove() {}, toggle() {} }, addEventListener() {}, textContent: '', href: '' });
+  const document = { getElementById: (id) => (page.includes(`id="${id}"`) ? (elements[id] ||= element()) : null) };
+  const scripts = [...page.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+  vm.runInNewContext(scripts.join('\n'), { window: {}, document, navigator: {}, location: {}, console });
+  return elements;
+}
+
+test('faucet page source holds no internal host, setting or operator fact', () => {
+  // As deployed: internal node, redis and explorer addresses, a webhook, and a wallet.
+  const env = {
+    PATH: process.env.PATH, FAUCET_NODE_URL: 'http://wrfcoin-node:8556', REDIS_URL: 'redis://:pw@redis:6379',
+    EXPLORER_URL: 'http://localhost:8081', DISCORD_WEBHOOK_URL: 'https://hooks.example/x', FAUCET_WALLET_BALANCE_FLOOR: '98765',
+    FAUCET_GLOBAL_DAILY_CAP: '87654', FAUCET_API_TOKEN: 'token', FAUCET_WALLET_PRIVKEY: '11'.repeat(32), FAUCET_WALLET_ADDRESS: '0x' + 'ab'.repeat(20),
+  };
+  for (const captcha of [{}, { CAPTCHA_PROVIDER: 'hcaptcha', HCAPTCHA_SECRET: 's', HCAPTCHA_SITEKEY: 'k' }]) {
+    const page = execFileSync(process.execPath, ['-e', "process.stdout.write(require('./server').renderPage(), () => process.exit(0))"],
+      { cwd: __dirname, env: { ...env, ...captcha }, encoding: 'utf8' });
+    const found = page.match(/wrfcoin-node|localhost|127\.0\.0\.1|redis|prometheus|transactions\/submit|REST|nodeUrl|submitPath|walletConfigured|apiToken|balanceFloor|98765|dailyCap|87654|trustProxy|dispenseMode|webhook|\.env|CAPTCHA_PROVIDER|operator|0xabab/gi);
+    assert.deepEqual(found, null);
+    for (const [url] of page.matchAll(/https?:\/\/[^\s"'<>\\]+/g)) assert.match(new URL(url).hostname, /^[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$/);
+    runPage(page);
+  }
+});
+
+test('faucet page says what it gives, how often, whether it works now and where to get help', () => {
+  const ready = { walletConfigured: true, apiTokenConfigured: true, payoutReady: true };
+  const cases = [
+    [{ ...ready, captcha: { ok: true } }, /Working now\.</],
+    [{ ...ready, captcha: { ok: false } }, /Working now, in the WRFCoin app\./],
+    [{ ...ready, captcha: { ok: true }, payoutReady: false }, /Not giving out coins right now\./],
+    [{ ...ready, captcha: { ok: false }, payoutReady: false }, /Not giving out coins right now\./],
+    [{ walletConfigured: false, payoutReady: true }, /Not giving out coins right now\./],
+  ];
+  for (const [options, state] of cases) {
+    const page = renderPage(options);
+    assert.match(page, state);
+    assert.match(page, /10 WRF per request/);
+    assert.match(page, /One request every 24 hours/);
+    assert.match(page, /href="https:\/\/github\.com\/wrfcoin\/testnet-support\/issues"/);
+    runPage(page);
+  }
+  assert.equal(renderPage({ ...ready, payoutReady: false, captcha: { ok: true } }).includes('Working now'), false);
+});
+
+test('faucet page links the explorer only at a public address', () => {
+  assert.match(renderPage(), /id="explorer-link"[^>]* hidden>/);
+  assert.equal(publicUrl('https://explorer.example.org/tx'), 'https://explorer.example.org/tx');
+  for (const url of ['http://localhost:8081', 'http://127.0.0.1:1', 'http://10.0.0.5/', 'http://[::1]/', 'http://wrfcoin-explorer:8081', 'http://box.local/', 'http://a.internal', 'javascript:alert(1)', 'x', '']) {
+    assert.equal(publicUrl(url), '', url);
+  }
+});
+
+test('the page counts as ready only with redis and a wallet that can pay', async () => {
+  const script = `
+    const http = require('http'); let balance = '1000000000000';
+    const node = http.createServer((q, s) => { s.setHeader('content-type', 'application/json'); s.end(JSON.stringify({ ok: true, data: { spendable_balance: balance, balance } })); });
+    node.listen(0, '127.0.0.1', async () => {
+      process.env.FAUCET_NODE_URL = 'http://127.0.0.1:' + node.address().port;
+      const f = require('./server'); const out = [f.payoutReady()];
+      await f.refreshWalletBalanceGauge(); out.push(f.payoutReady());
+      f.setRedisClientForTests({ isReady: true }); out.push(f.payoutReady());
+      balance = '1'; await f.refreshWalletBalanceGauge(); out.push(f.payoutReady());
+      balance = '1000000000000'; await f.refreshWalletBalanceGauge(); out.push(f.payoutReady());
+      node.closeAllConnections(); node.close(); await f.refreshWalletBalanceGauge(); out.push(f.payoutReady());
+      process.stdout.write('RESULT ' + JSON.stringify(out), () => process.exit(0));
+    });`;
+  const out = execFileSync(process.execPath, ['-e', script], { cwd: __dirname, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+    env: { PATH: process.env.PATH, FAUCET_API_TOKEN: 't', FAUCET_WALLET_ADDRESS: '0x' + 'ab'.repeat(20), FAUCET_WALLET_PRIVKEY: '11'.repeat(32) } });
+  assert.deepEqual(JSON.parse(out.split('RESULT ')[1]), [false, false, true, false, true, false]);
 });
 
 test('faucet page shows a community link only when one is set', () => {
@@ -356,7 +432,7 @@ test('faucet page disables direct claims and gives the onboarding path when capt
     apiTokenConfigured: true,
     captcha: { ok: false },
   });
-  assert.match(page, /Direct claims are disabled on this faucet/);
+  assert.match(page, /This page does not take requests\. Get test coins in the WRFCoin app\./);
   assert.match(page, /id="faucet-form" aria-disabled="true"/);
   assert.match(page, /id="request-button"[^>]+disabled/);
 });
