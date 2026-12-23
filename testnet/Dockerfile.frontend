@@ -130,6 +130,11 @@ ENV VITE_ENABLE_ADVISORY_VOTING=$VITE_ENABLE_ADVISORY_VOTING
 # the same rules as above.
 ARG VITE_ENABLE_STATUS_PAGE=
 ENV VITE_ENABLE_STATUS_PAGE=$VITE_ENABLE_STATUS_PAGE
+# "Try the API in your browser" /try-the-api and its link on the downloads page:
+# twelve public reads the edge already serves, sent on a click without a login.
+# Public switch on the same rules as above.
+ARG VITE_ENABLE_API_TRY=
+ENV VITE_ENABLE_API_TRY=$VITE_ENABLE_API_TRY
 COPY infra/testnet/frontend-build-flags-guard.sh /usr/local/bin/frontend-build-flags-guard
 RUN WRFCOIN_FRONTEND_BUILD_VARIANT="$WRFCOIN_FRONTEND_BUILD_VARIANT" \
     sh /usr/local/bin/frontend-build-flags-guard /app
@@ -192,6 +197,8 @@ ARG VITE_ENABLE_ADVISORY_VOTING=
 LABEL org.wrfcoin.stage.advisory-voting="$VITE_ENABLE_ADVISORY_VOTING"
 ARG VITE_ENABLE_STATUS_PAGE=
 LABEL org.wrfcoin.stage.status-page="$VITE_ENABLE_STATUS_PAGE"
+ARG VITE_ENABLE_API_TRY=
+LABEL org.wrfcoin.stage.api-try="$VITE_ENABLE_API_TRY"
 
 # Install curl for healthcheck
 RUN apk add --no-cache curl
