@@ -15,7 +15,7 @@ const activeIntervals = [];
 
 // Configuration for your AcuRite Iris 5-in-1 Weather Station
 const ACURITE_CONFIG = {
-  deviceId: process.env.ACURITE_DEVICE_ID || '24:C8:6E:0C:28:38',
+  deviceId: process.env.ACURITE_DEVICE_ID || '02:00:00:00:00:01',
   localIP: process.env.ACURITE_LOCAL_IP || '192.168.1.40',
   collectionInterval: 60000, // 60 seconds
   submissionEndpoint: 'http://localhost:4000/api/weather/submit'
