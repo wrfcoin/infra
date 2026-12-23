@@ -725,6 +725,10 @@ test('definitive rejection = a direct 4xx with core4\'s exact error envelope and
   // Not definitive: anything else.
   const unknown = [
     [409, envelope({ code: 'REPLAY_REJECTED', message: 'replayed nonce' })], // the nonce was admitted
+    [409, envelope({ code: 'TRANSACTION_ALREADY_PENDING', message: 'Failed to add transaction: Launch protocol replay detected' })],
+    [409, envelope({ code: 'SOMETHING_NEWER', message: 'x' })],
+    [400, envelope({ code: 'TRANSACTION_REJECTED', message: 'Failed to add transaction: Launch protocol replay detected' })],
+    [400, envelope({ code: 'TRANSACTION_REJECTED', message: 'Failed to add transaction: Transaction already in mempool' })],
     [400, { message: 'insufficient spendable balance' }], // a bare message is not a rejection
     [400, { ok: false, error: validation }], // no data/meta: not the envelope
     [400, envelope(validation, { extra: 1 })],
