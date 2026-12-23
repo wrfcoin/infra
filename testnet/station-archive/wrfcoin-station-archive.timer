@@ -1,0 +1,13 @@
+[Unit]
+Description=Run the WRFCoin station archive every 6 hours
+
+[Timer]
+# A day is final about 2 h 10 min after midnight UTC (100 blocks), so the first run is at 03:30. The later ones only
+# have work when a day is still missing.
+OnCalendar=*-*-* 03,09,15,21:30:00 UTC
+Persistent=true
+AccuracySec=1min
+Unit=wrfcoin-station-archive.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,98 @@
+{
+  "schema": "wrfcoin-station-archive-files/v1",
+  "repo": "wrfcoin/storage-providers",
+  "commit": "4e54120de040b1718c8013723c4031c056c6a912",
+  "files": [
+    {
+      "name": "archive_daily.py",
+      "to": "/opt/wrfcoin-station-archive/4e54120de040b1718c8013723c4031c056c6a912/archive_daily.py",
+      "owner": "root",
+      "mode": "0644",
+      "sha256": "3c14e56de27d29f5f79c70d681769e2ec6664bcd0dd556260fd578b1ae30f7ba"
+    },
+    {
+      "name": "archive_days.py",
+      "to": "/opt/wrfcoin-station-archive/4e54120de040b1718c8013723c4031c056c6a912/archive_days.py",
+      "owner": "root",
+      "mode": "0644",
+      "sha256": "4f18a38a4eed3aa7b626a6fbe4c3bff74b4aee8ec7dabad4cbb7186887e6102c"
+    },
+    {
+      "name": "archive_readme.txt",
+      "to": "/opt/wrfcoin-station-archive/4e54120de040b1718c8013723c4031c056c6a912/archive_readme.txt",
+      "owner": "root",
+      "mode": "0644",
+      "sha256": "0e05948b1689c866e07c9c1856f04939a8cd464a385c819982d12ee0f8dc076b"
+    },
+    {
+      "name": "archive_remove.py",
+      "to": "/opt/wrfcoin-station-archive/4e54120de040b1718c8013723c4031c056c6a912/archive_remove.py",
+      "owner": "root",
+      "mode": "0644",
+      "sha256": "915d4e55ebbc4b22474cd72ccdab30720e1172c7d8d4901eae84614802bc180a"
+    },
+    {
+      "name": "archive_station_job.py",
+      "to": "/opt/wrfcoin-station-archive/4e54120de040b1718c8013723c4031c056c6a912/archive_station_job.py",
+      "owner": "root",
+      "mode": "0644",
+      "sha256": "6c96c620b60a0313f7b12e4d9d9f89081013c3262ac5a11db4e4d122f7c2240e"
+    },
+    {
+      "name": "archive_index.py",
+      "to": "/opt/wrfcoin-station-archive/4e54120de040b1718c8013723c4031c056c6a912/archive_index.py",
+      "owner": "root",
+      "mode": "0644",
+      "sha256": "157d150c288862797a9e9b8303bb1ed214cc18f8344956cede1797dfce6b0a9f"
+    },
+    {
+      "name": "archive_publish.py",
+      "to": "/opt/wrfcoin-station-archive/4e54120de040b1718c8013723c4031c056c6a912/archive_publish.py",
+      "owner": "root",
+      "mode": "0644",
+      "sha256": "4c774988764c0c47eefe015a12b93dcb9b02d4fa285d541ce6cd5b40df084ec9"
+    },
+    {
+      "name": "archive_station_day.py",
+      "to": "/opt/wrfcoin-station-archive/4e54120de040b1718c8013723c4031c056c6a912/archive_station_day.py",
+      "owner": "root",
+      "mode": "0644",
+      "sha256": "059509ed9c27f95ae448abafc686a4d47dd4009c4ca01ee966bd6b5c6aa3d274"
+    },
+    {
+      "name": "archive_keeper.py",
+      "to": "/opt/wrfcoin-station-archive/4e54120de040b1718c8013723c4031c056c6a912/archive_keeper.py",
+      "owner": "root",
+      "mode": "0644",
+      "sha256": "e5f4083c3ed13f014142c29aae845a3589011571c6fbcc4a0ec4644807320e58"
+    },
+    {
+      "name": "archive_chain.py",
+      "to": "/opt/wrfcoin-station-archive/4e54120de040b1718c8013723c4031c056c6a912/archive_chain.py",
+      "owner": "root",
+      "mode": "0644",
+      "sha256": "3ddcc71ba64545294e76d98fe0e1753826606e6f003d0cc1d98e7fb3081fd3d1"
+    },
+    {
+      "name": "archive_verify.py",
+      "to": "/opt/wrfcoin-station-archive/4e54120de040b1718c8013723c4031c056c6a912/archive_verify.py",
+      "owner": "root",
+      "mode": "0644",
+      "sha256": "6e9694116e85b7641956c2803b635ab15da097886b28eceb5291f07f3c2e9b58"
+    },
+    {
+      "name": "wrfcoin-station-archive.service",
+      "to": "/etc/systemd/system/wrfcoin-station-archive.service",
+      "owner": "root",
+      "mode": "0644",
+      "sha256": "1ec0e626186492e8912c85755fff0b2e2fbafc557a755f86767c993684b49c1d"
+    },
+    {
+      "name": "wrfcoin-station-archive.timer",
+      "to": "/etc/systemd/system/wrfcoin-station-archive.timer",
+      "owner": "root",
+      "mode": "0644",
+      "sha256": "cc8d6f3e01d46384f0210cd59f335f459747af501abe38ad444d22b3abd7c452"
+    }
+  ]
+}

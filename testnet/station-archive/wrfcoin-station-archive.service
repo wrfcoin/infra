@@ -1,0 +1,24 @@
+[Unit]
+Description=WRFCoin station archive: one pass over the finished days (README.md here)
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# root, because it asks Docker for the private list.
+User=root
+ExecStart=/usr/bin/python3 -I /opt/wrfcoin-station-archive/4e54120de040b1718c8013723c4031c056c6a912/archive_daily.py /etc/wrfcoin-station-archive/settings.json
+# At most 1,200 reads at 10 a minute take two hours. The limit is hard; a cut-off day is thrown away.
+TimeoutStartSec=150min
+TimeoutStopSec=60
+Nice=19
+CPUWeight=10
+IOSchedulingClass=idle
+MemoryMax=512M
+UMask=0022
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/wrfcoin-archive /var/lib/wrfcoin-archive-run /var/lib/node_exporter/textfile_collector
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

@@ -1,0 +1,14 @@
+{
+  "schema": "wrfcoin-archive-daily/v1",
+  "publish": false,
+  "firstDay": null,
+  "chainId": "888",
+  "networkId": "testnet",
+  "genesisHash": "553a3758386d9631037d7469686acb4a121ced81dcf5cde256e2d05667c5f332",
+  "api": "http://127.0.0.1:4001",
+  "container": "wrfcoin-testnet-backend",
+  "archive": "/var/lib/wrfcoin-archive",
+  "state": "/var/lib/wrfcoin-archive-run",
+  "privateWords": "/etc/wrfcoin-station-archive/private-words.json",
+  "metrics": "/var/lib/node_exporter/textfile_collector/wrfcoin_station_archive.prom"
+}
