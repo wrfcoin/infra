@@ -967,6 +967,24 @@
 		reverse_proxy wrfcoin-testnet-backend:4001
 	}
 
+	# Private page counts (backend page-count-routes.ts): one word from the backend's fixed list as plain
+	# text, at most 64 bytes, counted per day with nothing about the visitor. The word is in the body so
+	# that the access log never says which page was opened. The backend answers 404 until
+	# PAGE_COUNTS_ENABLED=true.
+	@public_page_counts {
+		method POST
+		path /api/page-counts
+		vars {env.PUBLIC_READONLY_API} on
+		expression `{query} == ""`
+		header Content-Type text/plain*
+	}
+	handle @public_page_counts {
+		request_body {
+			max_size 64
+		}
+		reverse_proxy wrfcoin-testnet-backend:4001
+	}
+
 	# Station calibration certificate status (backend calibration-certificate-routes.ts, core4#388/#435,
 	# frontend station page badge): GET /api/calibration-certificates/station/<public alias: st_ + 12
 	# lowercase hex>, no query. The backend re-verifies the stored trust-root-signed certificate on every
@@ -1938,6 +1956,15 @@
 			}
 			key {client_ip}
 			events 10
+			window 1m
+		}
+		# Private page counts: one small write per page opened, in its own budget.
+		zone page_counts {
+			match {
+				path /api/page-counts
+			}
+			key {client_ip}
+			events 20
 			window 1m
 		}
 		# Official warnings for the square of a forecast look-up: one read per look-up. Its own zone: in

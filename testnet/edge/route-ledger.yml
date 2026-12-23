@@ -171,6 +171,11 @@ services:
       has its own area_warnings_read zone (10 per minute per IP), the POSTs are counted by
       notify_write; the backend answers 503 until AREA_WARNINGS_ENABLED=true. Same
       PUBLIC_READONLY_API=on gate.
+      Private page counts (backend page-count-routes.ts) add POST /api/page-counts: one word from a
+      fixed list as text/plain, at most 64 bytes, no query and no login, counted by its own
+      page_counts zone (20 per minute per IP). The word is in the body, so the access log never
+      says which page was opened. The backend answers 404 until PAGE_COUNTS_ENABLED=true. Same
+      PUBLIC_READONLY_API=on gate.
       The station page's calibration badge adds GET
       /api/calibration-certificates/station/st_<12 lowercase hex> (public alias only, no query);
       the backend re-verifies the trust-root-signed certificate on every read and answers 404

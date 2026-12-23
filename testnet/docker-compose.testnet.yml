@@ -1505,6 +1505,8 @@ services:
       CHAIN_REWARD_EARNINGS_ENABLED: ${CHAIN_REWARD_EARNINGS_ENABLED:-false}
       CHAIN_REWARD_INDEX_ENABLED: ${CHAIN_REWARD_INDEX_ENABLED:-false}
       FORECAST_COMPETITIONS_ENABLED: ${FORECAST_COMPETITIONS_ENABLED:-false}
+      # Needs migration 0058, and a website whose privacy page says that page openings are counted.
+      PAGE_COUNTS_ENABLED: ${PAGE_COUNTS_ENABLED:-false}
       # Needs migration 0056. Reads api.weather.gov (free); web push needs the WEB_PUSH_VAPID_* keys.
       AREA_WARNINGS_ENABLED: ${AREA_WARNINGS_ENABLED:-false}
       # ntfy needs its own server; there is no default.

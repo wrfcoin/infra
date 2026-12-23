@@ -1903,6 +1903,17 @@ AREA_WARNING_CASES = (
     ("GET", f"{_AW}", (), 404),
 )
 
+# Private page counts: one word as plain text, no login, no query. A listed page name in the address is refused.
+_TEXT = ("Content-Type: text/plain;charset=UTF-8",)
+PAGE_COUNT_CASES = (
+    ("POST", "/api/page-counts", _TEXT, 502),
+    ("POST", "/api/page-counts", _JSON, 404),
+    ("POST", "/api/page-counts", (), 404),
+    ("POST", "/api/page-counts?page=map", _TEXT, 404),
+    ("POST", "/api/page-counts/map", _TEXT, 404),
+    ("GET", "/api/page-counts", (), 404),
+)
+
 # Account protections (core4 security_key_spend + send_allowlist; frontend#55): own-wallet reads and
 # owner-signed actions, wallet Bearer, lowercase address, exact paths, no query, JSON writes. The two
 # action POSTs are also counted by wallet_protection_actions (5/min), so these run 5 to an edge.
@@ -2194,6 +2205,8 @@ def main() -> None:
         prove_parity_reads(f"{label}-passkey-notifications", text, port, "on", PASSKEY_NOTIFICATION_CASES, 8)
         prove_parity_reads(f"{label}-area-warnings-gate", text, port, None, AREA_WARNING_CASES[:3], 8)
         prove_parity_reads(f"{label}-area-warnings", text, port, "on", AREA_WARNING_CASES, 8)
+        prove_parity_reads(f"{label}-page-counts-gate", text, port, None, PAGE_COUNT_CASES[:1], 8)
+        prove_parity_reads(f"{label}-page-counts", text, port, "on", PAGE_COUNT_CASES, 8)
         prove_parity_reads(f"{label}-wallet-protections-gate", text, port, None, WALLET_PROTECTION_CASES[:4], 5)
         prove_parity_reads(f"{label}-wallet-protections", text, port, "on", WALLET_PROTECTION_CASES, 5)
         prove_parity_reads(f"{label}-calibration-gate", text, port, None, CALIBRATION_CASES[:2], 16)

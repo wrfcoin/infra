@@ -189,6 +189,13 @@ for matcher in matchers:
                     + ("a browser push endpoint (an ntfy topic only if the operator runs a server for it), never an email or URL; body at most 4 KiB; rate zone notify_write" if matcher["name"] != "public_area_warnings" else "rate zone area_warnings_read")
                     + " 10 per minute per IP; backend 503 until AREA_WARNINGS_ENABLED=true"
                 )
+            # Private page counts: one word, nothing about the visitor.
+            if matcher["name"] == "public_page_counts":
+                auth = (
+                    "none; one word from the backend's fixed list of page names as plain text, body at most 64 bytes; "
+                    "nothing about the visitor is stored; rate zone page_counts 20 per minute per IP; "
+                    "backend 404 until PAGE_COUNTS_ENABLED=true"
+                )
             # Account protections & post-quantum key upgrades (core4 security_key_spend, send_allowlist, pq_hybrid_sig_v1).
             if matcher["name"] in (
                 "public_wallet_security_key_actions",
