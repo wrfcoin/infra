@@ -67,6 +67,10 @@ jobs:
       - name: Install test dependencies
         run: python3 -m pip install 'pytest==7.4.4' 'PyYAML==6.0.1'
 
+      - name: Install age
+        # test_second_copy.py locks and opens made-up copies with throwaway keys.
+        run: sudo apt-get update && sudo apt-get install -y age
+
       - name: Install pinned Compose renderer
         # The hosted image carries2.38.2: raw nested binds and false/default
         # mount fields differ from the renderer used by these unchanged suites.

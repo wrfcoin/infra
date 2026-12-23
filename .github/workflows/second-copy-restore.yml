@@ -1,0 +1,41 @@
+permissions:
+  contents: read
+
+name: Second copy restore
+
+# The encrypted second copy of the database (testnet/second-copy) end to end: a made-up server in a container, a real
+# pg_dump, locked, fetched, opened and restored. Throwaway keys and made-up data only; it never sees a real copy.
+
+on:
+  schedule:
+    - cron: '23 5 * * 1'
+  pull_request:
+    paths:
+      - 'testnet/second-copy/**'
+      - 'testnet/backup.sh'
+      - 'scripts/tests/test_second_copy.py'
+      - '.github/workflows/second-copy-restore.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  restore:
+    name: Lock, fetch, open and restore
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install age
+        run: sudo apt-get update && sudo apt-get install -y age
+      - name: Get the database image
+        run: docker pull postgres:15-alpine
+      - name: Restore drill (must run, not skip)
+        env:
+          SECOND_COPY_DRILL: '1'
+        run: |
+          set -o pipefail
+          python3 -B scripts/tests/test_second_copy.py -v 2>&1 | tee "$RUNNER_TEMP/drill.log"
+          ! grep -q skipped "$RUNNER_TEMP/drill.log"

@@ -6,6 +6,9 @@ Run a restore drill periodically to verify backups are usable.
 For PostgreSQL point-in-time recovery from WAL archives, use
 [`POSTGRES_PITR_RUNBOOK.md`](POSTGRES_PITR_RUNBOOK.md) and `scripts/pg-restore-pitr.sh`.
 
+If the server itself is lost, start from the encrypted second copy on the other machine, if one is set up:
+[`second-copy/README.md`](second-copy/README.md).
+
 ---
 
 ## Prerequisites
