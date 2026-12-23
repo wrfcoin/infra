@@ -134,7 +134,7 @@ run_fake() {
     FAKE_DOCKER_STATE="${state}" \
     SMOKE_PROJECT="${project}" \
     SMOKE_ENV_FILE="${TMP}/smoke.env" \
-    SMOKE_TIMEOUT_SECS=1 \
+    SMOKE_TIMEOUT_SECS="${CASE_TIMEOUT_SECS:-1}" \
     SMOKE_PROBE_INTERVAL_SECS=0 \
     bash "${SMOKE}" "$@"
 }
@@ -154,8 +154,10 @@ expected_503_passes_once_and_uses_no_deps() {
 }
 check "one exact 503 response passes with explicit --no-deps services" expected_503_passes_once_and_uses_no_deps
 
+# The only case that needs a second attempt. The smoke counts whole seconds, so with 1 s any tick of the clock between
+# the attempts ended it. It stops at the second answer, so a long limit costs nothing; the slow first answer keeps this honest.
 startup_race_retries_then_passes() {
-  run_fake startup-race smoke-startup-race postgres redis wrfcoin-backend >/dev/null 2>&1 || return 1
+  CASE_TIMEOUT_SECS=60 FAKE_DOCKER_FIRST_PROBE_SECS=2 run_fake startup-race smoke-startup-race postgres redis wrfcoin-backend >/dev/null 2>&1 || return 1
   [ "$(grep -c '^exec ' "${TMP}/startup-race.log")" -eq 2 ]
 }
 check "status-masked HTTP 000 is retried until the exact 503 contract answers" startup_race_retries_then_passes

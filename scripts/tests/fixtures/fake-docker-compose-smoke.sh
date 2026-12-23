@@ -47,6 +47,7 @@ if [ "${1:-}" = "exec" ]; then
       state="${FAKE_DOCKER_STATE:?}"
       if [ ! -e "${state}" ]; then
         : > "${state}"
+        sleep "${FAKE_DOCKER_FIRST_PROBE_SECS:-0}"   # a slow runner
         printf '%s\n' 000
         # Model the original bug exactly: curl failed, but the final cleanup
         # command masked its status, so docker exec reported success with 000.
