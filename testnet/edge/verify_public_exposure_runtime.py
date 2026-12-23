@@ -1566,6 +1566,22 @@ CALIBRATION_CASES = (
     ("DELETE", f"{_CC}/station/{_CA}", (), 404),
     ("GET", f"{_CC}/x/../station/{_CA}", (), 400),
 )
+# The same for the moment one reading was taken: 10 digits of Unix seconds.
+CALIBRATION_AT_CASES = (
+    ("GET", f"{_CC}/station/{_CA}/at/1791000000", (), 502),
+    ("GET", f"{_CC}/station/{_CA}/at/1791000000?x=1", (), 404),
+    ("GET", f"{_CC}/station/{_CA}/at/1791000000/", (), 404),
+    ("GET", f"{_CC}/station/{_CA}/at/179100000", (), 404),
+    ("GET", f"{_CC}/station/{_CA}/at/1791000000000", (), 404),
+    ("GET", f"{_CC}/station/{_CA}/at/now", (), 404),
+    ("GET", f"{_CC}/station/{_CA}/at/", (), 404),
+    ("GET", f"{_CC}/station/{_CA}/at", (), 404),
+    ("GET", f"{_CC}/station/{_CA.upper()}/at/1791000000", (), 404),
+    ("GET", f"{_CC}/station/PWS-DULUTH-JANEDOE-01/at/1791000000", (), 404),
+    ("POST", f"{_CC}/station/{_CA}/at/1791000000", (), 404),
+    ("DELETE", f"{_CC}/station/{_CA}/at/1791000000", (), 404),
+    ("GET", f"{_CC}/station/{_CA}/x/../at/1791000000", (), 400),
+)
 
 
 # Weekly forecast competition (backend#251; frontend COMPETITIONS_PATH / competitionWeekPath).
@@ -2172,6 +2188,8 @@ def main() -> None:
         prove_parity_reads(f"{label}-wallet-protections", text, port, "on", WALLET_PROTECTION_CASES, 5)
         prove_parity_reads(f"{label}-calibration-gate", text, port, None, CALIBRATION_CASES[:2], 16)
         prove_parity_reads(f"{label}-calibration", text, port, "on", CALIBRATION_CASES, 16)
+        prove_parity_reads(f"{label}-calibration-at-gate", text, port, None, CALIBRATION_AT_CASES[:1], 16)
+        prove_parity_reads(f"{label}-calibration-at", text, port, "on", CALIBRATION_AT_CASES, 16)
         prove_parity_reads(f"{label}-forecast-check-gate", text, port, None, FORECAST_CHECK_CASES[:3], 12)
         prove_parity_reads(f"{label}-forecast-check", text, port, "on", FORECAST_CHECK_CASES, 16)
         prove_parity_reads(f"{label}-challenges-gate", text, port, None, CHALLENGE_CASES[:5], 12)
@@ -2318,6 +2336,16 @@ def main() -> None:
                 "station/st_[0-9a-f]{12}$\n\t\tvars {env.PUBLIC_READONLY_API} on",
             ),
             CALIBRATION_CASES,
+        ),
+        "calibration at a moment widened to any segment": (
+            caddy_src.replace("/at/[0-9]{10}$", "/at/[^/]+$"), CALIBRATION_AT_CASES,
+        ),
+        "calibration at a moment query unlocked": (
+            caddy_src.replace(
+                "/at/[0-9]{10}$\n\t\tvars {env.PUBLIC_READONLY_API} on\n\t\texpression `{query} == \"\"`",
+                "/at/[0-9]{10}$\n\t\tvars {env.PUBLIC_READONLY_API} on",
+            ),
+            CALIBRATION_AT_CASES,
         ),
         "proof card height hint loosened": (
             caddy_src.replace("'^h=[1-9][0-9]{0,11}$'", "'^h=[0-9]+'"), PROOF_CARD_CASES,
