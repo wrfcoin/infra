@@ -776,6 +776,20 @@ groups:
           summary: "Station registrar health probe failing: {{ $labels.instance }}"
           description: "New stations cannot register. Check GET /health (lastTickReason=chain means the node is unreachable — do not restart the registrar during a node outage; it recovers once the node returns). Runbook: registrar down."
 
+      # World forecast (profile world-forecast). The page says how old a late forecast is and hides it after
+      # 36 hours, so this is a warning. Quiet while the backend itself does not answer: that has its own alert.
+      - alert: WorldForecastMissingOrOld
+        expr: |
+          probe_success{job="wrfcoin-world-forecast"} == 0
+          unless on () (max(probe_success{job="wrfcoin-backend-health"}) == 0)
+        for: 30m
+        labels:
+          severity: warning
+          service: world-forecast
+        annotations:
+          summary: "There is no world forecast, or it is older than 18 hours"
+          description: "Places outside the United States get an old forecast or none. See docker logs wrfcoin-testnet-world-forecast: NOAA may be late, a download may have failed, or the disk may be too full. Runbook: testnet/WORLD_FORECAST.md."
+
   # The pager watching itself, with two independent outside checks:
   # - Watchdog always fires and goes every 5 minutes to heartbeat-relay /ping/watchdog:
   #   pings stop when this host, its internet, Prometheus or Alertmanager is down.

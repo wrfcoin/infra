@@ -231,6 +231,8 @@ services:
         VITE_ENABLE_STATUS_PAGE: ${VITE_ENABLE_STATUS_PAGE:-}
         # "Try the API in your browser" /try-the-api. Public switch: empty = off, or exactly `true`.
         VITE_ENABLE_API_TRY: ${VITE_ENABLE_API_TRY:-}
+        # Forecast outside the United States (backend WORLD_FORECAST_ENABLED). Public switch: empty = off, or exactly `true`.
+        VITE_ENABLE_WORLD_FORECAST: ${VITE_ENABLE_WORLD_FORECAST:-}
 
   # ---------------------------------------------------------------------------
   # DB Migrate — override base image with local build (#238)

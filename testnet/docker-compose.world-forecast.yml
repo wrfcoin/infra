@@ -1,0 +1,58 @@
+# World forecast (off by default): the 5-day forecast for places outside the United States.
+# How to switch it on, in order, and how to switch it off: testnet/WORLD_FORECAST.md.
+#
+# The job fetches NOAA's GFS model twice a day (about 124 MB) into one folder; the backend only reads that folder.
+# Neither this overlay nor the base compose starts the job: that takes the profile "world-forecast" as well.
+services:
+  world-forecast:
+    image: wrfcoin/world-forecast:testnet-local
+    pull_policy: never
+    build:
+      context: ${WRFCOIN_ROOT:-${WRFCOIN_DEPLOY_ROOT:-/path/to/wrfcoin-deploy}}/backend
+      dockerfile: Dockerfile.world-forecast
+    container_name: wrfcoin-testnet-world-forecast
+    profiles: ["world-forecast"]
+    # The user, the start command and the health check (no run, or one older than 18 hours) are the image's own.
+    user: "1001:1001"
+    restart: unless-stopped
+    environment:
+      # Choosing the profile is the switch.
+      WORLD_FORECAST_JOB_ENABLED: "true"
+      WORLD_FORECAST_DIR: /data
+      WORLD_FORECAST_KEEP_FREE_GB: ${WORLD_FORECAST_KEEP_FREE_GB:-5}
+      NODE_OPTIONS: "--max-old-space-size=192"
+    volumes:
+      - world-forecast-data:/data
+    # Its own network: it needs the internet (one NOAA address) and none of the other services.
+    networks:
+      - world-forecast-egress
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: "0.5"
+          pids: 64
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # The API answers from the folder only with WORLD_FORECAST_ENABLED=true as well.
+  wrfcoin-backend:
+    environment:
+      WORLD_FORECAST_DIR: /world-forecast
+    volumes:
+      - world-forecast-data:/world-forecast:ro
+
+volumes:
+  world-forecast-data: {}
+
+networks:
+  world-forecast-egress:
+    driver: bridge

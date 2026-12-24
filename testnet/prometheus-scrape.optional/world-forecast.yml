@@ -1,0 +1,19 @@
+# Optional: is there a world forecast, and is it younger than 18 hours? Enable only where the world-forecast profile
+# runs and WORLD_FORECAST_ENABLED=true (testnet/WORLD_FORECAST.md). It asks the backend for one place, so it checks
+# the job, the shared folder and the API together. The answer is read from local files: nothing is fetched from NOAA.
+# Alert: WorldForecastMissingOrOld.
+scrape_configs:
+  - job_name: wrfcoin-world-forecast
+    metrics_path: /probe
+    scrape_interval: 5m
+    params:
+      module: [http_2xx_world_forecast]
+    static_configs:
+      - targets: ["http://wrfcoin-backend:4001/api/weather/world/0.0,0.0"]
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox-exporter:9115

@@ -1,0 +1,44 @@
+# promtool rule unit tests for the world forecast alert.
+# Run: promtool test rules testnet/alert-rules-world-forecast.test.yml
+rule_files:
+  - alert-rules.yml
+
+evaluation_interval: 5m
+
+tests:
+  # The probe fails from 1h on: quiet for the first 30 minutes, then a warning. It ends with the next good answer.
+  - interval: 5m
+    input_series:
+      - series: 'probe_success{job="wrfcoin-world-forecast", instance="http://wrfcoin-backend:4001/api/weather/world/0.0,0.0"}'
+        values: '1x11 0x12 1x12'
+      - series: 'probe_success{job="wrfcoin-backend-health", instance="http://wrfcoin-backend:4001/health"}'
+        values: '1x40'
+    alert_rule_test:
+      - {eval_time: 55m, alertname: WorldForecastMissingOrOld, exp_alerts: []}
+      - {eval_time: 85m, alertname: WorldForecastMissingOrOld, exp_alerts: []}
+      - eval_time: 95m
+        alertname: WorldForecastMissingOrOld
+        exp_alerts:
+          - exp_labels: {severity: warning, service: world-forecast, job: wrfcoin-world-forecast, instance: "http://wrfcoin-backend:4001/api/weather/world/0.0,0.0"}
+            exp_annotations:
+              summary: "There is no world forecast, or it is older than 18 hours"
+              description: "Places outside the United States get an old forecast or none. See docker logs wrfcoin-testnet-world-forecast: NOAA may be late, a download may have failed, or the disk may be too full. Runbook: testnet/WORLD_FORECAST.md."
+      - {eval_time: 130m, alertname: WorldForecastMissingOrOld, exp_alerts: []}
+
+  # The backend itself is down: that has its own alert.
+  - interval: 5m
+    input_series:
+      - series: 'probe_success{job="wrfcoin-world-forecast", instance="http://wrfcoin-backend:4001/api/weather/world/0.0,0.0"}'
+        values: '0x40'
+      - series: 'probe_success{job="wrfcoin-backend-health", instance="http://wrfcoin-backend:4001/health"}'
+        values: '0x40'
+    alert_rule_test:
+      - {eval_time: 2h, alertname: WorldForecastMissingOrOld, exp_alerts: []}
+
+  # Not enabled on this host: no series, no alert.
+  - interval: 5m
+    input_series:
+      - series: 'probe_success{job="wrfcoin-backend-health", instance="http://wrfcoin-backend:4001/health"}'
+        values: '1x40'
+    alert_rule_test:
+      - {eval_time: 2h, alertname: WorldForecastMissingOrOld, exp_alerts: []}
