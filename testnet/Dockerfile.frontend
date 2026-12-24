@@ -135,6 +135,11 @@ ENV VITE_ENABLE_STATUS_PAGE=$VITE_ENABLE_STATUS_PAGE
 # Public switch on the same rules as above.
 ARG VITE_ENABLE_API_TRY=
 ENV VITE_ENABLE_API_TRY=$VITE_ENABLE_API_TRY
+# 5-day forecast outside the United States on /weather/forecast. Switch it on only
+# after the backend serves it (testnet/WORLD_FORECAST.md). Public switch on the
+# same rules as above.
+ARG VITE_ENABLE_WORLD_FORECAST=
+ENV VITE_ENABLE_WORLD_FORECAST=$VITE_ENABLE_WORLD_FORECAST
 COPY infra/testnet/frontend-build-flags-guard.sh /usr/local/bin/frontend-build-flags-guard
 RUN WRFCOIN_FRONTEND_BUILD_VARIANT="$WRFCOIN_FRONTEND_BUILD_VARIANT" \
     sh /usr/local/bin/frontend-build-flags-guard /app
@@ -199,6 +204,8 @@ ARG VITE_ENABLE_STATUS_PAGE=
 LABEL org.wrfcoin.stage.status-page="$VITE_ENABLE_STATUS_PAGE"
 ARG VITE_ENABLE_API_TRY=
 LABEL org.wrfcoin.stage.api-try="$VITE_ENABLE_API_TRY"
+ARG VITE_ENABLE_WORLD_FORECAST=
+LABEL org.wrfcoin.stage.world-forecast="$VITE_ENABLE_WORLD_FORECAST"
 
 # Install curl for healthcheck
 RUN apk add --no-cache curl

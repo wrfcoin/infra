@@ -50,3 +50,19 @@ modules:
       fail_if_body_not_matches_regexp: ['"asOf"']
       preferred_ip_protocol: ip4
       ip_protocol_fallback: true
+
+  # World forecast (wrfcoin-world-forecast job): 200 with steps, and not marked as older than 18 hours.
+  # The backend answers 503 when there is no run or it is older than 36 hours, and 404 when it is switched off.
+  http_2xx_world_forecast:
+    prober: http
+    timeout: 10s
+    http:
+      valid_http_versions: ["HTTP/1.1", "HTTP/2.0"]
+      valid_status_codes: [200]
+      method: GET
+      headers:
+        Accept: application/json
+        User-Agent: WRFCoin-Blackbox-Prober/1.0
+      fail_if_body_not_matches_regexp: ['"old":false', '"validTime"']
+      preferred_ip_protocol: ip4
+      ip_protocol_fallback: true

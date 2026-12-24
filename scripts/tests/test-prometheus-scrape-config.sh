@@ -69,6 +69,7 @@ METRICS_SOURCES = {
     "alertmanager": ("external", "prom/alertmanager image /metrics", None),
     "wrfcoin-public-web": ("external", "prom/blackbox-exporter /probe", None),
     "wrfcoin-public-web-api": ("external", "prom/blackbox-exporter /probe", None),
+    "wrfcoin-world-forecast": ("external", "prom/blackbox-exporter /probe", None),
     "wrfcoin-registrar-health": ("external", "prom/blackbox-exporter /probe", None),
     "wrfcoin-weather-archive": ("external", "backend server/weather-ipfs-archive-worker.ts /metrics (opt-in via WRFCOIN_WEATHER_ARCHIVE_METRICS_PORT)", None),
 }
