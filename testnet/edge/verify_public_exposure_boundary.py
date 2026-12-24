@@ -373,6 +373,12 @@ EXPECTED = {
         r"path_regexp ^/api/weather/forecast/-?[0-9]{1,2}\.[0-9],-?[0-9]{1,3}\.[0-9]$",
         BACKEND,
     ),
+    # world-forecast-routes.ts: the world forecast (NOAA GFS) for the same 0.1-degree cell; no query.
+    "public_readonly_weather_world": (
+        "GET",
+        r"path_regexp ^/api/weather/world/-?[0-9]{1,2}\.[0-9],-?[0-9]{1,3}\.[0-9]$",
+        BACKEND,
+    ),
     # Weekly forecast competition (backend#251): the list, this week, or one ISO week; no query.
     "public_readonly_competitions": (
         "GET", "path_regexp ^/api/competitions(/(current|[0-9]{4}-W(0[1-9]|[1-4][0-9]|5[0-3])))?$", BACKEND,
@@ -518,6 +524,7 @@ GATED = frozenset({
     "public_readonly_governance_treasury",
     "public_readonly_weather_current",
     "public_readonly_weather_forecast",
+    "public_readonly_weather_world",
 })
 # The own-wallet reads are only proxied when the request carries a Bearer credential
 # (authMiddleware.js:40 accepts only the `Bearer ` prefix). Directive is last in the matcher.
@@ -693,6 +700,7 @@ READONLY_QUERY_LOCK = {
     "public_governance_advisory_eligibility": "expression `{query}.matches('^address=0x[0-9a-f]{40}$')`",
     "public_readonly_governance_treasury": 'expression `{query} == ""`',
     "public_readonly_weather_current": 'expression `{query} == ""`',
+    "public_readonly_weather_world": 'expression `{query} == ""`',
     # mobile weatherForecastHourlyQuery / weatherForecastDailyQuery, exactly.
     "public_readonly_weather_forecast": 'expression `{query} == "type=hourly&days=1" || {query} == "days=14"`',
 }
@@ -973,7 +981,7 @@ def verify(root: Path = ROOT) -> None:
         # S2b: the NOAA-fanout weather reads, tight and separate from public_read.
         "weather_noaa": [
             "match {",
-            "path /api/weather/current/* /api/weather/forecast/*",
+            "path /api/weather/current/* /api/weather/forecast/* /api/weather/world/*",
             "}",
             "key {client_ip}",
             "events 10",
@@ -1624,6 +1632,18 @@ def self_test() -> None:
         "S2b weather dropped from its tight NOAA rate zone": (
             "testnet/edge/public_onboarding.caddy",
             lambda s: s.replace("path /api/weather/current/* /api/weather/forecast/*", "path /api/weather/current/*"),
+        ),
+        "world forecast coordinates widened to two decimals": (
+            "testnet/edge/public_onboarding.caddy",
+            lambda s: s.replace("world/-?[0-9]{1,2}\\.[0-9],", "world/-?[0-9]{1,2}\\.[0-9]+,"),
+        ),
+        "world forecast widened to a prefix": (
+            "testnet/edge/public_onboarding.caddy",
+            lambda s: s.replace("^/api/weather/world/-?[0-9]{1,2}\\.[0-9],-?[0-9]{1,3}\\.[0-9]$", "^/api/weather/world/"),
+        ),
+        "world forecast dropped from the weather rate zone": (
+            "testnet/edge/public_onboarding.caddy",
+            lambda s: s.replace(" /api/weather/world/*", ""),
         ),
         "S2b weather data/historical admitted": (
             "testnet/edge/public_onboarding.caddy",

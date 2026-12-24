@@ -1381,6 +1381,7 @@ PARITY_GOVERNANCE_CASES = (
 )
 _C = "/api/weather/current"
 _F = "/api/weather/forecast"
+_WORLD = "/api/weather/world"
 PARITY_WEATHER_CASES = (
     ("GET", f"{_C}/47.6,-122.3", (), 502),
     ("GET", f"{_C}/-33.9,151.2", (), 502),
@@ -1388,6 +1389,19 @@ PARITY_WEATHER_CASES = (
     ("GET", f"{_C}/47.6%2C-122.3", (), 502),  # encoded comma decodes to the same cell
     ("GET", f"{_F}/47.6,-122.3?type=hourly&days=1", (), 502),
     ("GET", f"{_F}/47.6,-122.3?days=14", (), 502),
+    ("GET", f"{_WORLD}/35.7,139.7", (), 502),
+    ("GET", f"{_WORLD}/-33.9,-0.0", (), 502),
+    ("GET", f"{_WORLD}/35.71,139.7", (), 404),  # two decimals
+    ("GET", f"{_WORLD}/35.7,139.71", (), 404),
+    ("GET", f"{_WORLD}/35,139", (), 404),
+    ("GET", f"{_WORLD}/35.7,139.7?days=5", (), 404),
+    ("GET", f"{_WORLD}/35.7,139.7?lat=1.0&lng=2.0", (), 404),
+    ("GET", f"{_WORLD}/35.7,139.7/", (), 404),
+    ("GET", f"{_WORLD}/35.7,139.7/x", (), 404),
+    ("GET", _WORLD, (), 404),
+    ("POST", f"{_WORLD}/35.7,139.7", (), 404),
+    ("PUT", f"{_WORLD}/35.7,139.7", (), 404),
+    ("HEAD", f"{_WORLD}/35.7,139.7", (), 404),
     ("GET", f"{_C}/47.65,-122.3", (), 404),  # two decimals
     ("GET", f"{_C}/47.6,-122.35", (), 404),
     ("GET", f"{_C}/47,-122.3", (), 404),  # no decimal
@@ -2174,10 +2188,14 @@ def main() -> None:
             )
         prove_parity_reads(f"{label}-wallet", text, port, "on", PARITY_WALLET_CASES, 24)
         prove_parity_reads(f"{label}-governance", text, port, "on", PARITY_GOVERNANCE_CASES, 24)
-        prove_parity_reads(f"{label}-weather-gate", text, port, None, PARITY_WEATHER_CASES[:6], 8)
+        prove_parity_reads(f"{label}-weather-gate", text, port, None, PARITY_WEATHER_CASES[:8], 8)
         prove_parity_reads(f"{label}-weather", text, port, "on", PARITY_WEATHER_CASES, 8)
         prove_read_zone(
             f"{label}-weather-zone", text, port, "weather_noaa", f"{_C}/47.6,-122.3", f"{_F}/47.6,-122.3?days=14",
+            (("GET", "/api/governance/treasury", ()),),
+        )
+        prove_read_zone(
+            f"{label}-weather-world-zone", text, port, "weather_noaa", f"{_WORLD}/35.7,139.7", f"{_C}/47.6,-122.3",
             (("GET", "/api/governance/treasury", ()),),
         )
         prove_read_zone(

@@ -306,7 +306,9 @@ services:
       (no query); votes, delegations, analytics, treasury/transactions and writes stay
       404. Weather (weather-routes.js l.188/l.193): GET /api/weather/current/<lat>,<lon>
       (no query) and GET /api/weather/forecast/<lat>,<lon> (query exactly
-      `type=hourly&days=1` or `days=14`), coordinates at exactly one decimal; /data/*
+      `type=hourly&days=1` or `days=14`), coordinates at exactly one decimal. World forecast
+      (world-forecast-routes.ts): GET /api/weather/world/<lat>,<lon>, same form, no query, in the
+      same weather_noaa zone; it reads local files only (404 until WORLD_FORECAST_ENABLED=true); /data/*
       and /historical/* stay 404. Wallet and governance reads count in the public-read
       limiter; weather has its own tight weather_noaa zone (10 per minute per client IP)
       because each call fans out to NOAA/NWS and the backend keeps no response cache.
