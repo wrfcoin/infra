@@ -19,8 +19,7 @@ the old one, plus the reserve `WORLD_FORECAST_KEEP_FREE_GB` (5 GB unless changed
 
 1. Build or load both images: the backend (a version with `server/routes/world-forecast-routes.ts`) and
    `wrfcoin/world-forecast:testnet-local`.
-2. Start the job **before** the backend is recreated with this overlay. The first container that uses the new, empty
-   folder decides who owns it, and the job must be able to write there.
+2. Start the job **before** the backend is recreated with this overlay, so that there is a forecast to serve.
    Use the complete file set of the deployment, plus the overlay:
 
    ```bash
@@ -29,7 +28,7 @@ the old one, plus the reserve `WORLD_FORECAST_KEEP_FREE_GB` (5 GB unless changed
    docker logs -f wrfcoin-testnet-world-forecast   # wait for "Serving the run of ..."
    ```
 
-   The first forecast takes a few minutes, when NOAA has a finished one.
+   The first forecast takes about 7 minutes, when NOAA has a finished one.
 3. Set `WORLD_FORECAST_ENABLED=true` and recreate the backend, with the overlay in its file set.
    Check: `curl http://127.0.0.1:4001/api/weather/world/35.7,139.7` answers 200 with `"old":false`.
 4. Load the edge rule for `/api/weather/world/` and check the same address through the public site.
