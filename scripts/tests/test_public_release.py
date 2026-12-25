@@ -124,6 +124,16 @@ def test_both_edges_import_exact_metadata_and_mount_parent():
     snippet = (ROOT / 'testnet/edge/downloads.caddy').read_text()
     assert '@release_metadata path /downloads/manifest.json /downloads/SHA256SUMS /downloads/manifest.json.asc' in snippet
     assert 'root * /srv/wrfcoin-downloads/current' in snippet
+    assert 'header Cache-Control "no-cache"' in snippet
+    assert 'header X-Content-Type-Options "nosniff"' in snippet
+    # Caddy orders `header` before `uri strip_prefix`, so matchers must see the prefixed path
+    # unless wrapped in a `route` block.
+    assert '@manifest_json path /downloads/manifest.json' in snippet
+    assert 'header @manifest_json Content-Type "application/json; charset=utf-8"' in snippet
+    assert '@checksums_or_sig path /downloads/SHA256SUMS /downloads/manifest.json.asc' in snippet
+    assert 'header @checksums_or_sig Content-Type "text/plain; charset=utf-8"' in snippet
+    assert 'path /manifest.json' not in snippet
+    assert 'path /SHA256SUMS' not in snippet
     assert 'browse' not in snippet and 'reverse_proxy' not in snippet
     for caddy, compose in [('Caddyfile', 'docker-compose.edge.yml'), ('Caddyfile.funnel', 'docker-compose.funnel-edge.yml')]:
         s = (ROOT / 'testnet/edge' / caddy).read_text()
