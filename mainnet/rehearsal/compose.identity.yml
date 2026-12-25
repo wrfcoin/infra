@@ -1,0 +1,47 @@
+# Post-cut rehearsal overlay. Requires an isolated Mainnet base with these services.
+# Never layer this on the testnet deployment or point it at live volumes.
+x-identity: &identity
+  WRFCOIN_NETWORK_ID: mainnet
+  WRFCOIN_CHAIN_ID: "111"
+
+x-block: &block
+  type: bind
+  source: ${BLOCK_ONE_FILE:?absolute path to verified block-one JSON}
+  target: /run/wrfcoin/block-one.json
+  read_only: true
+  bind:
+    create_host_path: false
+
+services:
+  wrfcoin-node:
+    environment:
+      <<: *identity
+      WRFCOIN_GENESIS_HASH: ${MAINNET_GENESIS_HASH:?missing block-one pin}
+  wrfcoin-backend:
+    environment:
+      <<: *identity
+      WRFCOIN_GENESIS_HASH: ${MAINNET_GENESIS_HASH:?missing block-one pin}
+      WRFCOIN_PRESSURE_WORKER_PUBKEY: ${WRFCOIN_PRESSURE_WORKER_PUBKEY:?missing public worker key}
+      WRFCOIN_PRESSURE_SOCKET: /run/wrfcoin-pressure/worker.sock
+      NETWORK_NODES_READ_ENABLED: "false"
+    group_add:
+      - "${PRESSURE_GID:?numeric socket group id}"
+    volumes:
+      - type: bind
+        source: /run/wrfcoin-pressure
+        target: /run/wrfcoin-pressure
+        read_only: true
+        bind:
+          create_host_path: false
+  wrfcoin-station-registrar:
+    environment:
+      <<: *identity
+      STATION_REGISTRAR_GENESIS_HASH: ${MAINNET_GENESIS_HASH:?missing block-one pin}
+      STATION_REGISTRAR_MAINNET_BLOCK_ONE: /run/wrfcoin/block-one.json
+    volumes: [*block]
+  wrfcoin-bond-admission:
+    environment:
+      <<: *identity
+      BOND_ADMISSION_GENESIS_HASH: ${MAINNET_GENESIS_HASH:?missing block-one pin}
+      BOND_ADMISSION_MAINNET_BLOCK_ONE: /run/wrfcoin/block-one.json
+    volumes: [*block]
