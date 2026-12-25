@@ -52,7 +52,7 @@ Copy [`.env.external-attester.example`](.env.external-attester.example) to a pri
    - Do **not** invent these values or derive them from private keys; the daemon refuses to start without them.
 
 4. **Non-mutating preflight compose render check.**
-   Pass your private host-only env file explicitly with `--env-file` and inspect **only** mount targets, environment **key** names, and the non-secret `WRFCOIN_ATTESTER_HSM_PROVISION` flag (never print tokens, PINs, or full `config` output):
+   Pass your private host-only env file explicitly with `--env-file` and inspect **only** mount `source`/`target` pairs, environment **key** names, and the non-secret `WRFCOIN_ATTESTER_HSM_PROVISION` flag (never print tokens, PINs, or full `config` output):
    ```bash
    ENV_FILE=/path/to/private/external-attester.env
    docker compose \
@@ -65,14 +65,21 @@ Copy [`.env.external-attester.example`](.env.external-attester.example) to a pri
    cfg = json.load(sys.stdin)
    svc = cfg["services"]["oracle-attester"]
    env = svc.get("environment") or {}
+   mounts = [
+       {"source": m.get("source"), "target": m.get("target")}
+       for m in svc.get("volumes", [])
+   ]
    print("services:", sorted(cfg.get("services", {})))
-   print("mounts:", [m.get("target") or m.get("source") for m in svc.get("volumes", [])])
+   print("mounts:", mounts)
    print("env_keys:", sorted(env.keys()))
    print("WRFCOIN_ATTESTER_HSM_PROVISION:", env.get("WRFCOIN_ATTESTER_HSM_PROVISION"))
+   expected = [{"source": "oracle-attester-data", "target": "/app/data"}]
+   if mounts != expected:
+       raise SystemExit(f"REFUSED: oracle-attester must mount only {expected}, got {mounts}")
    '
    ```
    Confirm:
-   - `oracle-attester` mounts **only** `oracle-attester-data:/app/data` (no `node-data`).
+   - `oracle-attester` mounts **only** `oracle-attester-data` → `/app/data` (fails loudly if `node-data` or any other volume is mounted).
    - No software private-key env vars are injected.
    - `WRFCOIN_ATTESTER_HSM_PROVISION` is `0` before steady-state startup.
 
