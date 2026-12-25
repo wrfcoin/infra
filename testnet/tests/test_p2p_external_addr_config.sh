@@ -45,10 +45,9 @@ fi
 missing_tool_dir="$(mktemp -d)"
 trap 'rm -rf "$missing_tool_dir"' EXIT
 ln -s "$(command -v bash)" "${missing_tool_dir}/bash"
-ln -s "$(command -v python3)" "${missing_tool_dir}/python3"
 ln -s "$(command -v cut)" "${missing_tool_dir}/cut"
-missing_tool_output="$(PATH="${missing_tool_dir}" "$CHECKER" --require "/ip4/127.0.0.1/tcp/1" 2>&1 || true)"
-if /usr/bin/grep -Fq 'runtime reachability proof tool is unavailable: timeout' <<<"${missing_tool_output}"; then
+missing_tool_output="$(PATH="${missing_tool_dir}" "$CHECKER" --require "/dns4/example.invalid/tcp/1" 2>&1 || true)"
+if /usr/bin/grep -Fq 'runtime reachability proof tool is unavailable: timeout/gtimeout/python3' <<<"${missing_tool_output}"; then
   :
 else
   echo "FAIL: missing runtime proof tool must fail closed" >&2
