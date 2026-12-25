@@ -84,17 +84,37 @@ fi
 ln -s "$(command -v bash)" "${py_fallback_dir}/bash"
 ln -s "$(command -v cut)" "${py_fallback_dir}/cut"
 ln -s "$(command -v python3)" "${py_fallback_dir}/python3"
-py_listener_port="$(python3 -c '
-import socket
+py_port_file="${py_fallback_dir}/listener.port"
+python3 -c '
+import os, socket, sys, time
+port_file = sys.argv[1]
 s = socket.socket()
 s.bind(("127.0.0.1", 0))
-print(s.getsockname()[1])
-s.close()
-')"
-python3 -c "import socket,sys,time; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1); s.bind(('127.0.0.1',int(sys.argv[1]))); s.listen(1); time.sleep(10)" "${py_listener_port}" &
+s.listen(1)
+tmp = port_file + ".tmp"
+with open(tmp, "w", encoding="utf-8") as fh:
+    fh.write(str(s.getsockname()[1]))
+os.replace(tmp, port_file)
+time.sleep(10)
+' "${py_port_file}" &
 py_listener_pid=$!
 trap 'kill "${py_listener_pid}" 2>/dev/null || true; wait "${py_listener_pid}" 2>/dev/null || true; rm -rf "$missing_tool_dir" "$gtimeout_dir" "$py_fallback_dir"' EXIT
-sleep 0.3
+py_listener_port=""
+for _ in $(seq 1 50); do
+  if [ -s "${py_port_file}" ]; then
+    py_listener_port="$(<"${py_port_file}")"
+    break
+  fi
+  if ! kill -0 "${py_listener_pid}" 2>/dev/null; then
+    echo "FAIL: python3 fallback listener exited before publishing its port" >&2
+    exit 1
+  fi
+  sleep 0.1
+done
+if [ -z "${py_listener_port}" ]; then
+  echo "FAIL: python3 fallback listener did not publish a ready port within 5s" >&2
+  exit 1
+fi
 set +e
 py_pass_output="$(PATH="${py_fallback_dir}" "$CHECKER" --timeout 2 "/ip4/127.0.0.1/tcp/${py_listener_port}" 2>&1)"
 py_pass_rc=$?
