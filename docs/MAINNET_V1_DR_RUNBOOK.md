@@ -1,8 +1,8 @@
 # Mainnet v1 Incident & Disaster Recovery Runbook
 
-> **Status: PRE-LAUNCH HOLD.** This runbook consolidates existing `infra` operational playbooks and pre-launch gates for Mainnet v1 (`chain 111`). It does **not** certify Mainnet deployment readiness. Physical backup/restore rehearsal, oracle ceremony execution, and live observation intake rehearsal on a live Chain 111 stack remain **Human / CI gates**.
+> **Status: PRE-LAUNCH HOLD — Mainnet (Chain 111) recovery BLOCKED.** This runbook consolidates existing **testnet (`888`)** `infra` operational playbooks and pre-launch gates for Mainnet v1 (`chain 111`). It does **not** certify Mainnet deployment readiness. **Mainnet recovery operations remain BLOCKED pending validated Chain 111 inputs, image references, and volume scope.** Physical backup/restore rehearsal, oracle ceremony execution, and live observation intake rehearsal on a live Chain 111 stack remain **Human / CI gates**.
 
-Related canonical references (do not duplicate procedures here):
+Related canonical **testnet (`888`)** references (do not duplicate procedures here; do not run unmodified against Chain 111):
 - Launch checklist: [`../testnet/LAUNCH_READINESS_CHECKLIST.md`](../testnet/LAUNCH_READINESS_CHECKLIST.md)
 - Oracle attester cutover: [`../testnet/ORACLE_ATTESTER_CUTOVER.md`](../testnet/ORACLE_ATTESTER_CUTOVER.md)
 - Backup & restore drill: [`../testnet/RESTORE_DRILL.md`](../testnet/RESTORE_DRILL.md)
@@ -26,11 +26,11 @@ Do **not** open public Chain 111 traffic until **every** gate below reports `PAS
    - `bash testnet/scripts/deploy-hygiene-preflight.sh`
    - `bash testnet/scripts/validate-runtime-image.sh --profile public-release --image "$WRFCOIN_TESTNET_RUNTIME_IMAGE"`
    - `bash testnet/check-seeds.sh`
-   - `bash testnet/check-p2p-external-addr.sh --require "$WRFCOIN_P2P_EXTERNAL_ADDR"` (portable across Linux `timeout`, Homebrew `gtimeout`, and stock macOS `python3` fallback)
-   - `bash testnet/check-env-completeness.sh` (verify `.env` mode `0600` and no stray `.env.bak*`)
-4. **Readiness Gate & Alert Delivery:**
+   - `bash testnet/check-p2p-external-addr.sh --require "$WRFCOIN_P2P_EXTERNAL_ADDR"` (portable across Linux `timeout`, Homebrew `gtimeout`, and stock macOS `python3` fallback; note that the `python3` `socket.create_connection` timeout applies per connection attempt and leaves DNS resolution outside the deadline)
+   - `bash testnet/check-env-completeness.sh` (testnet helper; verify `.env` mode `0600` and no stray `.env.bak*`)
+4. **Testnet (`888`) Readiness Gate & Alert Delivery (reference only — not a Chain 111 gate):**
    - `bash testnet/scripts/alert-delivery-canary.sh` on each node host within 5 minutes of snapshot collection.
-   - `bash testnet/scripts/deploy-status-snapshot.sh` followed by `bash testnet/scripts/launch-readiness-gate.sh` (both JSON and Markdown outputs must exit `0` with `PASS`).
+   - `bash testnet/scripts/deploy-status-snapshot.sh` followed by `bash testnet/scripts/launch-readiness-gate.sh --n5 <n5-snapshot.json> --desktop <desktop-snapshot.json>` — this script **requires `--n5` and `--desktop` snapshots and evaluates a testnet (`888`) schema**. Do **not** treat it as a Chain 111 readiness gate until a validated Mainnet schema and snapshot inputs exist.
 5. **Cross-Repo Boundary Check:**
    - `core4` long-duration soak/replay gates, independent external audit sign-off, and Windows code-signing certificates are tracked as separate owner gates.
 
@@ -67,9 +67,10 @@ Do **not** open public Chain 111 traffic until **every** gate below reports `PAS
    - Compare `chain_id`, `network_id`, genesis hash, and running binary/image ID across all nodes. A mixed fleet across a fail-closed wire change will partition (see note in [`../testnet/docker-compose.image-rollback.yml`](../testnet/docker-compose.image-rollback.yml)).
 3. **Contain divergence:**
    - If `wrfcoin_state_divergence_total > 0`, **do not** blindly restart or wipe volumes. Isolate the diverging node, preserve its volume snapshot for forensic replay, and verify which tip matches the canonical genesis + quorum attestations.
-4. **Rollback if caused by a bad deploy:**
-   - Apply [`../testnet/docker-compose.image-rollback.yml`](../testnet/docker-compose.image-rollback.yml) (`wrfcoin/native-chain:testnet-rollback`, or the equivalent pinned Chain 111 rollback image tag) atomically across all coordinated nodes so the fleet stays version-matched.
-   - Confirm `wrfcoin_chain_height` resumes advancing and `wrfcoin_state_divergence_total == 0`.
+4. **Rollback if caused by a bad deploy (testnet reference vs. Chain 111):**
+   - On **testnet (`888`)**, [`../testnet/docker-compose.image-rollback.yml`](../testnet/docker-compose.image-rollback.yml) explicitly selects `wrfcoin/native-chain:testnet-rollback` (`pull_policy: never`). Apply it atomically across all coordinated testnet nodes so the fleet stays version-matched.
+   - On **Mainnet (`111`)**, rollback is **BLOCKED** until a Chain 111 rollback compose overlay and pinned Mainnet image reference are defined and reviewed. Do **not** apply the `testnet-rollback` override to Chain 111.
+   - After any approved rollback, confirm `wrfcoin_chain_height` resumes advancing and `wrfcoin_state_divergence_total == 0`.
 
 ---
 
@@ -79,9 +80,10 @@ Do **not** open public Chain 111 traffic until **every** gate below reports `PAS
 - Node/stack backup script: [`../testnet/backup.sh`](../testnet/backup.sh) (produces Postgres dumps, blockchain snapshot/tarball, Redis RDB).
 - PostgreSQL base backup + WAL PITR: [`../testnet/scripts/pg-basebackup.sh`](../testnet/scripts/pg-basebackup.sh) and [`../testnet/scripts/pg-restore-pitr.sh`](../testnet/scripts/pg-restore-pitr.sh); see [`../testnet/POSTGRES_PITR_RUNBOOK.md`](../testnet/POSTGRES_PITR_RUNBOOK.md).
 
-### Restore Verification Procedure
-- Manual drill checklist: [`../testnet/RESTORE_DRILL.md`](../testnet/RESTORE_DRILL.md).
-- Automated end-to-end verification script: [`../testnet/scripts/backup-restore-verification.sh`](../testnet/scripts/backup-restore-verification.sh)
+### Restore Verification Procedure (testnet `888` defaults — Chain 111 BLOCKED)
+- Manual drill checklist (testnet): [`../testnet/RESTORE_DRILL.md`](../testnet/RESTORE_DRILL.md).
+- Automated end-to-end verification script (testnet): [`../testnet/scripts/backup-restore-verification.sh`](../testnet/scripts/backup-restore-verification.sh)
+  - **Scope caveat:** defaults to `testnet/docker-compose.testnet.yml` and testnet volume paths/names. **Mainnet (`111`) backup/restore verification is BLOCKED** until validated Chain 111 Compose inputs, image references, and volume scope are defined.
   - Requires explicit `--i-understand` (or `I_UNDERSTAND=1`).
   - Records pre-backup height, tip hash, and state root; runs `backup.sh`; **moves** (never deletes) existing volumes to a timestamped side location; restores; waits for `/readyz`; asserts restored chain hash consistency.
   - On failure, leaves side-location volumes untouched and prints emergency rollback commands.

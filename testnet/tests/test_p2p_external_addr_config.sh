@@ -43,14 +43,74 @@ if "$CHECKER" --require --validate-only "/ip4/198.51.100.7/tcp/9000" >/dev/null 
 fi
 
 missing_tool_dir="$(mktemp -d)"
-trap 'rm -rf "$missing_tool_dir"' EXIT
+gtimeout_dir="$(mktemp -d)"
+py_fallback_dir="$(mktemp -d)"
+trap 'rm -rf "$missing_tool_dir" "$gtimeout_dir" "$py_fallback_dir"' EXIT
 ln -s "$(command -v bash)" "${missing_tool_dir}/bash"
 ln -s "$(command -v cut)" "${missing_tool_dir}/cut"
-missing_tool_output="$(PATH="${missing_tool_dir}" "$CHECKER" --require "/dns4/example.invalid/tcp/1" 2>&1 || true)"
+set +e
+missing_tool_output="$(PATH="${missing_tool_dir}" "$CHECKER" --require "/dns4/example.invalid/tcp/1" 2>&1)"
+missing_tool_rc=$?
+set -e
+if [ "${missing_tool_rc}" -eq 0 ]; then
+  echo "FAIL: missing runtime proof tool must exit non-zero" >&2
+  exit 1
+fi
 if /usr/bin/grep -Fq 'runtime reachability proof tool is unavailable: timeout/gtimeout/python3' <<<"${missing_tool_output}"; then
   :
 else
-  echo "FAIL: missing runtime proof tool must fail closed" >&2
+  echo "FAIL: missing runtime proof tool must fail closed with expected error (got rc=${missing_tool_rc}: ${missing_tool_output})" >&2
+  exit 1
+fi
+
+# Isolated gtimeout fallback: no timeout/python3 on PATH; stub gtimeout returns 124 (timeout).
+ln -s "$(command -v bash)" "${gtimeout_dir}/bash"
+ln -s "$(command -v cut)" "${gtimeout_dir}/cut"
+cat > "${gtimeout_dir}/gtimeout" <<'SH'
+#!/usr/bin/env bash
+exit 124
+SH
+chmod +x "${gtimeout_dir}/gtimeout"
+set +e
+gtimeout_output="$(PATH="${gtimeout_dir}" "$CHECKER" "/dns4/example.invalid/tcp/9" 2>&1)"
+gtimeout_rc=$?
+set -e
+if [ "${gtimeout_rc}" -ne 3 ] || ! /usr/bin/grep -Fq 'connect timeout' <<<"${gtimeout_output}"; then
+  echo "FAIL: gtimeout fallback must return WARN (rc=3) on timeout 124 (got rc=${gtimeout_rc}: ${gtimeout_output})" >&2
+  exit 1
+fi
+
+# Isolated python3 fallback: no timeout/gtimeout on PATH; verifies listening PASS and refused FAIL.
+ln -s "$(command -v bash)" "${py_fallback_dir}/bash"
+ln -s "$(command -v cut)" "${py_fallback_dir}/cut"
+ln -s "$(command -v python3)" "${py_fallback_dir}/python3"
+py_listener_port="$(python3 -c '
+import socket
+s = socket.socket()
+s.bind(("127.0.0.1", 0))
+print(s.getsockname()[1])
+s.close()
+')"
+python3 -c "import socket,sys,time; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1); s.bind(('127.0.0.1',int(sys.argv[1]))); s.listen(1); time.sleep(10)" "${py_listener_port}" &
+py_listener_pid=$!
+trap 'kill "${py_listener_pid}" 2>/dev/null || true; wait "${py_listener_pid}" 2>/dev/null || true; rm -rf "$missing_tool_dir" "$gtimeout_dir" "$py_fallback_dir"' EXIT
+sleep 0.3
+set +e
+py_pass_output="$(PATH="${py_fallback_dir}" "$CHECKER" --timeout 2 "/ip4/127.0.0.1/tcp/${py_listener_port}" 2>&1)"
+py_pass_rc=$?
+set -e
+kill "${py_listener_pid}" 2>/dev/null || true
+wait "${py_listener_pid}" 2>/dev/null || true
+if [ "${py_pass_rc}" -ne 0 ] || ! /usr/bin/grep -Fq 'PASS:' <<<"${py_pass_output}"; then
+  echo "FAIL: python3 fallback must PASS against listening loopback port (got rc=${py_pass_rc}: ${py_pass_output})" >&2
+  exit 1
+fi
+set +e
+py_refused_output="$(PATH="${py_fallback_dir}" "$CHECKER" --timeout 2 "/ip4/127.0.0.1/tcp/${py_listener_port}" 2>&1)"
+py_refused_rc=$?
+set -e
+if [ "${py_refused_rc}" -ne 1 ] || ! /usr/bin/grep -Fq 'connection refused' <<<"${py_refused_output}"; then
+  echo "FAIL: python3 fallback must FAIL (rc=1) against closed loopback port (got rc=${py_refused_rc}: ${py_refused_output})" >&2
   exit 1
 fi
 
