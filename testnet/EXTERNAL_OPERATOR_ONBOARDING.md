@@ -52,17 +52,29 @@ Copy [`.env.external-attester.example`](.env.external-attester.example) to a pri
    - Do **not** invent these values or derive them from private keys; the daemon refuses to start without them.
 
 4. **Non-mutating preflight compose render check.**
-   Inspect variable names, mounts, and profiles **without printing secret values**:
+   Pass your private host-only env file explicitly with `--env-file` and inspect **only** mount targets, environment **key** names, and the non-secret `WRFCOIN_ATTESTER_HSM_PROVISION` flag (never print tokens, PINs, or full `config` output):
    ```bash
+   ENV_FILE=/path/to/private/external-attester.env
    docker compose \
+     --env-file "$ENV_FILE" \
      -f docker-compose.testnet.yml \
      -f docker-compose.oracle-attester.yml \
-     --profile attester config --services
+     --profile attester config --format json \
+     | python3 -c '
+   import json, sys
+   cfg = json.load(sys.stdin)
+   svc = cfg["services"]["oracle-attester"]
+   env = svc.get("environment") or {}
+   print("services:", sorted(cfg.get("services", {})))
+   print("mounts:", [m.get("target") or m.get("source") for m in svc.get("volumes", [])])
+   print("env_keys:", sorted(env.keys()))
+   print("WRFCOIN_ATTESTER_HSM_PROVISION:", env.get("WRFCOIN_ATTESTER_HSM_PROVISION"))
+   '
    ```
    Confirm:
    - `oracle-attester` mounts **only** `oracle-attester-data:/app/data` (no `node-data`).
    - No software private-key env vars are injected.
-   - `WRFCOIN_ATTESTER_HSM_PROVISION=0` before steady-state startup.
+   - `WRFCOIN_ATTESTER_HSM_PROVISION` is `0` before steady-state startup.
 
 5. **Share only your public key & proof of possession for governance seating.**
    - Wait for the chain governance owner to submit and mine the `OracleRegistration` transaction carrying the full absolute `oracle_set` (canonical lowercase 64-char hex, unique decoded keys, `<= 256` entries) and valid `oracle_quorum`.
