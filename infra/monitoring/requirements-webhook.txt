@@ -6,7 +6,7 @@ Werkzeug>=3.1.9
 
 # HTTP requests
 requests>=2.34.2
-urllib3>=2.8.0
+urllib3>=2.8.1
 
 # JSON handling
 simplejson==4.3.0
@@ -24,7 +24,7 @@ python-dotenv==1.2.4
 gunicorn>=27.0.1
 
 # Metrics collection (optional)
-prometheus-client==0.26.0
+prometheus-client==0.27.0
 
 # Security
 cryptography>=51.0.1
