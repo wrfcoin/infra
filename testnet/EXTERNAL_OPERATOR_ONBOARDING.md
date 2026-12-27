@@ -103,7 +103,7 @@ External block-producer seats are governed by `core4`'s `producer_set_change_v1`
    - Outsider seats also require:
      - Strictly less than 1/3 of total seats (`3 × outsiders < members`).
      - At least 90 days of seated attester tenure (`ATTESTER_TENURE_SECS = 90 × 86_400`) measured against the carrying block's header timestamp.
-     - Valid non-empty trimmed `producer_id`, unique on-curve ed25519 `public_key`, and canonical `0x` `payout_address` (enforced at mempool admission, block classification, and state apply after `core4` PR #468).
+     - Valid non-empty trimmed `producer_id`, unique on-curve ed25519 `public_key`, and canonical `0x` `payout_address`.
 
 2. **Governance activation parameters:**
    - Every change is a full-replacement `ProducerSetChangeEnvelope` signed in the chain-bound V2 frame by a governance key from `schedule_extension_authority`.
@@ -121,7 +121,7 @@ External block-producer seats are governed by `core4`'s `producer_set_change_v1`
    - `GET /metrics` (Reader token): monitor:
      - `wrfcoin_chain_bft_finality_active` and `wrfcoin_chain_bft_finalized_height` (distinct from the probabilistic fallback floor)
      - `wrfcoin_consensus_validator_participation_rate`
-     - `wrfcoin_bft_finality_votes_received_total` (deduplicated after `core4` PR #469)
+     - `wrfcoin_bft_finality_votes_received_total`
      - `wrfcoin_bft_finality_certificates_emitted_total`
 
 ---
@@ -132,10 +132,9 @@ External block-producer seats are governed by `core4`'s `producer_set_change_v1`
   - `WRFCOIN_READER_TOKEN`: read-only endpoints (`/metrics`, `/network/peers/*`, `/addresses/*`, `/transactions/oracle/config|status`).
   - `WRFCOIN_ORACLE_TOKEN`: attester submission and `/transactions/oracle/pending` only.
   - `WRFCOIN_OPERATOR_TOKEN`: admin endpoints (`/transactions/governance/*`, `/operator/partition-mode`, `/transactions/oracle/registrations`). **Never expose `WRFCOIN_OPERATOR_TOKEN` to the public internet or mount it into the attester container.**
-- **Reverse-proxy & rate-limit posture (aligned with `core4` PR #470):**
-  - Only set `WRFCOIN_TRUSTED_PROXY` to the exact IP(s) of your reverse proxy so untrusted callers cannot spoof `X-Forwarded-For` / `X-Real-IP`.
-  - HTTP rate limits normalize native IPv6 clients to `/64` (and IPv4-mapped IPv6 to IPv4) and fail closed with HTTP `429` + `Retry-After` once `MAX_TRACKED_IPS` is full of live entries.
-  - P2P inbound rate limits and verify budgets retain active windows across disconnect/reconnect flapping, check per-peer ceilings before the shared global `preauth_budget`, and canonicalize IPv4-mapped IPv6 addresses (`core4` PR #469 & #470).
+- **Reverse proxy and request limits:**
+  - Only set `WRFCOIN_TRUSTED_PROXY` to the exact IP(s) of your reverse proxy, so that callers cannot choose their own address with `X-Forwarded-For` / `X-Real-IP`.
+  - The node limits requests per caller. A client that gets HTTP `429` must wait for the time in `Retry-After` before it tries again.
 - **Recommended alerts to wire up:**
   - Sync stall (`sync_status != "synced"` or `chain_last_block_age_secs >= 231` s on Chain 888).
   - Peer loss (`peer_count == 0`) or low outbound diversity.
