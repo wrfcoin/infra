@@ -133,22 +133,59 @@ is_valid_dns_host() { # host -> 0 when host uses DNS label syntax
   done
 }
 
+dial_backend() { # prints: timeout | gtimeout | python3 (empty if none available)
+  if command -v timeout >/dev/null 2>&1 && command -v bash >/dev/null 2>&1; then
+    printf '%s\n' timeout
+  elif command -v gtimeout >/dev/null 2>&1 && command -v bash >/dev/null 2>&1; then
+    printf '%s\n' gtimeout
+  elif command -v python3 >/dev/null 2>&1; then
+    printf '%s\n' python3
+  else
+    return 1
+  fi
+}
+
 dial() { # host port -> 0 open, 124 timeout(vacant/filtered), other refused
-  # Host/port are passed as ARGUMENTS ($0/$1 inside the child), never
-  # interpolated into the -c string. shellcheck SC2016 is expected and correct:
-  # not expanding here is the entire point.
-  # shellcheck disable=SC2016
-  timeout "$TIMEOUT" bash -c 'exec 3<>/dev/tcp/"$0"/"$1"' "$1" "$2" 2>/dev/null
+  local backend
+  backend="$(dial_backend)" || return 127
+  case "$backend" in
+    timeout|gtimeout)
+      # Host/port are passed as ARGUMENTS ($0/$1 inside the child), never
+      # interpolated into the -c string. shellcheck SC2016 is expected and correct:
+      # not expanding here is the entire point.
+      # shellcheck disable=SC2016
+      "$backend" "$TIMEOUT" bash -c 'exec 3<>/dev/tcp/"$0"/"$1"' "$1" "$2" 2>/dev/null
+      ;;
+    python3)
+      python3 -c '
+import socket
+import sys
+
+host = sys.argv[1]
+port = int(sys.argv[2])
+try:
+    timeout_s = float(sys.argv[3])
+except ValueError:
+    raise SystemExit(2)
+if timeout_s <= 0:
+    raise SystemExit(2)
+try:
+    with socket.create_connection((host, port), timeout=timeout_s):
+        raise SystemExit(0)
+except socket.timeout:
+    raise SystemExit(124)
+except OSError:
+    raise SystemExit(1)
+' "$1" "$2" "$TIMEOUT" 2>/dev/null
+      ;;
+  esac
 }
 
 require_runtime_proof_tools() {
-  local tool
-  for tool in timeout bash; do
-    if ! command -v "$tool" >/dev/null 2>&1; then
-      echo "FAIL: runtime reachability proof tool is unavailable: $tool" >&2
-      return 1
-    fi
-  done
+  if ! dial_backend >/dev/null 2>&1; then
+    echo "FAIL: runtime reachability proof tool is unavailable: timeout/gtimeout/python3" >&2
+    return 1
+  fi
 }
 
 check_addr() { # multiaddr -> exit per header

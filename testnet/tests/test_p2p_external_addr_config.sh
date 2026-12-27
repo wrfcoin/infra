@@ -43,15 +43,94 @@ if "$CHECKER" --require --validate-only "/ip4/198.51.100.7/tcp/9000" >/dev/null 
 fi
 
 missing_tool_dir="$(mktemp -d)"
-trap 'rm -rf "$missing_tool_dir"' EXIT
+gtimeout_dir="$(mktemp -d)"
+py_fallback_dir="$(mktemp -d)"
+trap 'rm -rf "$missing_tool_dir" "$gtimeout_dir" "$py_fallback_dir"' EXIT
 ln -s "$(command -v bash)" "${missing_tool_dir}/bash"
-ln -s "$(command -v python3)" "${missing_tool_dir}/python3"
 ln -s "$(command -v cut)" "${missing_tool_dir}/cut"
-missing_tool_output="$(PATH="${missing_tool_dir}" "$CHECKER" --require "/ip4/127.0.0.1/tcp/1" 2>&1 || true)"
-if /usr/bin/grep -Fq 'runtime reachability proof tool is unavailable: timeout' <<<"${missing_tool_output}"; then
+set +e
+missing_tool_output="$(PATH="${missing_tool_dir}" "$CHECKER" --require "/dns4/example.invalid/tcp/1" 2>&1)"
+missing_tool_rc=$?
+set -e
+if [ "${missing_tool_rc}" -eq 0 ]; then
+  echo "FAIL: missing runtime proof tool must exit non-zero" >&2
+  exit 1
+fi
+if /usr/bin/grep -Fq 'runtime reachability proof tool is unavailable: timeout/gtimeout/python3' <<<"${missing_tool_output}"; then
   :
 else
-  echo "FAIL: missing runtime proof tool must fail closed" >&2
+  echo "FAIL: missing runtime proof tool must fail closed with expected error (got rc=${missing_tool_rc}: ${missing_tool_output})" >&2
+  exit 1
+fi
+
+# Isolated gtimeout fallback: no timeout/python3 on PATH; stub gtimeout returns 124 (timeout).
+ln -s "$(command -v bash)" "${gtimeout_dir}/bash"
+ln -s "$(command -v cut)" "${gtimeout_dir}/cut"
+cat > "${gtimeout_dir}/gtimeout" <<'SH'
+#!/usr/bin/env bash
+exit 124
+SH
+chmod +x "${gtimeout_dir}/gtimeout"
+set +e
+gtimeout_output="$(PATH="${gtimeout_dir}" "$CHECKER" "/dns4/example.invalid/tcp/9" 2>&1)"
+gtimeout_rc=$?
+set -e
+if [ "${gtimeout_rc}" -ne 3 ] || ! /usr/bin/grep -Fq 'connect timeout' <<<"${gtimeout_output}"; then
+  echo "FAIL: gtimeout fallback must return WARN (rc=3) on timeout 124 (got rc=${gtimeout_rc}: ${gtimeout_output})" >&2
+  exit 1
+fi
+
+# Isolated python3 fallback: no timeout/gtimeout on PATH; verifies listening PASS and refused FAIL.
+ln -s "$(command -v bash)" "${py_fallback_dir}/bash"
+ln -s "$(command -v cut)" "${py_fallback_dir}/cut"
+ln -s "$(command -v python3)" "${py_fallback_dir}/python3"
+py_port_file="${py_fallback_dir}/listener.port"
+python3 -c '
+import os, socket, sys, time
+port_file = sys.argv[1]
+s = socket.socket()
+s.bind(("127.0.0.1", 0))
+s.listen(1)
+tmp = port_file + ".tmp"
+with open(tmp, "w", encoding="utf-8") as fh:
+    fh.write(str(s.getsockname()[1]))
+os.replace(tmp, port_file)
+time.sleep(10)
+' "${py_port_file}" &
+py_listener_pid=$!
+trap 'kill "${py_listener_pid}" 2>/dev/null || true; wait "${py_listener_pid}" 2>/dev/null || true; rm -rf "$missing_tool_dir" "$gtimeout_dir" "$py_fallback_dir"' EXIT
+py_listener_port=""
+for _ in $(seq 1 50); do
+  if [ -s "${py_port_file}" ]; then
+    py_listener_port="$(<"${py_port_file}")"
+    break
+  fi
+  if ! kill -0 "${py_listener_pid}" 2>/dev/null; then
+    echo "FAIL: python3 fallback listener exited before publishing its port" >&2
+    exit 1
+  fi
+  sleep 0.1
+done
+if [ -z "${py_listener_port}" ]; then
+  echo "FAIL: python3 fallback listener did not publish a ready port within 5s" >&2
+  exit 1
+fi
+set +e
+py_pass_output="$(PATH="${py_fallback_dir}" "$CHECKER" --timeout 2 "/ip4/127.0.0.1/tcp/${py_listener_port}" 2>&1)"
+py_pass_rc=$?
+set -e
+kill "${py_listener_pid}" 2>/dev/null || true
+wait "${py_listener_pid}" 2>/dev/null || true
+if [ "${py_pass_rc}" -ne 0 ] || ! /usr/bin/grep -Fq 'PASS:' <<<"${py_pass_output}"; then
+  echo "FAIL: python3 fallback must PASS against listening loopback port (got rc=${py_pass_rc}: ${py_pass_output})" >&2
+  exit 1
+fi
+set +e
+py_refused_output="$(PATH="${py_fallback_dir}" "$CHECKER" --timeout 2 "/ip4/127.0.0.1/tcp/${py_listener_port}" 2>&1)"
+py_refused_rc=$?
+set -e
+if [ "${py_refused_rc}" -ne 1 ] || ! /usr/bin/grep -Fq 'connection refused' <<<"${py_refused_output}"; then
+  echo "FAIL: python3 fallback must FAIL (rc=1) against closed loopback port (got rc=${py_refused_rc}: ${py_refused_output})" >&2
   exit 1
 fi
 
