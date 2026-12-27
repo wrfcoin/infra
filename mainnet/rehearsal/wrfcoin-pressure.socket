@@ -1,0 +1,10 @@
+[Unit]
+Description=Pressure profile listener for isolated Mainnet rehearsal
+
+[Socket]
+ListenStream=/run/wrfcoin-pressure/worker.sock
+FileDescriptorName=pressure
+SocketGroup=wrf-pressure-clients
+SocketMode=0660
+DirectoryMode=0755
+RemoveOnStop=yes

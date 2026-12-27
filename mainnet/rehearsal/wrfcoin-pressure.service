@@ -1,0 +1,17 @@
+[Unit]
+Description=Pressure profile worker for isolated Mainnet rehearsal
+Requires=wrfcoin-pressure.socket
+After=wrfcoin-pressure.socket
+
+[Service]
+User=wrf-pressure
+Group=wrf-pressure
+ExecStart=/usr/bin/python3 -IB /opt/wrfcoin/pressure/supervised.py /opt/wrfcoin/node/bin/node /run/wrfcoin-pressure/worker.sock /etc/wrfcoin/pressure/worker.pem
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+PrivateNetwork=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX
