@@ -278,6 +278,10 @@
         "reason": "Portable source/fixture regression; no owner credentials or live host required."
       },
       {
+        "path": "scripts/tests/test-pressure-worker.sh",
+        "reason": "Runs pressure-worker Node 24 socket/tier tests and Linux supervised restart tests with zero skips allowed."
+      },
+      {
         "path": "scripts/tests/test-apple-silicon-join-preflight.sh",
         "reason": "Portable source/fixture regression; no owner credentials or live host required."
       },

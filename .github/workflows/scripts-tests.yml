@@ -64,6 +64,10 @@ jobs:
         with:
           python-version: '3.12'
 
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
       - name: Install test dependencies
         run: python3 -m pip install 'pytest==7.4.4' 'PyYAML==6.0.1'
 
