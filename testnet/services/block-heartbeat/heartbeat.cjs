@@ -169,6 +169,16 @@ function peerHold(guard, { peers, lowAtMs, nowMs, tipMs, intervalMs }) {
     return null;
 }
 
+// Pure: is the local node still fetching blocks? `target` is the height it is syncing to (null when unreadable or
+// already there). Only asked about a tip older than 2 intervals, so a chain that runs normally is never held. A node
+// whose tip has not moved for SYNC_HOLD_MS is let go: a peer that names a height nobody has must not stop this host.
+const SYNC_HOLD_MS = 30 * 60 * 1000;
+function syncHold({ target, tip, tipMs, tipSeenAtMs, nowMs, intervalMs }) {
+    if (!Number.isSafeInteger(target) || target < tip + 2) return null;
+    if (nowMs - tipMs <= 2 * intervalMs || nowMs - tipSeenAtMs >= SYNC_HOLD_MS) return null;
+    return 'catching_up';
+}
+
 const peersOf = (info) => (info && Number.isSafeInteger(info.peers) && info.peers >= 0 ? info.peers : null);
 
 // Response caps. The tip read is a bounded summary (no transactions), so a large tip block can never make
@@ -323,6 +333,14 @@ async function readIdentity(settings) {
         peers: Number.isSafeInteger(d.peer_count) && d.peer_count >= 0 ? d.peer_count : null };
 }
 
+// GET /node/sync/status (no token needed): the height the node is syncing to, or null.
+async function readSyncTarget(settings) {
+    const body = await getJson(settings, '/node/sync/status', TIP_CAP);
+    const d = body && typeof body === 'object' ? (body.data && typeof body.data === 'object' ? body.data : body) : null;
+    const target = d && d.p2p_sync && d.p2p_sync.target_height;
+    return Number.isSafeInteger(target) && target >= 0 ? target : null;
+}
+
 // Pure: null when the node is the configured chain, else { status, field } (field names only, never values).
 // Chain id and network id are compared as exact strings: a node answering chain_id 111 (a JSON number), "0111" or
 // the testnet's "888" is a different chain. The genesis pin, when set, must match once the node has block one.
@@ -416,6 +434,7 @@ async function runRotation(settings, dependencies = {}) {
     const summaries = dependencies.summaries || ((limit) => readSummaries(settings, limit));
     const request = dependencies.mine || ((parent) => mine(settings, parent));
     const identify = dependencies.identity || (() => readIdentity(settings));
+    const syncTarget = dependencies.syncTarget || (() => readSyncTarget(settings));
     const touch = dependencies.touch || (() => {
         fs.writeFileSync(HEALTH_FILE, JSON.stringify({ at: Date.now(), intervalMs: settings.intervalMs }));
     });
@@ -429,6 +448,7 @@ async function runRotation(settings, dependencies = {}) {
     const guard = settings.rotation.peerGuard;
     let lowPeersAtMs = wall();   // a heartbeat start counts as a fresh connection: settle before a stale-tip mine
     let lastPeerHold = null;
+    let tipSeen = { hash: null, atMs: wall() };   // the newest tip and when this heartbeat first saw it
     while (!stopped()) {
         let pause = POLL_MS;
         let state = null;
@@ -448,6 +468,7 @@ async function runRotation(settings, dependencies = {}) {
                 try { touch(); } catch { /* health is best effort */ }
             }
         } else if (state) {
+            if (state.hash !== tipSeen.hash) tipSeen = { hash: state.hash, atMs: wall() };
             const verdict = decide({ ...state, nowMs: wall(), intervalMs: settings.intervalMs,
                 rotation: settings.rotation });
             if (verdict.action === 'clock_skew') {
@@ -505,8 +526,15 @@ async function runRotation(settings, dependencies = {}) {
                     if (guard) {
                         const peers = peersOf(info);
                         if (peers === null || peers < guard.minPeers) lowPeersAtMs = wall();
-                        const late = peerHold(guard, { peers, lowAtMs: lowPeersAtMs, nowMs: wall(),
+                        let late = peerHold(guard, { peers, lowAtMs: lowPeersAtMs, nowMs: wall(),
                             tipMs: state.tipMs, intervalMs: settings.intervalMs });
+                        if (!late) {
+                            // Peers alone do not mean the node is up to date: after a long outage it fetches for hours.
+                            let target = null;
+                            try { target = await syncTarget(); } catch { target = null; }
+                            late = syncHold({ target, tip: state.tip, tipMs: state.tipMs, tipSeenAtMs: tipSeen.atMs,
+                                nowMs: wall(), intervalMs: settings.intervalMs });
+                        }
                         if (late) {
                             if (lastPeerHold !== late) record({ status: late });
                             lastPeerHold = late;
@@ -610,7 +638,7 @@ if (require.main === module) {
     run(settings).catch(() => { console.log(JSON.stringify({ status: 'fatal' })); process.exit(1); });
 }
 
-module.exports = { config, mine, run, runRotation, decide, peerHold, readTip, readSummaries, readProducerEntries, readHeaderEntry,
+module.exports = { config, mine, run, runRotation, decide, peerHold, syncHold, readSyncTarget, readTip, readSummaries, readProducerEntries, readHeaderEntry,
     readIdentity, identityProblem,
     producerHex, producerId, selfStreak, audit, healthy,
     ROSTER, PINNED_ADDRESSES, PINNED_PUBKEYS, MAX_FAILED_MINES_HEALTHY };

@@ -5,7 +5,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { config, mine, run, runRotation, decide, peerHold, readTip, readIdentity, identityProblem, readSummaries, readProducerEntries, readHeaderEntry, producerHex, producerId, selfStreak, audit, healthy, ROSTER, PINNED_ADDRESSES, PINNED_PUBKEYS,
+const { config, mine, run, runRotation, decide, peerHold, syncHold, readSyncTarget, readTip, readIdentity, identityProblem, readSummaries, readProducerEntries, readHeaderEntry, producerHex, producerId, selfStreak, audit, healthy, ROSTER, PINNED_ADDRESSES, PINNED_PUBKEYS,
     MAX_FAILED_MINES_HEALTHY } = require('./heartbeat.cjs');
 // The node behind the configured address reports exactly the configured chain (identity check before every mine).
 const okIdentity = (settings) => async () => ({ chainId: settings.identity.chainId,
@@ -915,4 +915,54 @@ test('peer guard: a peer lost DURING the streak/producer read still holds (peer 
     });
     assert.equal(mined, 0);
     assert.deepEqual(logs, [{ status: 'isolated' }]);
+});
+
+// 12-26: ws came back two days behind. It had peers, so the peer guard let it build on its own old tip, twice.
+async function syncRun({ target, polls = 4, stepMs = 5000, extra = { BLOCK_HEARTBEAT_MIN_PEERS: '1', BLOCK_HEARTBEAT_PEER_SETTLE_SECONDS: '0' }, tipMs = 0 }) {
+    const logs = []; let mined = 0; let loops = 0; let touched = 0;
+    const t0 = 100_000_000;
+    const settings = config(rot('producer-standby', extra));
+    await runRotation(settings, {
+        identity: async () => ({ ...(await okIdentity(settings)()), peers: 3 }),
+        wallNow: () => t0 + loops * stepMs,
+        read: async () => ({ tip: 59506, tipMs, hash: 'a'.repeat(64) }),
+        syncTarget: async () => { if (target === 'throws') throw new Error('x'); return target; },
+        mine: async () => { mined++; return { status: 409, code: 'CONFLICT' }; },
+        summaries: async () => null, touch: () => { touched++; }, record: (r) => logs.push(r.status),
+        sleep: async () => { loops++; }, stopped: () => loops >= polls,
+    });
+    return { logs, mined, touched };
+}
+
+test('a node that is still fetching blocks is never asked to mine, and that is not a failure', async () => {
+    const r = await syncRun({ target: 59906 });
+    assert.equal(r.mined, 0);
+    assert.deepEqual(r.logs, ['catching_up']);
+    assert.ok(r.touched > 0);
+});
+
+test('a node at its target, one block below it, or without a readable target mines as before', async () => {
+    for (const target of [null, 'throws', 59506, 59507]) assert.ok((await syncRun({ target })).mined >= 1, String(target));
+    // Without the peer guard (N5) nothing changes.
+    assert.ok((await syncRun({ target: 59906, extra: {} })).mined >= 1);
+});
+
+test('a target nobody reaches holds for 30 minutes at most', async () => {
+    const r = await syncRun({ target: 9_000_000, polls: 8, stepMs: 5 * 60_000 });
+    assert.equal(r.logs[0], 'catching_up');
+    assert.equal(r.mined, 2);   // polls 6 and 7 (30 and 35 minutes)
+});
+
+test('syncHold never holds a fresh tip', () => {
+    const at = (extra) => syncHold({ target: 200, tip: 100, tipMs: 0, tipSeenAtMs: 900_000, nowMs: 1_000_000, intervalMs: 77_000, ...extra });
+    assert.equal(at(), 'catching_up');
+    assert.equal(at({ tipMs: 900_000 }), null);
+    assert.equal(at({ target: 101 }), null);
+    assert.equal(at({ target: 102 }), 'catching_up');
+});
+
+test('readSyncTarget reads the height the node syncs to', async () => {
+    const read = (body) => { let out; return serveJson({ '/node/sync/status': body }, async (s) => { out = await readSyncTarget(s); }).then(() => out); };
+    assert.equal(await read({ chain_height: 5, p2p_sync: { target_height: 9 } }), 9);
+    for (const bad of [{}, { p2p_sync: null }, { p2p_sync: { target_height: '9' } }, { p2p_sync: { target_height: -1 } }]) assert.equal(await read(bad), null);
 });
