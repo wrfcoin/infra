@@ -166,7 +166,8 @@ case "$MODULE" in
     if [ "$(id -u)" = "0" ] && command -v pcscd >/dev/null 2>&1 && [ ! -S /run/pcscd/pcscd.comm ]; then
       echo "[hsm-init] Starting container-local pcscd for PKCS#11 token access."
       mkdir -p /run/pcscd
-      pcscd --foreground --auto-exit --disable-polkit &
+      # Database replay can outlast the idle timeout before the first signer request.
+      pcscd --foreground --disable-polkit &
       sleep 1
     fi
     ;;
