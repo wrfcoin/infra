@@ -738,3 +738,23 @@ def test_guard_refuses_partial_or_malformed_chain_options(tmp_path):
         code, seen, _ = _guard_process(tmp_path, routes, *options)
         assert code == 2, options
         assert seen == [], options
+
+
+def test_local_node_reader_survives_slow_replay(tmp_path):
+    """A local reader must stay up even when replay exceeds the idle timeout."""
+    entry = (ROOT / "infra/docker/hsm-entrypoint.sh").read_text()
+    entry = entry.replace("/run/pcscd", str(tmp_path / "reader"))
+    entry = entry.replace("/usr/local/bin/wrfcoin-node", str(tmp_path / "node"))
+    for name, body in {
+        "id": "echo 0",
+        "gosu": 'shift; exec "$@"',
+        "pcscd": r'printf "%s\n" "$@" > flags',
+        "node": 'test -s flags && grep -qx -- --foreground flags && ! grep -qx -- --auto-exit flags',
+    }.items():
+        path = tmp_path / name
+        path.write_text("#!/bin/sh\n" + body + "\n")
+        path.chmod(0o755)
+    subprocess.run(
+        ["/bin/sh"], input=entry, text=True, cwd=tmp_path, check=True,
+        env={"PATH": f"{tmp_path}:/usr/bin:/bin", "WRFCOIN_HSM_MODULE_PATH": "libykcs11.so"},
+    )
