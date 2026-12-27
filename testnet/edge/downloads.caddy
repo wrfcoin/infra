@@ -2,9 +2,15 @@
 (public_downloads) {
     @release_metadata path /downloads/manifest.json /downloads/SHA256SUMS /downloads/manifest.json.asc
     handle @release_metadata {
+        # Match prefixed paths because Caddy orders `header` before `uri`.
+        @manifest_json path /downloads/manifest.json
+        header @manifest_json Content-Type "application/json; charset=utf-8"
+        @checksums_or_sig path /downloads/SHA256SUMS /downloads/manifest.json.asc
+        header @checksums_or_sig Content-Type "text/plain; charset=utf-8"
+        header Cache-Control "no-cache"
+        header X-Content-Type-Options "nosniff"
         uri strip_prefix /downloads
         root * /srv/wrfcoin-downloads/current
-        header Cache-Control "no-cache"
         file_server
     }
 }
