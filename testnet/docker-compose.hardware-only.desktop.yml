@@ -1,0 +1,11 @@
+# Explicit opt-in for a direct USB desktop node only. Append LAST, after
+# selecting a single device. Compare both full renders before any use.
+# Incompatible with boot-heal.sh, seed mode, PC/SC broker and sync-only.
+# Removing a service here does not stop an existing container or its writes.
+# See docs/desktop-hardware-only.md.
+services:
+  softhsm-init: !reset null
+  wrfcoin-node:
+    # Reset this edge only. Never overwrite other dependency gates.
+    depends_on:
+      softhsm-init: !reset null
