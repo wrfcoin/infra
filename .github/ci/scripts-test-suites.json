@@ -274,6 +274,18 @@
       {
         "path": "scripts/tests/test_station_archive_install.py",
         "reason": "Portable source/fixture regression; temporary folders and a stand-in for systemctl only."
+      },
+      {
+        "path": "scripts/tests/test_candidate_check.py",
+        "reason": "Offline sidecar candidate records and CLI digest controls."
+      },
+      {
+        "path": "scripts/tests/test_mainnet_evidence_preflight.py",
+        "reason": "Synthetic Mainnet release and observation evidence checks."
+      },
+      {
+        "path": "scripts/tests/test_recovery_tabletop.py",
+        "reason": "Synthetic recovery tabletop and quorum cases."
       }
     ],
     "shell": [
