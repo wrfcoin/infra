@@ -1,0 +1,155 @@
+{
+  "schema": "wrfcoin-recovery-tabletop/1",
+  "launch_hold": true,
+  "approved_topology_preserved": true,
+  "scenarios": {
+    "lost_producer_and_oracle_3seat": {
+      "block_height": 100,
+      "registered_producers": [
+        { "id": "seat-a", "weight": 100 },
+        { "id": "seat-b", "weight": 100 },
+        { "id": "seat-c", "weight": 100 }
+      ],
+      "online_producers": ["seat-a", "seat-b"],
+      "registered_oracles": ["oracle-key-a", "oracle-key-b", "oracle-key-c"],
+      "online_oracles": ["oracle-key-a", "oracle-key-b"],
+      "approved_topology_preserved": true,
+      "launch_hold_preserved": true
+    },
+    "cross_network_and_wrong_oracle_identity": {
+      "expected_scope": {
+        "chain_id": "111",
+        "network_id": "mainnet",
+        "genesis_hash": "1111111111111111111111111111111111111111111111111111111111111112",
+        "epoch": 3,
+        "validator_set_hash": "2222222222222222222222222222222222222222222222222222222222222223"
+      },
+      "registered_oracles": ["oracle-key-a", "oracle-key-b", "oracle-key-c"],
+      "messages": [
+        {
+          "id": "m-wrong-chain",
+          "role": "bft_vote",
+          "chain_id": "888",
+          "network_id": "mainnet",
+          "genesis_hash": "1111111111111111111111111111111111111111111111111111111111111112",
+          "epoch": 3,
+          "validator_set_hash": "2222222222222222222222222222222222222222222222222222222222222223"
+        },
+        {
+          "id": "m-wrong-network",
+          "role": "bft_vote",
+          "chain_id": "111",
+          "network_id": "testnet",
+          "genesis_hash": "1111111111111111111111111111111111111111111111111111111111111112",
+          "epoch": 3,
+          "validator_set_hash": "2222222222222222222222222222222222222222222222222222222222222223"
+        },
+        {
+          "id": "m-wrong-genesis",
+          "role": "bft_vote",
+          "chain_id": "111",
+          "network_id": "mainnet",
+          "genesis_hash": "3333333333333333333333333333333333333333333333333333333333333334",
+          "epoch": 3,
+          "validator_set_hash": "2222222222222222222222222222222222222222222222222222222222222223"
+        },
+        {
+          "id": "m-wrong-epoch",
+          "role": "bft_vote",
+          "chain_id": "111",
+          "network_id": "mainnet",
+          "genesis_hash": "1111111111111111111111111111111111111111111111111111111111111112",
+          "epoch": 2,
+          "validator_set_hash": "2222222222222222222222222222222222222222222222222222222222222223"
+        },
+        {
+          "id": "m-wrong-committee",
+          "role": "bft_vote",
+          "chain_id": "111",
+          "network_id": "mainnet",
+          "genesis_hash": "1111111111111111111111111111111111111111111111111111111111111112",
+          "epoch": 3,
+          "validator_set_hash": "4444444444444444444444444444444444444444444444444444444444444445"
+        },
+        {
+          "id": "m-oracle-valid",
+          "role": "oracle_attestation",
+          "chain_id": "111",
+          "network_id": "mainnet",
+          "genesis_hash": "1111111111111111111111111111111111111111111111111111111111111112",
+          "signer_pubkey": "oracle-key-a"
+        },
+        {
+          "id": "m-oracle-duplicate",
+          "role": "oracle_attestation",
+          "chain_id": "111",
+          "network_id": "mainnet",
+          "genesis_hash": "1111111111111111111111111111111111111111111111111111111111111112",
+          "signer_pubkey": "oracle-key-a"
+        },
+        {
+          "id": "m-oracle-unregistered",
+          "role": "oracle_attestation",
+          "chain_id": "111",
+          "network_id": "mainnet",
+          "genesis_hash": "1111111111111111111111111111111111111111111111111111111111111112",
+          "signer_pubkey": "oracle-key-rogue"
+        }
+      ]
+    },
+    "mixed_binary_rollout_clean_halt": {
+      "scheduled_feature": "example_scheduled_activation_v2",
+      "activation_height": 500,
+      "volume_preserved_on_halt": true,
+      "nodes": [
+        { "id": "node-a", "supported_features": ["base_v1"] },
+        { "id": "node-b", "supported_features": ["base_v1", "example_scheduled_activation_v2"] },
+        { "id": "node-c", "supported_features": ["base_v1", "example_scheduled_activation_v2"] }
+      ]
+    },
+    "missing_vote_history_after_restore": {
+      "cases": [
+        {
+          "case": "enrolled_missing_external_record",
+          "enrolled": true,
+          "external_record": "missing",
+          "db_tip_height": 120,
+          "local_vote": { "height": 120, "block_hash": "hash-120-a" },
+          "external_vote": null
+        },
+        {
+          "case": "corrupt_external_record",
+          "enrolled": true,
+          "external_record": "corrupt",
+          "db_tip_height": 120,
+          "local_vote": { "height": 120, "block_hash": "hash-120-a" },
+          "external_vote": null
+        },
+        {
+          "case": "symlink_external_record",
+          "enrolled": true,
+          "external_record": "symlink",
+          "db_tip_height": 120,
+          "local_vote": { "height": 120, "block_hash": "hash-120-a" },
+          "external_vote": null
+        },
+        {
+          "case": "conflicting_same_height_hash",
+          "enrolled": true,
+          "external_record": "present",
+          "db_tip_height": 120,
+          "local_vote": { "height": 120, "block_hash": "hash-120-a" },
+          "external_vote": { "height": 120, "block_hash": "hash-120-b" }
+        },
+        {
+          "case": "external_record_leads_db_tip",
+          "enrolled": true,
+          "external_record": "present",
+          "db_tip_height": 120,
+          "local_vote": { "height": 120, "block_hash": "hash-120-a" },
+          "external_vote": { "height": 125, "block_hash": "hash-125-a" }
+        }
+      ]
+    }
+  }
+}
