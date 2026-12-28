@@ -143,7 +143,11 @@ printf '%s\n' 'CMD ["node", "backend/server/storage_networks_server.js"]' >> "$m
 expect_red 'the mock CMD reintroduced' check_dockerfile "$mock" 'backend storage mock'
 
 unpinned="${tmp}/Dockerfile.unpinned"
-sed 's|^FROM rust:1.88-bookworm@sha256:[0-9a-f]*|FROM rust:1.88-bookworm|' "$DOCKERFILE" > "$unpinned"
+# Exercise digest enforcement independently of the Rust minor-version guard.
+sed -E 's|^(FROM +rust:[^@ ]+)@sha256:[0-9a-f]{64}( +AS +builder)$|\1\2|' "$DOCKERFILE" > "$unpinned"
+if cmp -s "$DOCKERFILE" "$unpinned"; then
+  fail 'unpinned FROM fixture did not change the Rust builder'
+fi
 expect_red 'an unpinned FROM' check_dockerfile "$unpinned" 'not digest-pinned'
 
 ungated="${ROOT}/infra/docker/.test-storage-ungated.$$.yml"
