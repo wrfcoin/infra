@@ -244,6 +244,10 @@
         "reason": "Portable source/fixture regression; no owner credentials or live host required."
       },
       {
+        "path": "scripts/tests/test_desktop_hardware_only.py",
+        "reason": "Daemonless desktop hardware-only render comparisons and synthetic boot custody checks."
+      },
+      {
         "path": "scripts/tests/test_pcscd_broker.py",
         "reason": "Render desktop PC/SC transport with synthetic device paths and no hardware."
       },

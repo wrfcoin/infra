@@ -511,7 +511,21 @@ verify_existing_compose_container_ids_unchanged() {
 }
 
 capture_verified_hsm_init_custody() {
-  local index name
+  local index name rendered service
+
+  # An existing initializer can be an orphan of a different rendered stack.
+  # Hardware-only desktop stacks need a separate recovery procedure. Neither
+  # normal nor forced reconciliation may assume custody of an absent service.
+  if ! rendered="$(compose config --services)"; then
+    echo "ERROR: cannot verify initializer custody in the rendered service list" >&2
+    return 1
+  fi
+  for service in "${HSM_INIT_COMPOSE_SERVICES[@]}"; do
+    if ! grep -Fxq -- "$service" <<< "$rendered"; then
+      echo "ERROR: boot-heal requires initializer custody of rendered service $service" >&2
+      return 1
+    fi
+  done
 
   verify_docker_dataset_custody
   load_hsm_init_image_allowlist
