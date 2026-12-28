@@ -233,6 +233,8 @@ services:
         VITE_ENABLE_API_TRY: ${VITE_ENABLE_API_TRY:-}
         # Forecast outside the United States (backend WORLD_FORECAST_ENABLED). Public switch: empty = off, or exactly `true`.
         VITE_ENABLE_WORLD_FORECAST: ${VITE_ENABLE_WORLD_FORECAST:-}
+        # Ecowitt onboarding last, once the API and private collector are ready.
+        VITE_STATION_BRAND_ECOWITT: ${VITE_STATION_BRAND_ECOWITT:-}
 
   # ---------------------------------------------------------------------------
   # DB Migrate — override base image with local build (#238)

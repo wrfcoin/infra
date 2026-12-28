@@ -140,6 +140,8 @@ ENV VITE_ENABLE_API_TRY=$VITE_ENABLE_API_TRY
 # same rules as above.
 ARG VITE_ENABLE_WORLD_FORECAST=
 ENV VITE_ENABLE_WORLD_FORECAST=$VITE_ENABLE_WORLD_FORECAST
+ARG VITE_STATION_BRAND_ECOWITT=
+ENV VITE_STATION_BRAND_ECOWITT=$VITE_STATION_BRAND_ECOWITT
 COPY infra/testnet/frontend-build-flags-guard.sh /usr/local/bin/frontend-build-flags-guard
 RUN WRFCOIN_FRONTEND_BUILD_VARIANT="$WRFCOIN_FRONTEND_BUILD_VARIANT" \
     sh /usr/local/bin/frontend-build-flags-guard /app
@@ -206,6 +208,8 @@ ARG VITE_ENABLE_API_TRY=
 LABEL org.wrfcoin.stage.api-try="$VITE_ENABLE_API_TRY"
 ARG VITE_ENABLE_WORLD_FORECAST=
 LABEL org.wrfcoin.stage.world-forecast="$VITE_ENABLE_WORLD_FORECAST"
+ARG VITE_STATION_BRAND_ECOWITT=
+LABEL org.wrfcoin.stage.station-brand-ecowitt="$VITE_STATION_BRAND_ECOWITT"
 
 # Install curl for healthcheck
 RUN apk add --no-cache curl
