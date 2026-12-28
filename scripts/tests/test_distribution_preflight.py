@@ -145,6 +145,8 @@ def make_expected(win=WIN_V1, apk=APK_V1, previous=()):
             "node-windows-x86_64": entry(win),
             "android-apk": entry(apk),
         },
+        "unchanged": {a["id"]: a for a in make_manifest()["artifacts"]
+                      if a["id"] not in (win["id"], apk["id"])},
         "previous": [
             {
                 "id": p["id"],
@@ -178,6 +180,8 @@ class DistributionPreflightTests(unittest.TestCase):
         manifest = make_manifest(extra=[extra_file])
         sums = make_sums(manifest)
         expected = make_expected()
+        self.assertEqual(dp.compare_distribution(manifest, sums, expected)["status"], "REFUSED")
+        expected["unchanged"][extra_file["id"]] = extra_file
         report = dp.compare_distribution(manifest, sums, expected)
         self.assertEqual(report["status"], "PREFLIGHT_OK")
         self.assertEqual(report["findings"], [])
@@ -186,6 +190,53 @@ class DistributionPreflightTests(unittest.TestCase):
             ["cli-linux-x86_64", "cli-macos-arm64", "cli-source", "node-source"],
         )
         self.assertEqual(report["authenticity"], "unverified")
+
+    def test_independent_pins_cover_every_unrelated_entry(self):
+        for mutate in ("change", "remove", "malformed"):
+            manifest, expected = make_manifest(), make_expected()
+            if mutate == "change":
+                manifest["artifacts"][0]["commit"] = "1a" * 20
+            elif mutate == "remove":
+                manifest["artifacts"].pop(0)
+            else:
+                for row in [manifest["artifacts"][0], expected["unchanged"]["node-source"]]:
+                    row["url"] = "https://example.invalid/source"
+            report = dp.compare_distribution(manifest, make_sums(manifest), expected)
+            self.assertEqual(report["status"], "REFUSED", mutate)
+            self.assertNotIn("node-source", report["preserved_entries"])
+
+    def test_noncanonical_urls_do_not_throw_or_echo(self):
+        for host in ("github.com:abc", "[bad", "github.com:", "GitHub.COM", "git\thub.com", "github.com:443"):
+            url = WIN_V1["url"].replace("github.com", host)
+            self.assertIsNone(dp._parse_canonical_url(url, "file"))
+
+    def test_tool_source_tag_and_distribution_tag(self):
+        m, e = make_manifest(), make_expected()
+        w = m["artifacts"][4]
+        w["repository"] = w.pop("repo")
+        e["artifacts"][w["id"]]["release_tag"] = m["release"] = w["tag"]
+        e["artifacts"][w["id"]]["tag"] = w["tag"] = "source-1"
+        src = m["artifacts"][0]
+        src["repository"] = src.pop("repo")
+        src["url"] += "/tree/" + src["commit"]
+        e["unchanged"][src["id"]] = copy.deepcopy(src)
+        def status():
+            return dp.compare_distribution(m, make_sums(m), e)["status"]
+        self.assertEqual(status(), "PREFLIGHT_OK")
+        pin = e["artifacts"][w["id"]]
+        pin["url"] = w["url"] = w["url"].replace("/wrfcoin/core4/", "/wrfcoin/infra/")
+        self.assertEqual(status(), "REFUSED")
+        pin["distribution_repo"] = "wrfcoin/infra"
+        self.assertEqual(status(), "PREFLIGHT_OK")
+        m["release"] = "other"
+        self.assertEqual(status(), "REFUSED")
+        m["release"] = WIN_V1["tag"]
+        w["repo"] = "wrfcoin/other"
+        self.assertEqual(status(), "REFUSED")
+        del w["repo"]
+        src["url"] = src["url"][:-1] + ("a" if src["url"][-1] != "a" else "b")
+        e["unchanged"][src["id"]] = copy.deepcopy(src)
+        self.assertEqual(status(), "REFUSED")
 
     def test_synthetic_version_rotation_and_stale_refusal(self):
         v2_manifest = make_manifest(win=WIN_V2, apk=APK_V2)

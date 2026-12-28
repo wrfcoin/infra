@@ -41,6 +41,7 @@ Exit codes:
       "tag": "v-tag"
     }
   },
+  "unchanged": {},
   "previous": []
 }
 ```
@@ -49,6 +50,16 @@ Include prior release digests/commits/URLs/tags in `previous` during a version
 rotation so stale or half-rotated manifests are explicitly flagged as
 `stale-artifact`.
 
+Use the **site** SHA256SUMS file with two spaces before each file name. The
+Windows installer release uses a binary marker instead and is a separate check.
+
+List each unrelated entry by ID in `unchanged`, using the complete record
+from an independently approved baseline, including unpublished placeholders.
+Every entry must be covered exactly once. Missing, added and altered records
+fail the check. Never construct the expected record from the candidate itself.
+Only list superseded values in `previous`. Omit a commit or tag if the new
+build intentionally retains that identity.
+
 ## Safe Path Handling and Schema Notes
 
 - Input files are read by walking every directory component with `dir_fd` and
@@ -56,9 +67,15 @@ rotation so stale or half-rotated manifests are explicitly flagged as
   slashes, symlinks, and unsupported platforms without those flags are refused).
 - Duplicate JSON keys and non-standard JSON constants (`NaN`, `Infinity`) are
   refused.
-- **Schema note:** the public frontend `manifest.json` uses `"repo"`, whereas
-  `testnet/scripts/public_release.py` emits `"repository"`. This checker
-  validates the public frontend `manifest.json` format (`"repo"`).
+- Expected records use `repo`. Manifest entries may use `repository` from
+  `public_release.py`. If both fields are present they must agree. For that
+  tool, `tag` names the source tag. Pin the distribution tag separately as
+  `release_tag` in the expected file record. It must match both the release
+  URL and the manifest's top-level `release`. Without that field the expected
+  tag must agree with the release URL. Pinned source links can name the
+  project root or the exact full commit under `/tree/`. For hosting on
+  `wrfcoin/infra` instead of the source repository, pin `distribution_repo`
+  to `wrfcoin/infra` alongside `release_tag`.
 
 ## Limitations (Integrity vs. Authenticity)
 

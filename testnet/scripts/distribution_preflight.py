@@ -186,10 +186,16 @@ def _parse_canonical_url(raw_url, kind):
             return None
         return {"url": s, "host": "same-origin", "repo": None, "tag": None, "filename": name}
 
-    parsed = urllib.parse.urlsplit(s)
+    try:
+        parsed = urllib.parse.urlsplit(s)
+        host = (parsed.hostname or "").lower()
+        if s != f"https://{host}{parsed.path}" or any(ord(c) <= 32 for c in s):
+            return None
+    except ValueError:
+        return None
     if parsed.scheme != "https" or parsed.username is not None or parsed.password is not None:
         return None
-    if parsed.port is not None or parsed.query or parsed.fragment:
+    if parsed.query or parsed.fragment:
         return None
     host = (parsed.hostname or "").lower()
     path = parsed.path
@@ -280,16 +286,34 @@ def _validate_expected(expected, findings):
         if not repo or not filename or filename != parsed_url["filename"]:
             _add(findings, "expected-artifact-invalid", aid, "expected repo or filename invalid/mismatched")
             continue
-        if parsed_url["repo"] is not None and parsed_url["repo"] != repo:
+        distribution = entry.get("distribution_repo", repo)
+        if not REPO_RE.fullmatch(repo) or distribution not in (repo, "wrfcoin/infra"):
+            _add(findings, "expected-artifact-invalid", aid, "unexpected distribution repository")
+            continue
+        if "distribution_repo" in entry and (not entry.get("release_tag") or not parsed_url["repo"]):
+            _add(findings, "expected-artifact-invalid", aid, "distribution requires explicit release tag and GitHub URL")
+            continue
+        if parsed_url["repo"] is not None and parsed_url["repo"] != distribution:
             _add(findings, "expected-artifact-invalid", aid, "expected repo does not match URL")
             continue
-        if parsed_url["tag"] is not None and tag is not None and parsed_url["tag"] != tag:
+        release_tag = entry.get("release_tag", tag)
+        if "release_tag" in entry and (not _exact_str(release_tag) or not TAG_RE.fullmatch(release_tag)
+                                        or parsed_url["tag"] != release_tag):
+            _add(findings, "expected-artifact-invalid", aid, "invalid release tag")
+            continue
+        if parsed_url["tag"] is not None and release_tag is not None and parsed_url["tag"] != release_tag:
             _add(findings, "expected-artifact-invalid", aid, "expected tag does not match URL")
             continue
         if not _is_sha256(entry.get("sha256")) or not _is_pos_int(entry.get("size")) or not _is_commit(entry.get("commit"), full=True):
             _add(findings, "expected-artifact-invalid", aid, "expected sha256, size, or commit invalid")
             continue
+        if aid == "node-windows-x86_64":
+            stamp = re.fullmatch(r"wrfcoin-node-\d+\.\d+\.\d+-g([0-9a-f]{7,40})-windows-x86_64-setup\.exe", filename)
+            if not tag or repo != "wrfcoin/core4" or not stamp or not entry["commit"].startswith(stamp[1]):
+                _add(findings, "expected-artifact-invalid", aid, "inconsistent Windows identity")
+                continue
         validated[aid] = {
+            "release_tag": entry.get("release_tag"),
             "repo": repo,
             "url": parsed_url["url"],
             "filename": filename,
@@ -391,6 +415,15 @@ def _validate_expected(expected, findings):
     return validated, previous
 
 
+def _source_matches(entry):
+    repo = entry.get("repo", entry.get("repository"))
+    commit = entry.get("commit")
+    if not _exact_str(repo) or not REPO_RE.fullmatch(repo) or not _is_commit(commit, full=True):
+        return False
+    base = "https://github.com/" + repo
+    return entry.get("url") in (base, base + "/tree/" + commit)
+
+
 def compare_distribution(manifest, sums_text, expected):
     """Compare manifest.json and SHA256SUMS against independently supplied expected metadata."""
     findings = []
@@ -416,6 +449,10 @@ def compare_distribution(manifest, sums_text, expected):
     seen_names = {}
     seen_shas = {}
     preserved = []
+    unchanged = expected.get("unchanged", {}) if isinstance(expected, dict) else {}
+    if not isinstance(unchanged, dict) or set(unchanged) & set(expected_map):
+        _add(findings, "unchanged-invalid", "expected", "expected sets must be disjoint maps")
+        unchanged = {}
 
     for entry in manifest["artifacts"]:
         if not isinstance(entry, dict):
@@ -431,8 +468,15 @@ def compare_distribution(manifest, sums_text, expected):
             continue
         by_id[aid] = entry
 
+        if "repository" in entry and entry.get("repo", entry["repository"]) != entry["repository"]:
+            _add(findings, "repo-mismatch", "manifest", "conflicting repository fields")
         if aid not in expected_map:
-            preserved.append(aid)
+            if type(entry.get("published")) is not bool or json.dumps(entry, sort_keys=True) != json.dumps(unchanged.get(aid), sort_keys=True):
+                _add(findings, "unconfirmed-entry", "manifest", "unrelated entry missing or changed")
+            elif kind == "git" and entry["published"] and not _source_matches(entry):
+                _add(findings, "invalid-url", "manifest", "invalid pinned source identity")
+            else:
+                preserved.append(aid)
 
         if kind == "file" and entry.get("published") is True:
             parsed_url = _parse_canonical_url(entry.get("url"), "file")
@@ -458,6 +502,9 @@ def compare_distribution(manifest, sums_text, expected):
             else:
                 seen_shas[sha] = aid
             published_files[fname] = (aid, sha, parsed_url)
+
+    if set(unchanged) - set(by_id):
+        _add(findings, "missing-unchanged", "manifest", "pinned unrelated entries missing")
 
     # Check exact SHA256SUMS <-> published file set parity.
     if set(sums_map) != set(published_files):
@@ -513,7 +560,9 @@ def compare_distribution(manifest, sums_text, expected):
         if swapped:
             _add(findings, "swapped-artifact", aid, "artifact carries another expected artifact's digest or URL")
 
-        if entry.get("repo") != exp["repo"]:
+        if exp["release_tag"] is not None and manifest.get("release") != exp["release_tag"]:
+            _add(findings, "tag-mismatch", aid, "release tag differs from independent pin")
+        if entry.get("repo", entry.get("repository")) != exp["repo"]:
             _add(findings, "repo-mismatch", aid, "artifact repo does not match expected repo")
         if entry.get("url") != exp["url"]:
             _add(findings, "url-mismatch", aid, "artifact URL does not match expected URL")
