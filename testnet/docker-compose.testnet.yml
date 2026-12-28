@@ -1516,6 +1516,8 @@ services:
       WORLD_FORECAST_ENABLED: ${WORLD_FORECAST_ENABLED:-false}
       # Needs migration 0056. Reads api.weather.gov (free); web push needs the WEB_PUSH_VAPID_* keys.
       AREA_WARNINGS_ENABLED: ${AREA_WARNINGS_ENABLED:-false}
+      # Keep payout VAPID settings independent of the decision to deliver weather warnings.
+      AREA_WARNINGS_WEB_PUSH_ENABLED: ${AREA_WARNINGS_WEB_PUSH_ENABLED:-false}
       # ntfy needs its own server; there is no default.
       AREA_WARNINGS_NTFY_ENABLED: ${AREA_WARNINGS_NTFY_ENABLED:-false}
       AREA_WARNINGS_NTFY_SERVER: ${AREA_WARNINGS_NTFY_SERVER:-}

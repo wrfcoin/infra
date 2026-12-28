@@ -13,7 +13,7 @@ J="$(mktemp)"; trap 'rm -f "$J"' EXIT
 fail() { echo "LIVE_SETTINGS=FAIL $*" >&2; exit 1; }
 render() { bash "$ROOT/testnet/tests/render-testnet-compose.sh" -f "$ROOT/testnet/docker-compose.testnet.yml" "$@" config --format json >"$J" 2>/dev/null; }
 
-SWITCHES="ADVISORY_GOVERNANCE_RELAY_ENABLED AREA_WARNINGS_ENABLED AREA_WARNINGS_NTFY_ENABLED CALIBRATION_CERTIFICATES_ENABLED CHAIN_REWARD_EARNINGS_ENABLED
+SWITCHES="ADVISORY_GOVERNANCE_RELAY_ENABLED AREA_WARNINGS_ENABLED AREA_WARNINGS_WEB_PUSH_ENABLED AREA_WARNINGS_NTFY_ENABLED CALIBRATION_CERTIFICATES_ENABLED CHAIN_REWARD_EARNINGS_ENABLED
 CHAIN_REWARD_INDEX_ENABLED FORECAST_COMPETITIONS_ENABLED FORECAST_DUELS_ENABLED FORECAST_VERIFICATION_ENABLED
 FRIEND_CHALLENGES_ENABLED MY_STATIONS_ENABLED NETWORK_NODES_READ_ENABLED NETWORK_STATUS_READ_ENABLED
 PAGE_COUNTS_ENABLED PASSKEY_LOGIN_ENABLED PAYOUT_NOTIFY_ENABLED PROOF_CARDS_ENABLED PUBLIC_BALANCE_READ_ENABLED
@@ -50,6 +50,14 @@ PAYOUT_NOTIFY_ENABLED=true PASSKEY_LOGIN_ENABLED=true WRFCOIN_API_ALLOWED_HOSTS=
 check wrfcoin-backend true PAYOUT_NOTIFY_ENABLED PASSKEY_LOGIN_ENABLED || exit 1
 check wrfcoin-node example.org WRFCOIN_API_ALLOWED_HOSTS || exit 1
 echo "ok host values forwarded"
+
+AREA_WARNINGS_ENABLED=true render || fail "read-only warnings render failed"
+check wrfcoin-backend true AREA_WARNINGS_ENABLED
+check wrfcoin-backend false AREA_WARNINGS_WEB_PUSH_ENABLED AREA_WARNINGS_NTFY_ENABLED
+AREA_WARNINGS_WEB_PUSH_ENABLED=true render || fail "push setting render failed"
+check wrfcoin-backend true AREA_WARNINGS_WEB_PUSH_ENABLED
+check wrfcoin-backend false AREA_WARNINGS_ENABLED AREA_WARNINGS_NTFY_ENABLED
+echo "ok warning reads and delivery use separate settings"
 
 OVERLAY=(-f "$ROOT/testnet/docker-compose.weather-collector-station.yml" --profile collector)
 render "${OVERLAY[@]}" && fail "station overlay rendered without the collector key files"
