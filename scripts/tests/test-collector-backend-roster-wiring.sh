@@ -48,6 +48,10 @@ check("the backend can never stop the collector: no depends_on for it",
       "wrfcoin-backend" not in re.sub(r"(?m)^      BACKEND_HOST: wrfcoin-backend$", "", collector))
 check("the backend switch is passed through and has no default that turns it on",
       re.search(r"(?m)^      COLLECTOR_ROSTER_ENABLED: \$\{COLLECTOR_ROSTER_ENABLED:-\}$", backend) is not None)
+check("Ecowitt registration is independently off by default",
+      "ECOWITT_INGESTION_ENABLED: ${ECOWITT_INGESTION_ENABLED:-false}" in backend)
+check("the collector has its own default-off Ecowitt switch",
+      "ECOWITT_INGESTION_ENABLED: ${MULTI_COLLECTOR_ECOWITT_ENABLED:-false}" in collector)
 check("the collector is given no backend encryption key and no database address",
       not re.search(r"API_KEY_ENCRYPTION_KEY|DATABASE_URL|POSTGRES_PASSWORD", collector))
 check("the collector publishes no port", re.search(r"(?m)^    ports:", collector) is None)

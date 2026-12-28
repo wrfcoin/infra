@@ -305,6 +305,16 @@ echo "guard: VITE_ENABLE_API_TRY (public try-the-API switch)"
 wallet_switch_cases VITE_ENABLE_API_TRY FRONTEND_API_TRY
 echo "guard: VITE_ENABLE_WORLD_FORECAST (public world forecast switch)"
 wallet_switch_cases VITE_ENABLE_WORLD_FORECAST FRONTEND_WORLD_FORECAST
+# Unlike VITE_ENABLE_* this name is outside the internal flag namespace.
+guard_case ecowitt_default 0
+out_has ecowitt_default 'FRONTEND_STATION_BRAND_ECOWITT=off'
+guard_case ecowitt_public 0 VITE_STATION_BRAND_ECOWITT=true
+out_has ecowitt_public 'FRONTEND_STATION_BRAND_ECOWITT=on'
+guard_case ecowitt_invalid 1 VITE_STATION_BRAND_ECOWITT=1
+guard_case ecowitt_internal 1 VITE_STATION_BRAND_ECOWITT=true VITE_ENABLE_FULL_STUDIO=true
+echo VITE_STATION_BRAND_ECOWITT=true > "$TMP/app/.env.production"
+guard_case ecowitt_file 1
+fresh_app
 
 echo "guard: all eleven public switches together"
 guard_case wallet_switches_all_true_pass 0 VITE_ENABLE_PASSKEY_WALLET=true VITE_ENABLE_CHAIN_PROTECTIONS=true VITE_ENABLE_PASSKEY_BOND_PAYOUT=true VITE_ENABLE_MULTI_WALLET=true VITE_ENABLE_PASSKEY_STATION_OWNER=true VITE_ENABLE_BOND_GUIDE=true VITE_ENABLE_MY_STATIONS=true VITE_ENABLE_ADVISORY_VOTING=true VITE_ENABLE_STATUS_PAGE=true VITE_ENABLE_API_TRY=true VITE_ENABLE_WORLD_FORECAST=true
@@ -411,6 +421,7 @@ PUBLIC_SWITCHES = {
     "VITE_ENABLE_STATUS_PAGE": "status-page",
     "VITE_ENABLE_API_TRY": "api-try",
     "VITE_ENABLE_WORLD_FORECAST": "world-forecast",
+    "VITE_STATION_BRAND_ECOWITT": "station-brand-ecowitt",
 }
 names = sorted(n for n in re.findall(r"^ARG (VITE_ENABLE_[A-Z0-9_]+)=$", build, re.M) if n not in PUBLIC_SWITCHES)
 assert names == ["VITE_ENABLE_CONTRACT_SURFACES", "VITE_ENABLE_DEMO_SURFACES", "VITE_ENABLE_FULL_STUDIO", "VITE_ENABLE_OPERATOR_PREVIEW"], names

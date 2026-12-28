@@ -193,6 +193,10 @@ exact_true_switch VITE_ENABLE_API_TRY "try the API" \
 exact_true_switch VITE_ENABLE_WORLD_FORECAST "world forecast" \
   "FRONTEND_WORLD_FORECAST=on (forecast outside the United States built in; needs the backend's WORLD_FORECAST_ENABLED and its data)" "FRONTEND_WORLD_FORECAST=off"
 
+# Explicit build argument only, independent from backend and collector activation.
+exact_true_switch VITE_STATION_BRAND_ECOWITT "Ecowitt onboarding" \
+  "FRONTEND_STATION_BRAND_ECOWITT=on" "FRONTEND_STATION_BRAND_ECOWITT=off"
+
 # The public variant must not hide Send. Judged before the switch prints, so a
 # refused build never logs a state line.
 if [ "$variant" = public ] && [ "${VITE_DISABLE_WALLET_SEND-}" = true ]; then

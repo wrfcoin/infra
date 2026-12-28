@@ -1380,6 +1380,7 @@ services:
       # read by weather-collector-multi on this network; the public edge refuses
       # the path (testnet/edge/verify_public_exposure_boundary.py pins that).
       COLLECTOR_ROSTER_ENABLED: ${COLLECTOR_ROSTER_ENABLED:-}
+      ECOWITT_INGESTION_ENABLED: ${ECOWITT_INGESTION_ENABLED:-false}
       STATION_CHAIN_SYNC_LABELS: ${STATION_CHAIN_SYNC_LABELS:-}
       STATION_CHAIN_SYNC_LABELS_FILE: ${STATION_CHAIN_SYNC_LABELS_FILE:-}
       STATION_CHAIN_SYNC_INTERVAL_MS: ${STATION_CHAIN_SYNC_INTERVAL_MS:-}
@@ -2446,6 +2447,8 @@ services:
       # asks for it: the backend's service name on this network, never a public name.
       BACKEND_HOST: wrfcoin-backend
       BACKEND_PORT: "4001"
+      # Independent from registration. Only after the mounted collector supports Ecowitt.
+      ECOWITT_INGESTION_ENABLED: ${MULTI_COLLECTOR_ECOWITT_ENABLED:-false}
       # Same reasoning as weather-collector above, and the same measurement:
       # unset does not disable the commit signature, it signs the MAINNET domain
       # and every commit is rejected as "commit sender authorization failed".
