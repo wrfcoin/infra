@@ -176,6 +176,10 @@
         "reason": "Portable source/fixture regression; no owner credentials or live host required."
       },
       {
+        "path": "scripts/tests/test_distribution_preflight.py",
+        "reason": "Portable offline distribution preflight regression; synthetic fixtures only, no signing, network, or live host required."
+      },
+      {
         "path": "scripts/tests/test_public_domain_hardening.py",
         "reason": "Portable source/fixture regression; no owner credentials or live host required."
       },
