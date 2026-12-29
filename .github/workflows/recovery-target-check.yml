@@ -1,0 +1,73 @@
+name: Recovery Target Check
+
+# Static + offline render/shim verification for the Chain 111 follow-only
+# `recovery` image target (infra/docker/Dockerfile.core --target recovery).
+# Triggers on shim-only changes as well as Dockerfile/compose/runbook changes.
+# No Docker image build, no secrets, no push.
+
+on:
+  pull_request:
+    paths:
+      - 'mainnet/recovery-entrypoint.sh'
+      - 'mainnet/recovery_preflight.py'
+      - 'mainnet/test_recovery_preflight.py'
+      - 'mainnet/compose.recovery.yml'
+      - 'mainnet/rehearsal/compose.identity.yml'
+      - 'mainnet/rehearsal/check_render.py'
+      - 'mainnet/test_recovery_shim.py'
+      - 'mainnet/test_recovery_render.py'
+      - 'infra/docker/Dockerfile.core'
+      - 'docs/MAINNET_V1_DR_RUNBOOK.md'
+      - '.github/workflows/recovery-target-check.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'mainnet/recovery-entrypoint.sh'
+      - 'mainnet/recovery_preflight.py'
+      - 'mainnet/test_recovery_preflight.py'
+      - 'mainnet/compose.recovery.yml'
+      - 'mainnet/rehearsal/compose.identity.yml'
+      - 'mainnet/rehearsal/check_render.py'
+      - 'mainnet/test_recovery_shim.py'
+      - 'mainnet/test_recovery_render.py'
+      - 'infra/docker/Dockerfile.core'
+      - 'docs/MAINNET_V1_DR_RUNBOOK.md'
+      - '.github/workflows/recovery-target-check.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  recovery-target-check:
+    name: Recovery target static & render checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Install PyYAML
+        run: python3 -m pip install 'PyYAML==6.0.1'
+
+      - name: Lint recovery startup shim
+        run: |
+          sh -n mainnet/recovery-entrypoint.sh
+          shellcheck mainnet/recovery-entrypoint.sh
+
+      - name: Check glibc ceiling and ldd linkage guards
+        run: bash scripts/tests/test-dockerfile-core-glibc-ceiling.sh
+
+      - name: Run recovery shim and compose render tests
+        run: |
+          docker compose version --short
+          python3 -B -m unittest mainnet.test_recovery_preflight mainnet.test_recovery_shim mainnet.test_recovery_render -v

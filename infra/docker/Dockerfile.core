@@ -189,7 +189,63 @@ ENTRYPOINT ["/usr/local/bin/hsm-service-entrypoint.sh"]
 CMD ["/usr/local/bin/oracle_attester"]
 
 # =============================================================================
-# Stage 3b: Node runtime image (default/final target — role remains unchanged)
+# Stage 3b: Follow-only recovery runtime image (explicit --target recovery only)
+# =============================================================================
+# Built directly from runtime-deps (never from `runtime`) so no signing or HSM
+# ENV defaults leak in. Copies the exact launch_api binary plus the reviewed
+# recovery startup shim, runs explicitly as UID/GID 1001:1001, owns /data, and
+# uses a secret-free /readyz HEALTHCHECK. The normal `runtime` stage remains the
+# final default target below and is unchanged.
+FROM runtime-deps AS recovery
+ARG CARGO_FEATURES
+LABEL io.wrfcoin.features="$CARGO_FEATURES"
+
+ARG WRFCOIN_BUILD_REVISION
+ARG WRFCOIN_BUILD_CREATED
+LABEL org.opencontainers.image.revision="$WRFCOIN_BUILD_REVISION" \
+      org.opencontainers.image.created="$WRFCOIN_BUILD_CREATED" \
+      io.wrfcoin.role="recovery-sync-only"
+
+COPY --from=node-builder /build/target/release/launch_api /usr/local/bin/wrfcoin-node
+COPY infra/mainnet/recovery-entrypoint.sh /usr/local/bin/wrfcoin-recovery-entrypoint.sh
+
+# Same linkage guard as the normal node stage (infra#1021), plus fail closed
+# when ldd itself exits non-zero (for example, "not a dynamic executable").
+RUN set -eu; \
+    if ! out="$(ldd /usr/local/bin/wrfcoin-node 2>&1)"; then \
+      printf '%s\n' "$out" >&2; \
+      echo "Dockerfile.core: ldd failed for wrfcoin-node (launch_api); refusing recovery image" >&2; \
+      exit 1; \
+    fi; \
+    printf '%s\n' "$out"; \
+    if printf '%s\n' "$out" | grep -q 'not found'; then \
+      echo "Dockerfile.core: wrfcoin-node (launch_api) does not link against this runtime image (library or glibc version floor exceeded; infra#1021)" >&2; \
+      exit 1; \
+    fi
+
+RUN chmod 0755 /usr/local/bin/wrfcoin-recovery-entrypoint.sh && \
+    mkdir -p /data && \
+    groupadd -g 1001 wrfcoin && \
+    useradd -m -u 1001 -g wrfcoin wrfcoin && \
+    chown 1001:1001 /data && \
+    chmod 0700 /data
+
+ENV WRFCOIN_API_HOST=0.0.0.0
+ENV WRFCOIN_API_PORT=8556
+ENV RUST_LOG=info
+
+EXPOSE 8556 9000
+
+# Secret-free healthcheck: uses /readyz only (never /metrics or WRFCOIN_READER_TOKEN).
+HEALTHCHECK --interval=30s --timeout=10s --start-period=120s --retries=3 \
+    CMD curl -sf --max-time 5 http://127.0.0.1:8556/readyz >/dev/null
+
+USER 1001:1001
+
+ENTRYPOINT ["/usr/local/bin/wrfcoin-recovery-entrypoint.sh"]
+
+# =============================================================================
+# Stage 3c: Node runtime image (default/final target — role remains unchanged)
 # =============================================================================
 FROM runtime-deps AS runtime
 

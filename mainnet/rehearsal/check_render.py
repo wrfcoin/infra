@@ -78,12 +78,10 @@ RECOVERY_NODE_ALLOWED_ENV = frozenset({
 })
 
 RECOVERY_VOLUME_NAME = "wrfcoin_mainnet_111_recovery_data"
-
-# Only non-signing reference-only external secrets are allowed on wrfcoin-node.
-RECOVERY_ALLOWED_SECRETS = frozenset({
-    "wrfcoin_recovery_reader_token",
-    "wrfcoin_recovery_storage_key",
-})
+REHEARSAL_VOLUME_NAME = "wrfcoin_mainnet_111_rehearsal_data"
+RECOVERY_ENTRYPOINT = "/usr/local/bin/wrfcoin-recovery-entrypoint.sh"
+RECOVERY_USER = "1001:1001"
+RECOVERY_SECRETS_TARGET = "/run/secrets"
 
 _DIGEST_IMAGE_RE = re.compile(r"^[^\s@]+@sha256:[0-9a-f]{64}$")
 _BASE58_BTC_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
@@ -181,31 +179,27 @@ def _check_bootstrap_peers(rendered_raw, approved_raw):
             "rendered WRFCOIN_P2P_BOOTSTRAP does not match approved RECOVERY_P2P_BOOTSTRAP")
 
 
-def _check_recovery_secrets(node, top_secrets):
-    node_secrets = node.get("secrets") or []
-    sources = []
-    for entry in node_secrets:
-        require(isinstance(entry, dict), "malformed secret entry on wrfcoin-node")
-        src = entry.get("source")
-        target = entry.get("target")
-        require(src in RECOVERY_ALLOWED_SECRETS, "unexpected secret on wrfcoin-node")
-        require(target == f"/run/secrets/{src}", "unexpected secret target path")
-        sources.append(src)
-    require(set(sources) == RECOVERY_ALLOWED_SECRETS and len(sources) == len(RECOVERY_ALLOWED_SECRETS),
-            "wrfcoin-node must mount exactly the approved non-signing secret references")
-    for name in RECOVERY_ALLOWED_SECRETS:
-        spec = (top_secrets or {}).get(name)
-        require(isinstance(spec, dict)
-                and spec.get("external") is True
-                and spec.get("name") == name
-                and not spec.get("file")
-                and not spec.get("environment"),
-                "recovery secret must be an external reference with exact name")
+def _check_recovery_secrets_dir(secrets_mount, approved_dir):
+    require(isinstance(approved_dir, str) and approved_dir.strip(),
+            "RECOVERY_SECRETS_DIR pin is required")
+    require(os.path.isabs(approved_dir) and os.path.normpath(approved_dir) == approved_dir
+            and approved_dir != "/",
+            "RECOVERY_SECRETS_DIR must be a normalized absolute path other than /")
+    bind_opts = secrets_mount.get("bind") or {}
+    require(secrets_mount.get("type") == "bind"
+            and secrets_mount.get("target") == RECOVERY_SECRETS_TARGET
+            and secrets_mount.get("source") == approved_dir
+            and secrets_mount.get("read_only") is True
+            and bind_opts.get("create_host_path") is False,
+            "recovery secrets mount must be a read-only bind of RECOVERY_SECRETS_DIR with create_host_path: false")
 
 
 def check_recovery(config, pins=None):
     """Validate strict follow-only recovery invariants layered on compose.identity.yml."""
     pins = pins or {}
+    volume = pins.get("RECOVERY_VOLUME")
+    require(volume in (RECOVERY_VOLUME_NAME, REHEARSAL_VOLUME_NAME), "recovery volume name")
+    approved_secrets_dir = pins.get("RECOVERY_SECRETS_DIR", "")
     services = config["services"]
     require("wrfcoin-node" in services, "missing wrfcoin-node")
 
@@ -213,6 +207,7 @@ def check_recovery(config, pins=None):
     for name, service in services.items():
         require(not service.get("env_file"), name + " must not set env_file in recovery")
         require(not service.get("configs"), name + " must not mount configs in recovery")
+        require(not service.get("secrets"), name + " must not use Compose secrets in recovery")
         require(not service.get("devices"), name + " must not pass devices in recovery")
         require(not service.get("privileged"), name + " must not run privileged in recovery")
         require(not service.get("volumes_from"), name + " must not set volumes_from in recovery")
@@ -233,24 +228,29 @@ def check_recovery(config, pins=None):
             require(replicas == 1, "wrfcoin-node must have deploy.replicas == 1")
         else:
             require(replicas == 0, name + " must be disabled (deploy.replicas: 0) in recovery")
-            require(not service.get("secrets"), name + " must not mount secrets in recovery")
             for vol in service.get("volumes") or []:
-                require(vol.get("target") != "/data", name + " must not mount /data")
-                require(str(vol.get("source", "")) != RECOVERY_VOLUME_NAME,
-                        name + " must not mount recovery volume")
+                require(vol.get("target") not in ("/data", RECOVERY_SECRETS_TARGET),
+                        name + " must not mount /data or /run/secrets")
+                src = str(vol.get("source", ""))
+                require(src not in (RECOVERY_VOLUME_NAME, REHEARSAL_VOLUME_NAME) and (not approved_secrets_dir or src != approved_secrets_dir),
+                        name + " must not mount recovery volume or secrets directory")
 
     node = services["wrfcoin-node"]
     env = node.get("environment") or {}
 
     # 2. Immutable launch contract on wrfcoin-node (image pinned AND equal to approved digest).
+    require(not node.get("build") and not node.get("healthcheck"), "image overrides")
     require(node.get("restart") == "no", "recovery node restart must be 'no'")
     approved_image = pins.get("RECOVERY_NODE_IMAGE", "")
     require(_DIGEST_IMAGE_RE.fullmatch(approved_image) is not None,
             "RECOVERY_NODE_IMAGE must be pinned by @sha256 digest")
     require(node.get("image") == approved_image,
             "recovery node image does not match approved RECOVERY_NODE_IMAGE digest")
+    require(node.get("user") == RECOVERY_USER,
+            "recovery node must run explicitly as user 1001:1001")
     require(node.get("command") is None, "recovery node must not override command")
-    require(node.get("entrypoint") is None, "recovery node must not override entrypoint")
+    require(node.get("entrypoint") == [RECOVERY_ENTRYPOINT],
+            "recovery node must use exact approved recovery entrypoint")
     require(not node.get("tmpfs"), "recovery node must not mount tmpfs")
     require(not (node.get("ports") or []), "recovery node must not publish ports")
 
@@ -267,25 +267,25 @@ def check_recovery(config, pins=None):
     extra_env = sorted(set(env) - RECOVERY_NODE_ALLOWED_ENV)
     require(not extra_env, "recovery node has non-allowlisted env vars")
 
-    # 4. Reference-only non-signing secrets.
-    _check_recovery_secrets(node, config.get("secrets"))
-
-    # 5. Exact single writable root external recovery volume (no read_only, no subpath, exact backing name).
+    # 4. Exact two mounts: writable root external recovery volume (/data) + read-only secrets dir bind (/run/secrets).
     mounts = node.get("volumes") or []
-    require(len(mounts) == 1, "recovery node must have exactly one mount (/data)")
-    data_mount = mounts[0]
+    require(len(mounts) == 2, "recovery node must have exactly two mounts (/data and /run/secrets)")
+    by_target = {m.get("target"): m for m in mounts}
+    require(set(by_target) == {"/data", RECOVERY_SECRETS_TARGET},
+            "recovery node mounts must be exactly /data and /run/secrets")
+    data_mount = by_target["/data"]
     vol_opts = data_mount.get("volume") or {}
     require(data_mount.get("type") == "volume"
-            and data_mount.get("target") == "/data"
             and data_mount.get("source") == RECOVERY_VOLUME_NAME
             and data_mount.get("read_only") is not True
             and not vol_opts.get("subpath"),
             "recovery node requires exact writable root pre-restored recovery volume mount")
+    _check_recovery_secrets_dir(by_target[RECOVERY_SECRETS_TARGET], approved_secrets_dir)
     top_vols = config.get("volumes") or {}
     vol_spec = top_vols.get(RECOVERY_VOLUME_NAME)
     require(isinstance(vol_spec, dict)
             and vol_spec.get("external") is True
-            and vol_spec.get("name") == RECOVERY_VOLUME_NAME
+            and vol_spec.get("name") == volume
             and not vol_spec.get("driver_opts"),
             "recovery volume must be external with exact backing name and no driver_opts")
 
@@ -303,11 +303,11 @@ if __name__ == "__main__":
     if recovery_mode:
         print(
             "Mainnet recovery overlay and identity inputs agree "
-            "(RENDER-ONLY HOLD: cannot attest image contents, inherited image settings, "
-            "physical key absence, restored DB contents, or secret delivery; launch_api "
-            "lacks *_FILE secret loading and requires a reviewed secret-to-environment "
-            "startup shim for WRFCOIN_READER_TOKEN and WRFCOIN_STORAGE_ENCRYPTION_KEY; "
-            "no recovery start authorized)"
+            "(RENDER-ONLY HOLD: cannot prove image contents, baked secret-to-environment "
+            "startup shim or node hashes, inherited image env/user/healthcheck, physical "
+            "key absence, restored DB contents, or secret file ownership/mode delivery; "
+            "verify the --target recovery image and secret mounts offline before approving "
+            "RECOVERY_NODE_IMAGE; no recovery start authorized)"
         )
     else:
         print("Mainnet rehearsal identity and pressure inputs agree")

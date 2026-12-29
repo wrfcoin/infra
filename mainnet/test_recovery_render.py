@@ -1,9 +1,9 @@
 """Offline tests for the real mainnet/compose.recovery.yml overlay.
 
 Every test renders through real `docker compose config --format json` (never
-up/create/run/pull). A render error fails the test rather than silently falling
-back or skipping; only a genuinely missing docker binary skips. Never logs raw
-stderr or environment values.
+up/create/run/pull). A render error or missing docker binary fails the test
+rather than silently falling back or skipping. Never logs raw stderr or
+environment values.
 """
 
 from __future__ import annotations
@@ -28,12 +28,14 @@ CHECKER = MAINNET_DIR / "rehearsal" / "check_render.py"
 VALID_PEER_ID = "12D3KooW9tJMax94Lrqw7Y5Qw36viGQAS2gTEPQ5Wg1vTk7xPfQs"
 
 PINS = {
+    "RECOVERY_VOLUME": "wrfcoin_mainnet_111_recovery_data",
     "MAINNET_GENESIS_HASH": "a" * 64,
     "WRFCOIN_PRESSURE_WORKER_PUBKEY": "b" * 64,
     "PRESSURE_GID": "2101",
     "BLOCK_ONE_FILE": "/fixtures/block-one.json",
     "RECOVERY_NODE_IMAGE": "ghcr.io/example/wrfcoin-node@sha256:" + "c" * 64,
     "RECOVERY_P2P_BOOTSTRAP": f"/dns4/seed1.invalid/tcp/8555/p2p/{VALID_PEER_ID}",
+    "RECOVERY_SECRETS_DIR": "/run/wrfcoin-recovery-secrets",
 }
 
 MINIMAL_BASE = {
@@ -49,7 +51,7 @@ MINIMAL_BASE = {
 def render_with_docker(files: list[Path], extra_env: dict[str, str] | None = None) -> dict:
     docker = shutil.which("docker")
     if docker is None:
-        raise unittest.SkipTest("docker binary not found on PATH")
+        raise AssertionError("Docker Compose required for render tests")
     env = {
         "PATH": os.environ.get("PATH", ""),
         "HOME": os.environ.get("HOME", ""),
@@ -303,11 +305,16 @@ class RecoveryRenderTests(unittest.TestCase):
             ("entrypoint", '    entrypoint: ["/bin/sh"]\n'),
         ):
             with self.subTest(case=label):
-                self.recovery.write_text(
-                    RECOVERY_SRC.read_text().replace(
-                        '    restart: "no"\n', '    restart: "no"\n' + snippet
+                text = RECOVERY_SRC.read_text()
+                if label == "entrypoint":
+                    text = text.replace(
+                        '    entrypoint: ["/usr/local/bin/wrfcoin-recovery-entrypoint.sh"]\n',
+                        snippet,
+                        1,
                     )
-                )
+                else:
+                    text = text.replace('    restart: "no"\n', '    restart: "no"\n' + snippet, 1)
+                self.recovery.write_text(text)
                 self.run_check(False)
         with self.subTest(case="two_replicas"):
             self.recovery.write_text(
@@ -326,36 +333,62 @@ class RecoveryRenderTests(unittest.TestCase):
         with self.subTest(case="remapped_backing_name"):
             self.recovery.write_text(
                 RECOVERY_SRC.read_text().replace(
-                    "    name: wrfcoin_mainnet_111_recovery_data\n\nsecrets:",
-                    "    name: wrfcoin_other_volume\n\nsecrets:",
+                    "    name: ${RECOVERY_VOLUME:?reviewed external volume name required}",
+                    "    name: wrfcoin_other_volume",
                 )
             )
             self.run_check(False)
         with self.subTest(case="non_external_volume"):
             self.recovery.write_text(
                 RECOVERY_SRC.read_text().replace(
-                    "    external: true\n    name: wrfcoin_mainnet_111_recovery_data",
-                    "    external: false\n    name: wrfcoin_mainnet_111_recovery_data",
+                    "    external: true\n    name: ${RECOVERY_VOLUME:?reviewed external volume name required}",
+                    "    external: false\n    name: ${RECOVERY_VOLUME:?reviewed external volume name required}",
                 )
             )
             self.run_check(False)
-        with self.subTest(case="extra_secret"):
+        with self.subTest(case="missing_secrets_dir_pin"):
+            self.run_check(False, checker_env={"RECOVERY_SECRETS_DIR": ""})
+        with self.subTest(case="relative_secrets_dir"):
+            self.run_check(
+                False,
+                extra_env={"RECOVERY_SECRETS_DIR": "relative/secrets"},
+                checker_env={"RECOVERY_SECRETS_DIR": "relative/secrets"},
+            )
+        with self.subTest(case="mismatched_secrets_dir"):
+            self.run_check(
+                False,
+                extra_env={"RECOVERY_SECRETS_DIR": "/run/other-secrets"},
+                checker_env={"RECOVERY_SECRETS_DIR": PINS["RECOVERY_SECRETS_DIR"]},
+            )
+        with self.subTest(case="writable_secrets_bind"):
             self.recovery.write_text(
                 RECOVERY_SRC.read_text().replace(
-                    "target: /run/secrets/wrfcoin_recovery_storage_key",
-                    "target: /run/secrets/wrfcoin_recovery_storage_key\n      - source: extra_secret\n        target: /run/secrets/extra_secret",
+                    "        target: /run/secrets\n        read_only: true",
+                    "        target: /run/secrets\n        read_only: false",
                 )
-                + "\n  extra_secret:\n    external: true\n    name: extra_secret\n"
             )
             self.run_check(False)
-        with self.subTest(case="non_external_secret"):
+        with self.subTest(case="create_host_path_true"):
             self.recovery.write_text(
                 RECOVERY_SRC.read_text().replace(
-                    "wrfcoin_recovery_reader_token:\n    external: true\n    name: wrfcoin_recovery_reader_token",
-                    "wrfcoin_recovery_reader_token:\n    file: ./dummy-token.txt",
+                    "          create_host_path: false",
+                    "          create_host_path: true",
                 )
             )
-            (self.tmp / "dummy-token.txt").write_text("placeholder")
+            self.run_check(False)
+        with self.subTest(case="compose_file_secret_readded"):
+            self.recovery.write_text(
+                RECOVERY_SRC.read_text().replace(
+                    "    secrets: !reset []",
+                    "    secrets:\n      - source: wrfcoin_recovery_reader_token\n        target: /run/secrets/wrfcoin_recovery_reader_token",
+                )
+                + "\nsecrets:\n  wrfcoin_recovery_reader_token:\n    external: true\n    name: wrfcoin_recovery_reader_token\n"
+            )
+            self.run_check(False)
+        with self.subTest(case="wrong_user"):
+            self.recovery.write_text(
+                RECOVERY_SRC.read_text().replace('user: "1001:1001"', 'user: "0:0"')
+            )
             self.run_check(False)
 
     def test_rejects_env_file_configs_devices_privileged_and_testnet_volume(self):
@@ -383,6 +416,24 @@ class RecoveryRenderTests(unittest.TestCase):
         )
         self.run_check(False)
 
+    def test_preflight_handoff(self):
+        text = (MAINNET_DIR.parent / "docs/MAINNET_V1_DR_RUNBOOK.md").read_text()
+        for marker in ("--target recovery", "local-proposal-reservation", "mainnet/recovery_preflight.py",
+                       "wrfcoin_mainnet_111_rehearsal_data", "wrfcoin_mainnet_111_recovery_data",
+                       "Never copy rehearsal changes back", "OK RENDER_ONLY HOLD"):
+            self.assertIn(marker, text)
+        self.assertNotIn("docker run ", text[text.index("### Chain 111 Recovery"):])
+        workflow = (MAINNET_DIR.parent / ".github/workflows/recovery-target-check.yml").read_text()
+        for path in ("recovery-entrypoint.sh", "recovery_preflight.py", "test_recovery_preflight.py"):
+            self.assertEqual(workflow.count(f"'mainnet/{path}'"), 2)
+        self.assertIn("docker compose version --short", workflow)
+        self.assertIn("mainnet.test_recovery_preflight", workflow)
+
+    def test_disposable_volume_only_when_selected(self):
+        pins = {"RECOVERY_VOLUME": "wrfcoin_mainnet_111_rehearsal_data"}
+        self.run_check(True, extra_env=pins, checker_env=pins)
+        self.run_check(False, extra_env=pins)
+
     def test_runbook_enforces_fence_inventory_restore_order_and_clearance_rules(self):
         runbook = (MAINNET_DIR.parent / "docs" / "MAINNET_V1_DR_RUNBOOK.md").read_text(encoding="utf-8")
         markers = [
@@ -390,8 +441,8 @@ class RecoveryRenderTests(unittest.TestCase):
             "2. **Inventory and preserve EVERY surviving local copy (before restoring anything):**",
             "3. **Restore separately into the isolated volume:**",
             "4. **Run DB and identity checks on the restored volume:**",
-            "5. **Run offline render check (complete pipeline; does NOT start any container):**",
-            "6. **HOLD — stop here (missing startup prerequisite):**",
+            "5. **Run the preflight**",
+            "6. **HOLD — stop here.**",
         ]
         positions = [runbook.index(m) for m in markers]
         self.assertEqual(positions, sorted(positions), "runbook steps must stay in exact 1..6 order")
@@ -410,8 +461,18 @@ class RecoveryRenderTests(unittest.TestCase):
             "new signing activity, changed inventoried file or evidence, or unexplained change to the restored volume",
             "missing record from the independent source",
             "stop and restart reconciliation",
+            "(a) Restored DB file SHA-256:",
+            "(b) Block-one JSON file SHA-256:",
+            "(c) Canonical block-one hash (offline `core4` CLI):",
+            'wrfcoin --mainnet-block-one "$BLOCK_ONE_FILE" --mainnet-block-hash "$MAINNET_GENESIS_HASH" config',
+            "no approved standalone identity report exists today",
+            'sha256sum -- "${RESTORED_DIR:?}/wrfcoin.redb"',
+            "operator-supplied",
         ):
             self.assertIn(required, runbook)
+        # Placeholders like <name> are redirections when a command is copied into a shell.
+        recovery = runbook[runbook.index(markers[0]):runbook.index(markers[-1])]
+        self.assertNotRegex(recovery, r"`(?:sha256sum|docker|wrfcoin|python3)[^`\n]*<[A-Za-z]")
 
 
 if __name__ == "__main__":
