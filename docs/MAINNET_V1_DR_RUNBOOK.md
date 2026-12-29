@@ -92,11 +92,34 @@ Do **not** open public Chain 111 traffic until **every** gate below reports `PAS
 
 > **Important:** The testnet (`888`) commands in sections 1, 3, and 4 above are **reference only** — do **not** run them as Chain 111 steps. Auxiliary services (`wrfcoin-backend`, `wrfcoin-station-registrar`, `wrfcoin-bond-admission`) are **disabled** (`deploy.replicas: 0`) under this recovery overlay, so the Post-Restore Checklist below applies to a full stack, not to an isolated recovery render.
 
-Use [`../mainnet/compose.recovery.yml`](../mainnet/compose.recovery.yml) layered over an isolated Mainnet base and [`../mainnet/rehearsal/compose.identity.yml`](../mainnet/rehearsal/compose.identity.yml). It enforces `WRFCOIN_SYNC_ONLY=1` (disables **producer signing, voting, and proposals**; libp2p P2P transport still uses a peer identity per `core4` `main.rs:3273`, `p2p/src/behaviour.rs:234`), `WRFCOIN_P2P_PROFILE=required`, `WRFCOIN_P2P_NODE_ROLE=sentry`, `WRFCOIN_P2P_BOOTSTRAP` matching the approved `RECOVERY_P2P_BOOTSTRAP` pin (validated Base58BTC multihash PeerId + port `1..65535`), `WRFCOIN_DATA_DIR=/data`, `restart: "no"`, exact approved `@sha256:` `RECOVERY_NODE_IMAGE`, `deploy.replicas: 1` for `wrfcoin-node` with all other services at `replicas: 0`, no published ports, no command/entrypoint/healthcheck/`post_start`/`pre_stop`/`volumes_from`/`deploy.restart_policy` override, no `host`/`none`/`service:*` `network_mode`, the single writable root external pre-restored `wrfcoin_mainnet_111_recovery_data` volume (no `subpath`, no `read_only`), and reference-only external non-signing secrets (`wrfcoin_recovery_reader_token`, `wrfcoin_recovery_storage_key`).
+**HOLD.** Only the owner may authorize an isolated rehearsal, in writing, on a disposable copy after the checks below. No real recovery start, producer signing, voting or proposals are authorized. P2P has its own transport identity.
 
-A render check is **render-only**: it cannot attest image contents, inherited image settings, physical key absence, restored DB contents, or secret delivery.
+#### Image and reviewed record
 
-**Ordered recovery procedure (follow in order; STOP at step 6):**
+On the authorized build host use pinned sibling checkouts `core4/` and `infra/` from their parent directory. Set CORE_COMMIT and INFRA_COMMIT to the approved full revisions and IMAGE to a candidate repository tag. Use a fresh workspace and keep the metadata file with the build evidence.
+
+```bash
+set -euo pipefail
+ctx=$(mktemp -d)
+git -C core4 archive --prefix=core4/ "${CORE_COMMIT:?}" | tar -x -C "$ctx"
+git -C infra archive --prefix=infra/ "${INFRA_COMMIT:?}" | tar -x -C "$ctx"
+cp "$ctx/infra/testnet/workspace.dockerignore" "$ctx/.dockerignore"
+features=full-mining,p2p,hsm,upgrade-notice-fetch,local-proposal-reservation,pin-rejection-fence,share-block-slots
+docker buildx build --platform linux/amd64 --target recovery --load --provenance=false \
+  --build-arg "CARGO_FEATURES=$features" --build-arg "WRFCOIN_BUILD_REVISION=$CORE_COMMIT" \
+  --metadata-file recovery-build.json -t "${IMAGE:?}" -f "$ctx/infra/infra/docker/Dockerfile.core" "$ctx"
+```
+
+Record the build metadata digest and image ID separately. Obtain the immutable repository digest and node SHA-256 from the approved release handoff and the shim SHA-256 from the reviewed infra tree. The authorized image custodian must preload that exact digest on the operator host. Stop if no matching RepoDigest is available. A local tag alone is insufficient.
+
+Use a local rootful Linux Docker host without UID remapping, Python 3.11+ and Compose 2.24.4+. Run from the reviewed infra root with host access to Docker and volume metadata. `MAINNET_BASE` is an **operator-supplied**, separately reviewed, self-contained four-service Mainnet Compose base file (not supplied by [`mainnet/rehearsal/README.md`](../mainnet/rehearsal/README.md) or checked into `infra` today), with no external includes or environment files. Prepare a separate directory owned by 1001:1001 mode 0500 or 0700 with only `wrfcoin_recovery_reader_token` and `wrfcoin_recovery_storage_key`, regular 0400 files owned by 1001:1001. Never put their contents in a record.
+
+For each path review one JSON file. Use absolute canonical paths and lowercase SHA-256 hex. Required fields are
+- `purpose` and `RECOVERY_VOLUME` as paired below, `RECOVERY_NODE_IMAGE` (repository@sha256:digest), `image_id` (sha256:ID), `node_sha256`, `shim_sha256`, `features` (the exact string above), `compose_min` (e.g. "2.24.4").
+- `MAINNET_GENESIS_HASH` (actual block-one hash), `BLOCK_ONE_FILE` and `block_one_file_sha256` for the independently verified JSON, `WRFCOIN_PRESSURE_WORKER_PUBKEY`, `PRESSURE_GID` (string), `RECOVERY_P2P_BOOTSTRAP` (approved peer list) and `RECOVERY_SECRETS_DIR`.
+- `mainnet_base` (MAINNET_BASE), `inventory` and `restored_baseline` each use `{"path":"/absolute/file","sha256":"..." }`. The latter two files use `{"block_one_hash":"...","verified":true,"files":{"path":"sha256", "...":"..."}}`. Inventory keys are absolute preserved-copy paths, baseline keys are relative to the volume root. Only mark verified after checking every file and its origin. Stop on unresolved evidence.
+
+#### Procedure
 
 1. **Stop and fence every writer and scheduled signer for the key:**
    - Stop every container, service, timer, cron job, backup job, and second host configured with this producer key.
@@ -106,27 +129,26 @@ A render check is **render-only**: it cannot attest image contents, inherited im
    - Record each copy's exact path, timestamp, and SHA-256 hash — or an explicit `UNREADABLE` error if it cannot be read — in a dated inventory list. Do **not** skip older, same-height, or malformed files. Mark every file whose height or digest cannot be read with certainty as `UNRESOLVED`; it stays on the list until it is resolved.
    - Keep `WRFCOIN_PIN_FENCE_FILE` **outside** any DB restore. Never recreate an empty PIN marker file to re-enter signing.
 3. **Restore separately into the isolated volume:**
-   - Restore the cut into the dedicated external volume `wrfcoin_mainnet_111_recovery_data` without touching or overwriting any preserved copy from step 2.
-   - This first restore into the separate volume is the only write allowed after step 2. When it is finished, record the path and SHA-256 hash of each restored file as the **restored baseline**.
-   - Track these three chain files together (same cut is evidence, not authority to resume): `/data/wrfcoin.redb` (`core4` `native-chain/src/bin/launch_api/main.rs:2376`), `bft_high_water.json` (`core4` `native-chain/src/storage/bft_high_water.rs:23-24`), and `bft_high_water.proposal.json` (require `local-proposal-reservation` for Chain 111 and verify the proposal record). After any restore, always compare with the **independent source** (see the reconciliation rules below).
-4. **Run DB and identity checks on the restored volume:**
-   - Confirm an existing restored `/data/wrfcoin.redb` is present inside `wrfcoin_mainnet_111_recovery_data` and matches the approved Chain 111 block-one hash (an empty volume lacks cut governance and producer seats).
-   - Recheck that no other host, container, or process holds write access to the volume or uses this producer key.
-5. **Run offline render check (complete pipeline; does NOT start any container):**
+   - **A. Rehearsal** uses `purpose=rehearsal` and `wrfcoin_mainnet_111_rehearsal_data`, a disposable copy with separate custody and no producer keys. Never use the fenced destination here.
+   - **B. Real recovery** uses `purpose=recovery` and `wrfcoin_mainnet_111_recovery_data`. Keep it offline and fenced. This first restore into the separate volume is the only write allowed after step 2 until clearance. Never copy rehearsal changes back.
+   - For either path, restore into an existing dedicated local volume. Record every regular file and its SHA-256, including nonempty `wrfcoin.redb`, `bft_high_water.json` and `bft_high_water.proposal.json`. Use 1001:1001 with directory 0700 and DB 0600. Only the separate P2P `peer_identity.key` may be present as a key file, 0400 or 0600. Require local-proposal-reservation.
+4. **Run DB and identity checks on the restored volume:** run three separate checks and record what cannot be checked yet:
+   - **(a) Restored DB file SHA-256:** set `RESTORED_DIR` to the verified mount point of the existing volume for this path (do not create or mount a volume for this check), then compare `sha256sum -- "${RESTORED_DIR:?}/wrfcoin.redb"` against `files["wrfcoin.redb"]` in `restored_baseline` **and** against the trusted Chain 111 backup manifest's recorded `wrfcoin.redb` SHA-256 field (no Chain 111 backup-manifest schema exists in `infra` yet; record the exact manifest name and field in step 2).
+   - **(b) Block-one JSON file SHA-256:** compare `sha256sum -- "${BLOCK_ONE_FILE:?}"` against `block_one_file_sha256` in the reviewed JSON record. This verifies file bytes only, not the canonical block hash.
+   - **(c) Canonical block-one hash (offline `core4` CLI):** run the supported offline CLI command (requires a subcommand in addition to both flags per `core4` `tools/cli/WrfcoinCLI/src/main.rs:146-162,426-428` and `commands/mainnet_keys.rs:24-47`):
+     ```bash
+     wrfcoin --mainnet-block-one "$BLOCK_ONE_FILE" --mainnet-block-hash "$MAINNET_GENESIS_HASH" config
+     ```
+     Success: exits `0`, which happens only after verifying `height == 1`, `chain_id == "111"`, `network_id == "mainnet"`, the canonical V2 block hash, and `mainnet::validate_genesis`. Failure: non-zero exit (for example `mainnet block does not match the independent hash`, parse error, or invalid genesis metadata).
+   - **Internal DB identity without starting a signer (missing evidence today):** no approved standalone identity report exists today that reads `chain_id`, `network_id`, block-one hash, or tip height directly from `wrfcoin.redb` without starting a node. Record this check as missing evidence until a dedicated read-only inspector exists or an isolated non-signing rehearsal node reads `/network/info`.
+   - The preflight checks file hashes, restricted top-level names, and record agreement, not internal DB state. Confirm no other writer or automatic restart.
+5. **Run the preflight** on the reviewed file for this path. Type YES only for local inspection, creation of a stopped mount-free container, copying files for host hashing, its removal and offline render. No image program runs. Stop on any refusal.
    ```bash
-   set -euo pipefail
-   export MAINNET_BASE MAINNET_GENESIS_HASH WRFCOIN_PRESSURE_WORKER_PUBKEY PRESSURE_GID \
-     BLOCK_ONE_FILE RECOVERY_NODE_IMAGE RECOVERY_P2P_BOOTSTRAP
-   docker compose -f "${MAINNET_BASE:?}" \
-     -f mainnet/rehearsal/compose.identity.yml \
-     -f mainnet/compose.recovery.yml config --format json \
-     | python3 -IB mainnet/rehearsal/check_render.py --recovery
+   python3 -IB mainnet/recovery_preflight.py /absolute/reviewed.json
    ```
-   Verify the checker prints `RENDER-ONLY HOLD` and exits `0`.
-6. **HOLD — stop here (missing startup prerequisite):**
-   - `core4` `launch_api` currently reads `WRFCOIN_READER_TOKEN` (`main.rs:476`) and `WRFCOIN_STORAGE_ENCRYPTION_KEY` (`main.rs:2401`) from environment variables only — it has **no built-in `*_FILE` secret loader yet**. Until a reviewed non-signing secret-to-environment startup shim (or `*_FILE` support in `core4`) is delivered and tested, and the approved image and volume are verified independently, **do not start the recovery container**.
+6. **HOLD — stop here.** Require `OK RENDER_ONLY HOLD`. For A only, the owner may then separately authorize one isolated follow-only rehearsal on the disposable copy. Record the result and discard the copy. For B require that rehearsal evidence and rerun preflight immediately before reconciliation and clearance. No real start is approved by this guide.
 
-**Mandatory reconciliation before leaving `WRFCOIN_SYNC_ONLY=1`:**
+**Mandatory reconciliation for B before leaving `WRFCOIN_SYNC_ONLY=1`:**
 - **Rule:** A restored producer stays in `WRFCOIN_SYNC_ONLY=1` (follow-only; no producer signing, voting, or proposals) until the **owner** reconciles it against **every copy listed in the step 2 inventory** **and** the **independent source**: a host or read-only archive that was NOT restored and never rolled back. The owner then records written clearance.
 - **Inventory equality check:** At clearance, the list of reconciled **local** records **must equal the step 2 inventory** (matched by path and SHA-256 hash), and the restored volume must equal the restored baseline from step 3. The independent source is compared in addition. After any new signing activity, any change to an inventoried file or to the evidence, or any unexplained change to the restored volume, **stop and restart reconciliation** from step 1.
 - **What must be compared (exact values from restored volume, every inventoried local copy, and the independent source):**
@@ -141,7 +163,7 @@ A render check is **render-only**: it cannot attest image contents, inherited im
   - Any **same-height different hash or digest** between any two of: the restored volume, any inventoried copy, and the independent source.
   - Any **higher vote or proposal record** on any inventoried copy or the independent source than the restored record.
   - Any **missing, unreadable, malformed, unverified, or `UNRESOLVED` record**, or any discrepancy between the reconciled list and the step 2 inventory.
-  - Any **new signing activity, changed inventoried file or evidence, or unexplained change to the restored volume** after step 2 (the first restore in step 3 is the only allowed write).
+  - Any **new signing activity, changed inventoried file or evidence, or unexplained change to the restored volume** after step 2 (only the initial restore into B is permitted before clearance).
   - Any missing/nonempty `WRFCOIN_PIN_FENCE_FILE`, missing record from the independent source, or unconfirmed exclusive custody.
 - **Owner clearance (dated written sign-off before supervised restart):** exact restored host/key label (no secrets, serials, or PINs), UTC timestamp, full step 2 inventory hash list, restored baseline and independent source used, exact compared values, clean PIN fence and exclusive custody confirmation, and authorization to exit `WRFCOIN_SYNC_ONLY=1` for **one** supervised producer start.
 - **Who may clear the hold:** Only the **owner**. **Mainnet v1 recovery remains BLOCKED (HOLD).**

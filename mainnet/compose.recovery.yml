@@ -3,28 +3,26 @@
 # Follow-only disables producer signing, voting, and proposals; libp2p P2P
 # still uses a peer identity.
 #
-# Layer ON TOP of an isolated Mainnet base and mainnet/rehearsal/compose.identity.yml:
-#   set -euo pipefail
-#   export MAINNET_BASE MAINNET_GENESIS_HASH WRFCOIN_PRESSURE_WORKER_PUBKEY PRESSURE_GID \
-#     BLOCK_ONE_FILE RECOVERY_NODE_IMAGE RECOVERY_P2P_BOOTSTRAP
-#   docker compose -f "${MAINNET_BASE:?}" \
-#     -f mainnet/rehearsal/compose.identity.yml \
-#     -f mainnet/compose.recovery.yml config --format json \
-#     | python3 -IB mainnet/rehearsal/check_render.py --recovery
-#
+# Use recovery_preflight.py with the reviewed input record.
+# RECOVERY_VOLUME selects a pre-existing disposable or fenced volume.
 # Required non-secret inputs (checked by check_render.py --recovery):
-#   - RECOVERY_NODE_IMAGE:   immutable digest-pinned image (.../wrfcoin-node@sha256:<64-hex>)
+#   - RECOVERY_NODE_IMAGE:    immutable digest-pinned image (.../wrfcoin-node@sha256:<64-hex>)
 #   - RECOVERY_P2P_BOOTSTRAP: comma-separated approved peer multiaddrs (/ip4|ip6|dns.../p2p/<peer_id>)
-#   - External pre-restored volume: wrfcoin_mainnet_111_recovery_data (containing /data/wrfcoin.redb)
-#   - External custody-managed secrets (references only; no literal values):
-#       wrfcoin_recovery_reader_token  -> /run/secrets/wrfcoin_recovery_reader_token
-#       wrfcoin_recovery_storage_key   -> /run/secrets/wrfcoin_recovery_storage_key
+#   - RECOVERY_SECRETS_DIR:   absolute path to a host-prepared 1001:1001 0500/0700 directory
+#                             containing only regular 1001:1001 0400 files:
+#                               wrfcoin_recovery_reader_token
+#                               wrfcoin_recovery_storage_key
+#                             Mounted read-only to /run/secrets. Plain non-Swarm `docker compose`
+#                             on Linux does not honor uid/gid/mode on file `secrets:` everywhere
+#                             (often yielding 0444), so a read-only bind of a prepared host
+#                             directory is the supported delivery mechanism.
+#   - RECOVERY_VOLUME: external pre-restored volume (containing /data/wrfcoin.redb)
 #
 # Note on core4 e5a1d59f runtime contract:
 #   launch_api currently reads WRFCOIN_READER_TOKEN (main.rs:476) and
 #   WRFCOIN_STORAGE_ENCRYPTION_KEY (main.rs:2401) from environment variables, not
 #   *_FILE paths. A reviewed non-signing startup shim must inject them from the
-#   mounted secret references at container launch; never put literal values in YAML.
+#   mounted secret files at container launch; never put literal values in YAML.
 #
 # Env var citations (core4 e5a1d59f):
 #   - WRFCOIN_SYNC_ONLY:     native-chain/src/bin/launch_api/main.rs:836-908
@@ -37,6 +35,8 @@
 services:
   wrfcoin-node:
     image: ${RECOVERY_NODE_IMAGE:?immutable @sha256 digest image required}
+    user: "1001:1001"
+    entrypoint: ["/usr/local/bin/wrfcoin-recovery-entrypoint.sh"]
     restart: "no"
     deploy:
       replicas: 1
@@ -46,19 +46,21 @@ services:
       WRFCOIN_P2P_NODE_ROLE: sentry
       WRFCOIN_P2P_BOOTSTRAP: ${RECOVERY_P2P_BOOTSTRAP:?explicit approved multiaddr peer list required}
       WRFCOIN_DATA_DIR: /data
-    # Reference-only non-signing secrets (no literal tokens or storage keys in config).
-    secrets:
-      - source: wrfcoin_recovery_reader_token
-        target: /run/secrets/wrfcoin_recovery_reader_token
-      - source: wrfcoin_recovery_storage_key
-        target: /run/secrets/wrfcoin_recovery_storage_key
+    # No Compose `secrets:` (non-Swarm Linux ignores uid/mode on file secrets).
+    secrets: !reset []
     # No published admin / RPC port during recovery.
     ports: !reset []
-    # Exact single pre-restored chain-111 volume only; no signer / HSM / extra mounts.
+    # Exact two mounts: pre-restored chain-111 volume + read-only prepared secrets directory.
     volumes: !override
       - type: volume
         source: wrfcoin_mainnet_111_recovery_data
         target: /data
+      - type: bind
+        source: ${RECOVERY_SECRETS_DIR:?absolute path to prepared 1001:1001 0500/0700 recovery secrets directory required}
+        target: /run/secrets
+        read_only: true
+        bind:
+          create_host_path: false
 
   # Every auxiliary identity service is disabled during isolated recovery.
   wrfcoin-backend:
@@ -74,12 +76,4 @@ services:
 volumes:
   wrfcoin_mainnet_111_recovery_data:
     external: true
-    name: wrfcoin_mainnet_111_recovery_data
-
-secrets:
-  wrfcoin_recovery_reader_token:
-    external: true
-    name: wrfcoin_recovery_reader_token
-  wrfcoin_recovery_storage_key:
-    external: true
-    name: wrfcoin_recovery_storage_key
+    name: ${RECOVERY_VOLUME:?reviewed external volume name required}
