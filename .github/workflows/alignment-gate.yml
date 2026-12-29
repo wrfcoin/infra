@@ -100,7 +100,7 @@ jobs:
       pull-requests: write
     name: Alignment Impact Check
     runs-on: ubuntu-latest
-    if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'alignment-exempt')
+    if: github.event_name == 'pull_request' && github.actor != 'dependabot[bot]' && !contains(github.event.pull_request.labels.*.name, 'alignment-exempt')
     steps:
       - name: Check for Alignment Impact section
         uses: actions/github-script@v9
