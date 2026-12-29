@@ -149,12 +149,12 @@ jobs:
           G=wrfcoin/infra/scripts/check_node_image_ship_features.py
           D=wrfcoin/infra/infra/docker/Dockerfile.core
           ctl="$RUNNER_TEMP/ship-guard-controls"; mkdir -p "$ctl"
-          old='--features "full-mining,p2p,hsm,upgrade-notice-fetch"'
+          old='ARG CARGO_FEATURES="full-mining,p2p,hsm,upgrade-notice-fetch"'
           test "$(grep -cF -- "$old" "$D")" -eq 1 || { echo "::error::control anchor drifted in Dockerfile.core"; exit 1; }
-          sed 's/--features "full-mining,p2p,hsm,upgrade-notice-fetch"/--features "full-mining,p2p,hsm,upgrade-notice-fetch,panic-drill"/' "$D" > "$ctl/lit.Dockerfile"
-          sed -e 's/^FROM builder-base AS node-builder$/&\nARG FEATURES="full-mining,p2p,hsm,upgrade-notice-fetch,panic-drill"/' \
-              -e 's/--features "full-mining,p2p,hsm,upgrade-notice-fetch"/--features "${FEATURES}"/' "$D" > "$ctl/arg.Dockerfile"
-          grep -q '^ARG FEATURES="full-mining,p2p,hsm,upgrade-notice-fetch,panic-drill"$' "$ctl/arg.Dockerfile"
+          sed 's/ARG CARGO_FEATURES="full-mining,p2p,hsm,upgrade-notice-fetch"/ARG CARGO_FEATURES="full-mining,p2p,hsm,upgrade-notice-fetch,panic-drill"/' "$D" > "$ctl/arg.Dockerfile"
+          sed -e 's/ARG CARGO_FEATURES="full-mining,p2p,hsm,upgrade-notice-fetch"/ARG CARGO_FEATURES="full-mining,p2p,hsm,upgrade-notice-fetch"/' \
+              -e 's/--features "${CARGO_FEATURES}"/--features "full-mining,p2p,hsm,upgrade-notice-fetch,panic-drill"/' "$D" > "$ctl/lit.Dockerfile"
+          grep -q '^ARG CARGO_FEATURES="full-mining,p2p,hsm,upgrade-notice-fetch,panic-drill"$' "$ctl/arg.Dockerfile"
 
           expect() {  # expect <rc> <label> <cmd...>
             local want=$1 label=$2; shift 2

@@ -152,6 +152,10 @@
         "reason": "Check revision propagation with a temporary Cargo stub and synthetic revision values."
       },
       {
+        "path": "scripts/tests/test_dockerfile_core_cargo_features.py",
+        "reason": "Portable source/fixture regression; no owner credentials or live host required."
+      },
+      {
         "path": "scripts/tests/test_node_image_ship_features.py",
         "reason": "Portable source/fixture regression; no owner credentials or live host required."
       },

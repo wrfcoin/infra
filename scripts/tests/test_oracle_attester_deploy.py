@@ -101,12 +101,14 @@ def test_core_image_has_a_separate_attester_target_without_changing_node_role():
     assert "--bin launch_api" in node_build
     assert "--bin oracle_attester" in attester_build
 
+    node_features_arg = re.search(r'^ARG CARGO_FEATURES="([^"]+)"', node_build, re.MULTILINE)
     node_features = re.search(r'--features\s+"([^"]+)"', node_build)
     attester_features = re.search(r'--features\s+"([^"]+)"', attester_build)
-    assert node_features and attester_features
+    assert node_features_arg and node_features and attester_features
+    assert node_features.group(1) == "${CARGO_FEATURES}"
     # `upgrade-notice-fetch` (core4#3095/#3277 S7) is the node's own notice poll; the attester
     # feature tree stays out of the node build.
-    assert set(node_features.group(1).split(",")) == {"full-mining", "p2p", "hsm", "upgrade-notice-fetch"}
+    assert set(node_features_arg.group(1).split(",")) == {"full-mining", "p2p", "hsm", "upgrade-notice-fetch"}
     assert set(attester_features.group(1).split(",")) == {"hsm", "attester"}
     assert "COPY --from=attester-builder" in dockerfile
     assert "COPY --from=node-builder" in dockerfile

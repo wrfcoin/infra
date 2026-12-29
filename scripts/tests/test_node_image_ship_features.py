@@ -25,7 +25,9 @@ BUILD_FILES = (
     ROOT / "testnet/docker-compose.oracle-attester.yml",
     ROOT / "infra/docker/docker-compose.yml",
 )
-NODE_FEATURES_LINE = '      --features "full-mining,p2p,hsm,upgrade-notice-fetch"'
+# The node build takes its feature list from this ARG default; the --features line only passes it on.
+NODE_FEATURES_ARG = 'ARG CARGO_FEATURES="full-mining,p2p,hsm,upgrade-notice-fetch"'
+NODE_FEATURES_LINE = '      --features "${CARGO_FEATURES}"'
 
 _spec = importlib.util.spec_from_file_location(
     "check_node_image_ship_features", ROOT / "scripts/check_node_image_ship_features.py"
@@ -52,6 +54,15 @@ def test_node_features_anchor_is_live():
     # The mutations below are only meaningful while this is the node build's feature list.
     text = DOCKERFILE.read_text(encoding="utf-8")
     assert re.search(r"--bin launch_api \\\n" + re.escape(NODE_FEATURES_LINE) + r"\n", text)
+    node_stage = text.split("FROM builder-base AS node-builder\n", 1)[1].split("\nFROM ", 1)[0]
+    assert NODE_FEATURES_ARG in node_stage.splitlines()
+
+
+def test_node_features_arg_default_panic_drill_fails(tmp_path, capsys):
+    bad = _mutate(tmp_path, "default.Dockerfile", NODE_FEATURES_ARG,
+                  'ARG CARGO_FEATURES="full-mining,p2p,hsm,upgrade-notice-fetch,panic-drill"')
+    assert guard.main([str(bad)]) == 1
+    assert "`panic-drill`" in capsys.readouterr().err
 
 
 def test_literal_panic_drill_fails(tmp_path, capsys):
