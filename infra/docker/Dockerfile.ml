@@ -1,6 +1,6 @@
 # Wrfcoin ML Inference Service — multi-stage build
 # Stage 1: install build dependencies and compile wheels
-FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS builder
+FROM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76 AS builder
 
 WORKDIR /app
 
@@ -14,7 +14,7 @@ COPY infra/infra/tools/requirements-ml.txt ./requirements-ml.txt
 RUN pip install --no-cache-dir --prefix=/install -r requirements-ml.txt
 
 # Stage 2: runtime image — no build tools
-FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+FROM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
 
 WORKDIR /app
 

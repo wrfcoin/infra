@@ -15,7 +15,7 @@
 # enforces that, and the runtime stages below re-check the real binaries with ldd.
 # core4's rust-toolchain.toml still selects the compiler; this tag chooses rustup, the
 # Debian base and the system libraries the binaries link against.
-FROM rust:1.99-slim-bookworm@sha256:f2c004e3d2d8b547e8cf7ffbc29205385f4e71d23e53e4e383065db5e9f822cd AS builder-base
+FROM rust:1.100-slim-bookworm@sha256:47145dcd375f5f2a29b245a79009b5a341c6001cf42e9bff5f5e5ab9f4abf16a AS builder-base
 
 WORKDIR /build
 
@@ -69,7 +69,7 @@ RUN cargo build --release --locked -p wrfcoin-native-chain \
 # Stage 2: Runtime dependencies
 # =============================================================================
 # Pinned 2026-07-09. Next CVE review: 2026-08-08 (see infra#336).
-FROM ubuntu:24.04@sha256:008173c23f95b170204355c12626cb5a965d779a7e1283b09e9cffbb1bf33ca3 AS runtime-deps
+FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 AS runtime-deps
 
 ARG YUBICO_PIV_VERSION=2.7.3~ppa1~noble1
 
