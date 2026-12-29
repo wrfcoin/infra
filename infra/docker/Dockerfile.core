@@ -44,7 +44,13 @@ FROM builder-base AS node-builder
 # Pass the same full revision only on a pinned build. An unlabelled local
 # build retains the API's null value. Neither field is a source attestation.
 ARG WRFCOIN_BUILD_REVISION
+ARG CARGO_FEATURES="full-mining,p2p,hsm,upgrade-notice-fetch"
 RUN set -eu; \
+    trimmed_features="$(printf '%s' "${CARGO_FEATURES:-}" | tr -d ' \t\r\n')"; \
+    if [ -z "$trimmed_features" ]; then \
+      echo "Dockerfile.core: CARGO_FEATURES must not be empty" >&2; \
+      exit 2; \
+    fi; \
     if [ -n "${WRFCOIN_BUILD_REVISION:-}" ]; then \
       case "$WRFCOIN_BUILD_REVISION" in *[!0-9a-f]*|0000000000000000000000000000000000000000) exit 2 ;; esac; \
       test "${#WRFCOIN_BUILD_REVISION}" -eq 40; \
@@ -52,7 +58,7 @@ RUN set -eu; \
     fi; \
     cargo build --release --locked -p wrfcoin-native-chain \
       --bin launch_api \
-      --features "full-mining,p2p,hsm,upgrade-notice-fetch"
+      --features "${CARGO_FEATURES}"
 
 FROM builder-base AS attester-builder
 RUN cargo build --release --locked -p wrfcoin-native-chain \
