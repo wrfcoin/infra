@@ -28,8 +28,11 @@ FAILED=()
 fail() { FAILED+=("$1"); echo "  FAIL: $1: $2" >&2; }
 
 echo node_build_carries_upgrade_notice_fetch
-# The node stage's --features list, exactly (the attester stage is separate).
+# The node stage's --features list, exactly (the attester stage is separate). The list is the default of
+# ARG CARGO_FEATURES in that stage, so resolve the reference before checking it.
 node_features="$(awk '/^FROM builder-base AS node-builder$/{n=1;next} /^FROM /{n=0} n && /--features/{print}' "$D")"
+node_default="$(awk '/^FROM builder-base AS node-builder$/{n=1;next} /^FROM /{n=0} n && sub(/^ARG CARGO_FEATURES=/,""){print}' "$D")"
+node_features="${node_features//'"${CARGO_FEATURES}"'/$node_default}"
 if [ "$(printf '%s\n' "$node_features" | grep -c -- '--features')" -ne 1 ]; then
   fail node_build_carries_upgrade_notice_fetch "expected exactly one --features line in the node-builder stage, got: ${node_features:-none}"
 elif ! printf '%s\n' "$node_features" | grep -Eq -- '--features "([a-z0-9-]+,)*upgrade-notice-fetch(,[a-z0-9-]+)*"'; then
