@@ -692,7 +692,8 @@ services:
     deploy:
       resources:
         limits:
-          memory: 4G
+          # The chain state is held in memory and saved every 100 blocks. Leave room for both.
+          memory: 8G
           cpus: '2.5'
         reservations:
           memory: 512M
